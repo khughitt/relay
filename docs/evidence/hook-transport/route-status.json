@@ -1579,7 +1579,7 @@
           "latency": {
             "status": "unknown",
             "evidence": [
-              "not measured; Codex 0.172.0 runs matching hooks in parallel (host-a agent-driven live probe schedule 3f92b145804b 2026-11-28, codex 0.172.0 interactive, relay b66a180a07ac6c61954d0f32f6e56c2e351d83fb; scripts/hook-qualification/probes/cli.mjs at b66a180a07ac6c61954d0f32f6e56c2e351d83fb (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts judged at 0cfaaa4, attached to relay-ab1911 as codex-0.172.0-probe-verdicts-b66a180.json: two 2 s native hooks per dispatch started 0-5 ms apart in all 11 dispatches across seven events)"
+              "not measured; Codex 0.172.0 runs matching hooks in parallel (host-a agent-driven live probe schedule 3f92b145804b 2026-11-28, codex 0.172.0 interactive, relay b66a180a07ac6c61954d0f32f6e56c2e351d83fb; scripts/hook-qualification/probes/cli.mjs at b66a180a07ac6c61954d0f32f6e56c2e351d83fb (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts judged at 0cfaaa4, attached to relay-ab1911 as codex-0.172.0-probe-verdicts-b66a180.json: two 2 s native hooks per dispatch started 0-98 ms apart and overlapped by at least 1917 ms in all 11 dispatches across seven events)"
             ],
             "owner": "relay-2da1aa"
           },
@@ -1646,7 +1646,7 @@
           "latency": {
             "status": "unknown",
             "evidence": [
-              "not measured; Codex 0.172.0 runs matching hooks in parallel (host-a agent-driven live probe schedule 3f92b145804b 2026-11-28, codex 0.172.0 interactive, relay b66a180a07ac6c61954d0f32f6e56c2e351d83fb; scripts/hook-qualification/probes/cli.mjs at b66a180a07ac6c61954d0f32f6e56c2e351d83fb (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts judged at 0cfaaa4, attached to relay-ab1911 as codex-0.172.0-probe-verdicts-b66a180.json: two 2 s native hooks per dispatch started 0-5 ms apart in all 11 dispatches across seven events)"
+              "not measured; Codex 0.172.0 runs matching hooks in parallel (host-a agent-driven live probe schedule 3f92b145804b 2026-11-28, codex 0.172.0 interactive, relay b66a180a07ac6c61954d0f32f6e56c2e351d83fb; scripts/hook-qualification/probes/cli.mjs at b66a180a07ac6c61954d0f32f6e56c2e351d83fb (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts judged at 0cfaaa4, attached to relay-ab1911 as codex-0.172.0-probe-verdicts-b66a180.json: two 2 s native hooks per dispatch started 0-98 ms apart and overlapped by at least 1917 ms in all 11 dispatches across seven events)"
             ],
             "owner": "relay-2da1aa"
           },
@@ -1714,7 +1714,7 @@
           "latency": {
             "status": "unknown",
             "evidence": [
-              "not measured; Codex 0.172.0 runs matching hooks in parallel (host-a agent-driven live probe schedule 3f92b145804b 2026-11-28, codex 0.172.0 interactive, relay b66a180a07ac6c61954d0f32f6e56c2e351d83fb; scripts/hook-qualification/probes/cli.mjs at b66a180a07ac6c61954d0f32f6e56c2e351d83fb (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts judged at 0cfaaa4, attached to relay-ab1911 as codex-0.172.0-probe-verdicts-b66a180.json: two 2 s native hooks per dispatch started 0-5 ms apart in all 11 dispatches across seven events)"
+              "not measured; Codex 0.172.0 runs matching hooks in parallel (host-a agent-driven live probe schedule 3f92b145804b 2026-11-28, codex 0.172.0 interactive, relay b66a180a07ac6c61954d0f32f6e56c2e351d83fb; scripts/hook-qualification/probes/cli.mjs at b66a180a07ac6c61954d0f32f6e56c2e351d83fb (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts judged at 0cfaaa4, attached to relay-ab1911 as codex-0.172.0-probe-verdicts-b66a180.json: two 2 s native hooks per dispatch started 0-98 ms apart and overlapped by at least 1917 ms in all 11 dispatches across seven events)"
             ],
             "owner": "relay-2da1aa"
           },
@@ -1782,7 +1782,7 @@
           "latency": {
             "status": "unknown",
             "evidence": [
-              "not measured; Codex 0.172.0 runs matching hooks in parallel (host-a agent-driven live probe schedule 3f92b145804b 2026-11-28, codex 0.172.0 interactive, relay b66a180a07ac6c61954d0f32f6e56c2e351d83fb; scripts/hook-qualification/probes/cli.mjs at b66a180a07ac6c61954d0f32f6e56c2e351d83fb (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts judged at 0cfaaa4, attached to relay-ab1911 as codex-0.172.0-probe-verdicts-b66a180.json: two 2 s native hooks per dispatch started 0-5 ms apart in all 11 dispatches across seven events)"
+              "not measured; Codex 0.172.0 runs matching hooks in parallel (host-a agent-driven live probe schedule 3f92b145804b 2026-11-28, codex 0.172.0 interactive, relay b66a180a07ac6c61954d0f32f6e56c2e351d83fb; scripts/hook-qualification/probes/cli.mjs at b66a180a07ac6c61954d0f32f6e56c2e351d83fb (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts judged at 0cfaaa4, attached to relay-ab1911 as codex-0.172.0-probe-verdicts-b66a180.json: two 2 s native hooks per dispatch started 0-98 ms apart and overlapped by at least 1917 ms in all 11 dispatches across seven events)"
             ],
             "owner": "relay-2da1aa"
           },
@@ -1847,7 +1847,7 @@
           "latency": {
             "status": "unknown",
             "evidence": [
-              "not measured; Codex 0.172.0 runs matching hooks in parallel (host-a agent-driven live probe schedule 3f92b145804b 2026-11-28, codex 0.172.0 interactive, relay b66a180a07ac6c61954d0f32f6e56c2e351d83fb; scripts/hook-qualification/probes/cli.mjs at b66a180a07ac6c61954d0f32f6e56c2e351d83fb (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts judged at 0cfaaa4, attached to relay-ab1911 as codex-0.172.0-probe-verdicts-b66a180.json: two 2 s native hooks per dispatch started 0-5 ms apart in all 11 dispatches across seven events)"
+              "not measured; Codex 0.172.0 runs matching hooks in parallel (host-a agent-driven live probe schedule 3f92b145804b 2026-11-28, codex 0.172.0 interactive, relay b66a180a07ac6c61954d0f32f6e56c2e351d83fb; scripts/hook-qualification/probes/cli.mjs at b66a180a07ac6c61954d0f32f6e56c2e351d83fb (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts judged at 0cfaaa4, attached to relay-ab1911 as codex-0.172.0-probe-verdicts-b66a180.json: two 2 s native hooks per dispatch started 0-98 ms apart and overlapped by at least 1917 ms in all 11 dispatches across seven events)"
             ],
             "owner": "relay-2da1aa"
           },
@@ -1917,7 +1917,7 @@
           "latency": {
             "status": "unknown",
             "evidence": [
-              "not measured; Codex 0.172.0 runs matching hooks in parallel (host-a agent-driven live probe schedule 3f92b145804b 2026-11-28, codex 0.172.0 interactive, relay b66a180a07ac6c61954d0f32f6e56c2e351d83fb; scripts/hook-qualification/probes/cli.mjs at b66a180a07ac6c61954d0f32f6e56c2e351d83fb (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts judged at 0cfaaa4, attached to relay-ab1911 as codex-0.172.0-probe-verdicts-b66a180.json: two 2 s native hooks per dispatch started 0-5 ms apart in all 11 dispatches across seven events)"
+              "not measured; Codex 0.172.0 runs matching hooks in parallel (host-a agent-driven live probe schedule 3f92b145804b 2026-11-28, codex 0.172.0 interactive, relay b66a180a07ac6c61954d0f32f6e56c2e351d83fb; scripts/hook-qualification/probes/cli.mjs at b66a180a07ac6c61954d0f32f6e56c2e351d83fb (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts judged at 0cfaaa4, attached to relay-ab1911 as codex-0.172.0-probe-verdicts-b66a180.json: two 2 s native hooks per dispatch started 0-98 ms apart and overlapped by at least 1917 ms in all 11 dispatches across seven events)"
             ],
             "owner": "relay-2da1aa"
           },
@@ -1988,7 +1988,7 @@
           "latency": {
             "status": "unknown",
             "evidence": [
-              "not measured; Codex 0.172.0 runs matching hooks in parallel (host-a agent-driven live probe schedule 3f92b145804b 2026-11-28, codex 0.172.0 interactive, relay b66a180a07ac6c61954d0f32f6e56c2e351d83fb; scripts/hook-qualification/probes/cli.mjs at b66a180a07ac6c61954d0f32f6e56c2e351d83fb (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts judged at 0cfaaa4, attached to relay-ab1911 as codex-0.172.0-probe-verdicts-b66a180.json: two 2 s native hooks per dispatch started 0-5 ms apart in all 11 dispatches across seven events)"
+              "not measured; Codex 0.172.0 runs matching hooks in parallel (host-a agent-driven live probe schedule 3f92b145804b 2026-11-28, codex 0.172.0 interactive, relay b66a180a07ac6c61954d0f32f6e56c2e351d83fb; scripts/hook-qualification/probes/cli.mjs at b66a180a07ac6c61954d0f32f6e56c2e351d83fb (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts judged at 0cfaaa4, attached to relay-ab1911 as codex-0.172.0-probe-verdicts-b66a180.json: two 2 s native hooks per dispatch started 0-98 ms apart and overlapped by at least 1917 ms in all 11 dispatches across seven events)"
             ],
             "owner": "relay-2da1aa"
           },
@@ -2055,7 +2055,7 @@
           "latency": {
             "status": "unknown",
             "evidence": [
-              "not measured; Codex 0.172.0 runs matching hooks in parallel (host-a agent-driven live probe schedule 3f92b145804b 2026-11-28, codex 0.172.0 interactive, relay b66a180a07ac6c61954d0f32f6e56c2e351d83fb; scripts/hook-qualification/probes/cli.mjs at b66a180a07ac6c61954d0f32f6e56c2e351d83fb (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts judged at 0cfaaa4, attached to relay-ab1911 as codex-0.172.0-probe-verdicts-b66a180.json: two 2 s native hooks per dispatch started 0-5 ms apart in all 11 dispatches across seven events)"
+              "not measured; Codex 0.172.0 runs matching hooks in parallel (host-a agent-driven live probe schedule 3f92b145804b 2026-11-28, codex 0.172.0 interactive, relay b66a180a07ac6c61954d0f32f6e56c2e351d83fb; scripts/hook-qualification/probes/cli.mjs at b66a180a07ac6c61954d0f32f6e56c2e351d83fb (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts judged at 0cfaaa4, attached to relay-ab1911 as codex-0.172.0-probe-verdicts-b66a180.json: two 2 s native hooks per dispatch started 0-98 ms apart and overlapped by at least 1917 ms in all 11 dispatches across seven events)"
             ],
             "owner": "relay-2da1aa"
           },

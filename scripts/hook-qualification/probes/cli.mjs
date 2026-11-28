@@ -100,13 +100,16 @@ export function scanProcesses(match, { proc = '/proc', self = process.pid, paren
 }
 
 /**
- * A run's own leftover: one of its programs (exact argv element) that also names a path inside the run
- * directory on a path boundary. A reader of a run file (tail, an editor) runs none of the programs, and a
- * sibling run whose directory merely shares this one's prefix names no path inside it.
+ * A run's own leftover: a process executing one of its programs (the executable, or the script node or sh
+ * runs) whose remaining arguments name a path inside the run directory on a path boundary. A reader of a
+ * run file (tail, an editor, grep) executes none of the programs, and a sibling run whose directory merely
+ * shares this one's prefix names no path inside it.
  * @param {string[]} argv @param {{root: string, programs: string[]}} run
  */
-export const ownedByRun = (argv, { root, programs }) =>
-  argv.some((arg) => programs.includes(arg)) && argv.some((arg) => arg === root || arg.startsWith(`${root}/`));
+export function ownedByRun(argv, { root, programs }) {
+  const at = programs.includes(argv[0]) ? 0 : /(?:^|\/)(?:node|sh)$/.test(argv[0] ?? '') && programs.includes(argv[1]) ? 1 : -1;
+  return at >= 0 && argv.slice(at + 1).some((arg) => arg === root || arg.startsWith(`${root}/`));
+}
 
 /**
  * Watches the run's probe subscribers (lifetimes) and, when killAfterMs is set, sends SIGTERM to every
@@ -230,7 +233,12 @@ export async function runProbe({ harness, probe, output, relay = ROOT, harnessBi
     const reap = spawnSync(node, [relayBin, 'reap', '--outer-ms', '10000'], { encoding: 'utf8', timeout: 15000,
       env: { PATH: [dirname(node), '/usr/bin', '/bin'].join(delimiter), HOME: join(root, 'home'), RELAY_STATE_DIR: dirs.state } });
     writeFileSync(join(root, 'reap.json'), `${JSON.stringify({ status: reap.status, stdout: reap.stdout, stderr: reap.stderr }, null, 2)}\n`, { mode: 0o600 });
-    for (const { pid } of survivors) { try { process.kill(pid, 'SIGKILL'); } catch {} }
+    // Rescan before signalling, and end only processes that still run the same argv: a recorded pid may
+    // have exited and been reused while reap ran.
+    const same = new Map(survivors.map(({ pid, argv }) => [pid, JSON.stringify(argv)]));
+    for (const { pid, argv } of scanProcesses((argv) => ownedByRun(argv, { root, programs }))) {
+      if (same.get(pid) === JSON.stringify(argv.slice(0, 6))) { try { process.kill(pid, 'SIGKILL'); } catch {} }
+    }
     owner.close();
   }
   if (failure) throw failure;

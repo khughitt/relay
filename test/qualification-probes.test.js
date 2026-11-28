@@ -182,6 +182,12 @@ test('the survivor scan takes only run programs naming a path inside the run, ne
   add(21, 1, ['tail', '-f', `${root}/driver.log`]);
   add(22, 1, ['node', SUB, '/runs/codex-delivery-10/subs', 'hang', '30']);
   add(23, 1, ['tee', `${root}.log`]);
-  const found = scanProcesses((argv) => ownedByRun(argv, { root, programs: [SUB] }), { proc, self: 11, parent: 10 });
-  assert.deepEqual(found.map((entry) => entry.pid), [20]);
+  add(24, 1, ['less', `${root}/bin/relay-probe-quick`]);
+  add(25, 1, ['grep', 'x', SUB, `${root}/subs/a.json`]);
+  add(26, 1, ['/bin/sh', `${root}/bin/relay-probe-quick`, 'session-end-SessionEnd']);
+  const programs = [SUB, `${root}/bin/relay-probe-quick`];
+  const found = scanProcesses((argv) => ownedByRun(argv, { root, programs }), { proc, self: 11, parent: 10 });
+  assert.deepEqual(found.map((entry) => entry.pid).sort(), [20]);
+  assert.equal(ownedByRun(['/bin/sh', `${root}/bin/relay-probe-quick`, 'session-end-SessionEnd'], { root, programs }), false);
+  assert.equal(ownedByRun(['/bin/sh', `${root}/bin/relay-probe-quick`, `${root}/subs`], { root, programs }), true);
 });
