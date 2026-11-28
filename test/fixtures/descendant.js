@@ -8,6 +8,7 @@ import { readFileSync } from 'node:fs';
 const [mode, ...rest] = process.argv.slice(2);
 const self = new URL(import.meta.url).pathname;
 // unref: the fixture itself may exit while its grandchild lives on.
+/** @param {string} marker */
 const grandchild = (marker) => spawn(process.execPath, ['-e', 'setInterval(() => {}, 60000)', marker], { stdio: 'inherit' }).unref();
 const hang = () => setInterval(() => {}, 60000);
 const drain = async () => { for await (const _ of process.stdin) { /* read to EOF */ } };

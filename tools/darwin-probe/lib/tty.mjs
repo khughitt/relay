@@ -1,6 +1,8 @@
 import { openSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { ReadStream, WriteStream } from 'node:tty';
+
+/** @param {string} question */
 export async function ask(question) {
   let fd; try { fd = openSync('/dev/tty', 'r+'); } catch { return null; }
   const input = new ReadStream(fd), output = new WriteStream(fd);

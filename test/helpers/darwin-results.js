@@ -1,7 +1,9 @@
+/** @param {number} pid */
 const handle = (pid, platform = 'darwin', host = 'Mac-A.local') =>
   ({ platform, host, bootId: platform === 'darwin' ? null : '4f1c2b7e-5c7a-4c9e-8e1a-0e2f3b4c5d6e', pid, start: '1790336000' });
 export function passingResults({ platform = 'darwin' } = {}) {
   const retained = Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`codex:k${i}`, handle(200 + i, platform)]));
+  /** @param {number} n */
   const cost = (n) => ({ agents: n,
     pretool: { ms: 120, exit: 0, stderr: '', allow: true, retained: true },
     sessionend: { ms: 180, exit: 0, stderr: '', ending_absent: true, revision_delta: 1, others_retained: true } });

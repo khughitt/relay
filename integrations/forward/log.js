@@ -5,6 +5,7 @@ import { ensurePrivateDir, checkPrivate } from '../../src/bus/store.js';
 
 // Diagnostics never inherit the harness's stderr, which a TUI renders into. Callers supply only
 // sanitized codes.
+/** @param {string} file @param {string} message */
 export async function logError(file, message, env = process.env) {
   const { stateDir } = paths(env), path = join(stateDir, file);
   await ensurePrivateDir(stateDir);

@@ -17,6 +17,40 @@
   "include": [
     "src/**/*.js",
     "bin/**/*.js",
-    "test/types/**/*.js"
+    "integrations/forward/log.js",
+    "scripts/hook-qualification/candidate-config.mjs",
+    "scripts/hook-qualification/probes/subscriber.mjs",
+    "scripts/hook-qualification/probes/verdict.mjs",
+    "scripts/hook-qualification/statistics.mjs",
+    "test/types/**/*.js",
+    "test/capture-hook.test.js",
+    "test/ci-workflow.test.js",
+    "test/paths.test.js",
+    "test/fixtures/ask-hook.js",
+    "test/fixtures/descendant.js",
+    "test/fixtures/module-recorder.mjs",
+    "test/fixtures/serve-worker.js",
+    "test/helpers/codex-store.js",
+    "test/helpers/darwin-results.js",
+    "test/helpers/no-sqlite.mjs",
+    "test/helpers/relay-copy.js",
+    "tools/darwin-probe/lib/identity-child.mjs",
+    "tools/darwin-probe/lib/tty.mjs"
   ]
+  // Remaining first-party omissions from relay-de0a00 are tracked by relay-c39f0c.
+  // These patterns describe paths outside the program after following imports.
+  // integrations/forward/*: hook payloads, queue jobs and subprocess fakes need types.
+  // integrations/opencode/*: native plugin events, windows and fixture inputs need types.
+  // integrations/pi/*: the host API, binding options and event fixtures need types.
+  // scripts/hook-qualification/**: manifests, probe results and mocked I/O need shared shapes.
+  // scripts/provenance-probe/*.mjs: scenario cases and probe process results need types.
+  // test/*.test.js: shared helpers, fixture options and deliberately invalid inputs need types.
+  // test/fixtures/*: spawned fixture arguments, transport payloads and mocks need types.
+  // test/helpers/*: shared fixture and mock contracts need types before their callers.
+  // tools/answer-probe/*.mjs: harness payloads and probe results need types.
+  // tools/codex-question/*.mjs: native routing, probe results and RPC fixtures need types.
+  // tools/codex-subagent-capture/*.mjs: capture and evidence rows need types.
+  // tools/codex-worker-claims/judge.mjs: worker trace inputs and verdicts need types.
+  // tools/darwin-probe/**: stage contexts, result rows and process errors need types.
+  // tools/release/portability.mjs: release fixture options and subprocess results need types.
 }

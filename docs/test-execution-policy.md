@@ -21,9 +21,11 @@ and mandatory hygiene still run. An invalid policy file or an invalid stage
 needed to resolve the default produces an error. A recorded skip has null
 outcomes and counts as neither a test pass nor a timing sample.
 
-`just check-hygiene` runs ops-check, ops-docs check, and tasks check. `just check-code` runs strict
-TypeScript checking including test/types contracts. `just check` composes both;
-`just gate` adds the full suite. Both hooks always run hygiene before requesting
+`just check-hygiene` runs ops-check, ops-docs check, and tasks check. `just check-code`
+runs strict TypeScript checking for the runtime, `test/types` contracts and selected
+integration, qualification, test and tool files. [`tsconfig.json`](../tsconfig.json)
+names the checked roots and records the remaining omissions and their follow-up.
+`just check` composes both. `just gate` adds the full suite. Both hooks always run hygiene before requesting
 broad children. Their timing series now covers hygiene only; compare neither
 with historical whole-hook timings nor with suite duration.
 
