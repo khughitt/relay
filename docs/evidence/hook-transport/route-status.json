@@ -1529,6 +1529,556 @@
     },
     {
       "harness": "codex",
+      "version": "0.172.0",
+      "sessionMode": "interactive",
+      "platform": "linux",
+      "note": "Agent-driven live probes at relay 27c39f40e1952f09273dfd81942bcef7e7673a61 (no model service). Codex keeps hook context only up to 10,000 UTF-8 bytes (2,500 tokens estimated as bytes / 4): a 10,000-character two-byte context spilled to a preview and saved-file path while 5,000 such characters arrived intact (host-a agent-driven live probe context-bytes 4143e3eba8b7 2026-11-28, codex 0.172.0 interactive, relay 27c39f40e1952f09273dfd81942bcef7e7673a61; scripts/hook-qualification/probes.mjs at 27c39f40e1952f09273dfd81942bcef7e7673a61 (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts attached to relay-ab1911 as codex-0.172.0-probe-verdicts.json), so no row records a contextLimit; relay-afc909 owns the route. Interactive /quit dispatched SessionEnd in every run.",
+      "routes": [
+        {
+          "event": "SessionStart",
+          "migratingNatives": [
+            "claude-profile",
+            "capture-notice"
+          ],
+          "status": "unqualified",
+          "decode": {
+            "status": "passed",
+            "evidence": [
+              "test/fixtures/hook-events/codex.SessionStart.input.json (test/hook-event.test.js) at 27c39f40e1952f09273dfd81942bcef7e7673a61",
+              "host-a agent-driven live probe delivery c631064d5fc7 2026-11-28, codex 0.172.0 interactive, relay 27c39f40e1952f09273dfd81942bcef7e7673a61; scripts/hook-qualification/probes.mjs at 27c39f40e1952f09273dfd81942bcef7e7673a61 (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts attached to relay-ab1911 as codex-0.172.0-probe-verdicts.json: the live native payload decoded and reached its subscribers"
+            ]
+          },
+          "nativeReply": {
+            "status": "passed",
+            "evidence": [
+              "reply encoding fixtures (test/hook-event.test.js, test/stop-recovery.test.js, test/notice.test.js) at 27c39f40e1952f09273dfd81942bcef7e7673a61",
+              "host-a agent-driven live probe delivery c631064d5fc7 2026-11-28, codex 0.172.0 interactive, relay 27c39f40e1952f09273dfd81942bcef7e7673a61; scripts/hook-qualification/probes.mjs at 27c39f40e1952f09273dfd81942bcef7e7673a61 (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts attached to relay-ab1911 as codex-0.172.0-probe-verdicts.json: a 10,000-character ASCII notice context reached the model intact"
+            ]
+          },
+          "liveDelivery": {
+            "status": "passed",
+            "evidence": [
+              "host-a agent-driven live probe delivery c631064d5fc7 2026-11-28, codex 0.172.0 interactive, relay 27c39f40e1952f09273dfd81942bcef7e7673a61; scripts/hook-qualification/probes.mjs at 27c39f40e1952f09273dfd81942bcef7e7673a61 (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts attached to relay-ab1911 as codex-0.172.0-probe-verdicts.json: the observer received the SessionStart event"
+            ]
+          },
+          "failure": {
+            "status": "passed",
+            "evidence": [
+              "fixture failure replies (test/dispatch.test.js, test/stop-recovery.test.js) at 27c39f40e1952f09273dfd81942bcef7e7673a61"
+            ]
+          },
+          "cleanup": {
+            "status": "failed",
+            "evidence": [
+              "test/child-containment.test.js at 27c39f40e1952f09273dfd81942bcef7e7673a61",
+              "host-a agent-driven live probe outer-timeout 7d2f61ce7f01 2026-11-28, codex 0.172.0 interactive, relay 27c39f40e1952f09273dfd81942bcef7e7673a61; scripts/hook-qualification/probes.mjs at 27c39f40e1952f09273dfd81942bcef7e7673a61 (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts attached to relay-ab1911 as codex-0.172.0-probe-verdicts.json: at a 3 s harness timeout Codex sends SIGKILL to the hook's whole process group, which kills relay's dispatcher and supervisor together; every hung subscriber outlived relay (longest 30021 ms) and relay reap reported 7 CLEANUP_INCIDENT records"
+            ],
+            "owner": "relay-e200ec"
+          },
+          "latency": {
+            "status": "unknown",
+            "evidence": [
+              "not measured; Codex 0.172.0 runs matching hooks in parallel (host-a agent-driven live probe schedule 08979ab442f4 2026-11-28, codex 0.172.0 interactive, relay 27c39f40e1952f09273dfd81942bcef7e7673a61; scripts/hook-qualification/probes.mjs at 27c39f40e1952f09273dfd81942bcef7e7673a61 (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts attached to relay-ab1911 as codex-0.172.0-probe-verdicts.json: two 2 s native hooks per dispatch started 0-5 ms apart in all 11 dispatches across seven events)"
+            ],
+            "owner": "relay-2da1aa"
+          },
+          "retryFlag": {
+            "status": "not-applicable",
+            "evidence": []
+          },
+          "outerFailure": {
+            "status": "failed",
+            "evidence": [
+              "host-a agent-driven live probe outer-kill f04e87aa43b0 2026-11-28, codex 0.172.0 interactive, relay 27c39f40e1952f09273dfd81942bcef7e7673a61; scripts/hook-qualification/probes.mjs at 27c39f40e1952f09273dfd81942bcef7e7673a61 (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts attached to relay-ab1911 as codex-0.172.0-probe-verdicts.json: SIGTERM to relay after 1 s: Codex proceeded (the guarded command ran), no subscriber outlived relay by more than 1080 ms, relay reap clean",
+              "host-a agent-driven live probe outer-timeout 7d2f61ce7f01 2026-11-28, codex 0.172.0 interactive, relay 27c39f40e1952f09273dfd81942bcef7e7673a61; scripts/hook-qualification/probes.mjs at 27c39f40e1952f09273dfd81942bcef7e7673a61 (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts attached to relay-ab1911 as codex-0.172.0-probe-verdicts.json: harness timeout lowered to 3 s: Codex reported the hook timed out and proceeded (the guarded command ran), but its process-group SIGKILL left relay's subscribers running (7 CLEANUP_INCIDENT records)"
+            ],
+            "owner": "relay-e200ec"
+          },
+          "policyEquivalence": {
+            "status": "unknown",
+            "evidence": [
+              "no owner replay of the migrated policy commands"
+            ],
+            "owner": "hq-a83688"
+          }
+        },
+        {
+          "event": "SubagentStart",
+          "migratingNatives": [
+            "turn-pause"
+          ],
+          "status": "unqualified",
+          "decode": {
+            "status": "passed",
+            "evidence": [
+              "test/fixtures/hook-events/codex.SubagentStart.input.json (test/hook-event.test.js) at 27c39f40e1952f09273dfd81942bcef7e7673a61",
+              "host-a agent-driven live probe delivery c631064d5fc7 2026-11-28, codex 0.172.0 interactive, relay 27c39f40e1952f09273dfd81942bcef7e7673a61; scripts/hook-qualification/probes.mjs at 27c39f40e1952f09273dfd81942bcef7e7673a61 (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts attached to relay-ab1911 as codex-0.172.0-probe-verdicts.json: the live native payload decoded and reached its subscribers"
+            ]
+          },
+          "nativeReply": {
+            "status": "passed",
+            "evidence": [
+              "reply encoding fixtures (test/hook-event.test.js, test/stop-recovery.test.js, test/notice.test.js) at 27c39f40e1952f09273dfd81942bcef7e7673a61"
+            ]
+          },
+          "liveDelivery": {
+            "status": "passed",
+            "evidence": [
+              "host-a agent-driven live probe delivery c631064d5fc7 2026-11-28, codex 0.172.0 interactive, relay 27c39f40e1952f09273dfd81942bcef7e7673a61; scripts/hook-qualification/probes.mjs at 27c39f40e1952f09273dfd81942bcef7e7673a61 (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts attached to relay-ab1911 as codex-0.172.0-probe-verdicts.json: the observer received the SubagentStart event"
+            ]
+          },
+          "failure": {
+            "status": "passed",
+            "evidence": [
+              "fixture failure replies (test/dispatch.test.js, test/stop-recovery.test.js) at 27c39f40e1952f09273dfd81942bcef7e7673a61"
+            ]
+          },
+          "cleanup": {
+            "status": "failed",
+            "evidence": [
+              "test/child-containment.test.js at 27c39f40e1952f09273dfd81942bcef7e7673a61",
+              "host-a agent-driven live probe outer-timeout 7d2f61ce7f01 2026-11-28, codex 0.172.0 interactive, relay 27c39f40e1952f09273dfd81942bcef7e7673a61; scripts/hook-qualification/probes.mjs at 27c39f40e1952f09273dfd81942bcef7e7673a61 (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts attached to relay-ab1911 as codex-0.172.0-probe-verdicts.json: at a 3 s harness timeout Codex sends SIGKILL to the hook's whole process group, which kills relay's dispatcher and supervisor together; every hung subscriber outlived relay (longest 30021 ms) and relay reap reported 7 CLEANUP_INCIDENT records"
+            ],
+            "owner": "relay-e200ec"
+          },
+          "latency": {
+            "status": "unknown",
+            "evidence": [
+              "not measured; Codex 0.172.0 runs matching hooks in parallel (host-a agent-driven live probe schedule 08979ab442f4 2026-11-28, codex 0.172.0 interactive, relay 27c39f40e1952f09273dfd81942bcef7e7673a61; scripts/hook-qualification/probes.mjs at 27c39f40e1952f09273dfd81942bcef7e7673a61 (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts attached to relay-ab1911 as codex-0.172.0-probe-verdicts.json: two 2 s native hooks per dispatch started 0-5 ms apart in all 11 dispatches across seven events)"
+            ],
+            "owner": "relay-2da1aa"
+          },
+          "retryFlag": {
+            "status": "not-applicable",
+            "evidence": []
+          },
+          "outerFailure": {
+            "status": "failed",
+            "evidence": [
+              "host-a agent-driven live probe outer-kill f04e87aa43b0 2026-11-28, codex 0.172.0 interactive, relay 27c39f40e1952f09273dfd81942bcef7e7673a61; scripts/hook-qualification/probes.mjs at 27c39f40e1952f09273dfd81942bcef7e7673a61 (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts attached to relay-ab1911 as codex-0.172.0-probe-verdicts.json: SIGTERM to relay after 1 s: Codex proceeded (the guarded command ran), no subscriber outlived relay by more than 1080 ms, relay reap clean",
+              "host-a agent-driven live probe outer-timeout 7d2f61ce7f01 2026-11-28, codex 0.172.0 interactive, relay 27c39f40e1952f09273dfd81942bcef7e7673a61; scripts/hook-qualification/probes.mjs at 27c39f40e1952f09273dfd81942bcef7e7673a61 (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts attached to relay-ab1911 as codex-0.172.0-probe-verdicts.json: harness timeout lowered to 3 s: Codex reported the hook timed out and proceeded (the guarded command ran), but its process-group SIGKILL left relay's subscribers running (7 CLEANUP_INCIDENT records)"
+            ],
+            "owner": "relay-e200ec"
+          },
+          "policyEquivalence": {
+            "status": "unknown",
+            "evidence": [
+              "no owner replay of the migrated policy commands"
+            ],
+            "owner": "hq-a83688"
+          }
+        },
+        {
+          "event": "UserPromptSubmit",
+          "migratingNatives": [
+            "turn-pause"
+          ],
+          "status": "unqualified",
+          "decode": {
+            "status": "passed",
+            "evidence": [
+              "test/fixtures/hook-events/codex.UserPromptSubmit.input.json (test/hook-event.test.js) at 27c39f40e1952f09273dfd81942bcef7e7673a61",
+              "host-a agent-driven live probe delivery c631064d5fc7 2026-11-28, codex 0.172.0 interactive, relay 27c39f40e1952f09273dfd81942bcef7e7673a61; scripts/hook-qualification/probes.mjs at 27c39f40e1952f09273dfd81942bcef7e7673a61 (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts attached to relay-ab1911 as codex-0.172.0-probe-verdicts.json: the live native payload decoded and reached its subscribers"
+            ]
+          },
+          "nativeReply": {
+            "status": "passed",
+            "evidence": [
+              "reply encoding fixtures (test/hook-event.test.js, test/stop-recovery.test.js, test/notice.test.js) at 27c39f40e1952f09273dfd81942bcef7e7673a61",
+              "host-a agent-driven live probe delivery c631064d5fc7 2026-11-28, codex 0.172.0 interactive, relay 27c39f40e1952f09273dfd81942bcef7e7673a61; scripts/hook-qualification/probes.mjs at 27c39f40e1952f09273dfd81942bcef7e7673a61 (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts attached to relay-ab1911 as codex-0.172.0-probe-verdicts.json: a 10,000-character ASCII notice context reached the model; a guard denial blocked the prompt, which reached no model request"
+            ]
+          },
+          "liveDelivery": {
+            "status": "passed",
+            "evidence": [
+              "host-a agent-driven live probe delivery c631064d5fc7 2026-11-28, codex 0.172.0 interactive, relay 27c39f40e1952f09273dfd81942bcef7e7673a61; scripts/hook-qualification/probes.mjs at 27c39f40e1952f09273dfd81942bcef7e7673a61 (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts attached to relay-ab1911 as codex-0.172.0-probe-verdicts.json: the observer received the UserPromptSubmit event"
+            ]
+          },
+          "failure": {
+            "status": "passed",
+            "evidence": [
+              "fixture failure replies (test/dispatch.test.js, test/stop-recovery.test.js) at 27c39f40e1952f09273dfd81942bcef7e7673a61"
+            ]
+          },
+          "cleanup": {
+            "status": "failed",
+            "evidence": [
+              "test/child-containment.test.js at 27c39f40e1952f09273dfd81942bcef7e7673a61",
+              "host-a agent-driven live probe outer-timeout 7d2f61ce7f01 2026-11-28, codex 0.172.0 interactive, relay 27c39f40e1952f09273dfd81942bcef7e7673a61; scripts/hook-qualification/probes.mjs at 27c39f40e1952f09273dfd81942bcef7e7673a61 (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts attached to relay-ab1911 as codex-0.172.0-probe-verdicts.json: at a 3 s harness timeout Codex sends SIGKILL to the hook's whole process group, which kills relay's dispatcher and supervisor together; every hung subscriber outlived relay (longest 30021 ms) and relay reap reported 7 CLEANUP_INCIDENT records"
+            ],
+            "owner": "relay-e200ec"
+          },
+          "latency": {
+            "status": "unknown",
+            "evidence": [
+              "not measured; Codex 0.172.0 runs matching hooks in parallel (host-a agent-driven live probe schedule 08979ab442f4 2026-11-28, codex 0.172.0 interactive, relay 27c39f40e1952f09273dfd81942bcef7e7673a61; scripts/hook-qualification/probes.mjs at 27c39f40e1952f09273dfd81942bcef7e7673a61 (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts attached to relay-ab1911 as codex-0.172.0-probe-verdicts.json: two 2 s native hooks per dispatch started 0-5 ms apart in all 11 dispatches across seven events)"
+            ],
+            "owner": "relay-2da1aa"
+          },
+          "retryFlag": {
+            "status": "not-applicable",
+            "evidence": []
+          },
+          "outerFailure": {
+            "status": "failed",
+            "evidence": [
+              "host-a agent-driven live probe outer-kill f04e87aa43b0 2026-11-28, codex 0.172.0 interactive, relay 27c39f40e1952f09273dfd81942bcef7e7673a61; scripts/hook-qualification/probes.mjs at 27c39f40e1952f09273dfd81942bcef7e7673a61 (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts attached to relay-ab1911 as codex-0.172.0-probe-verdicts.json: SIGTERM to relay after 1 s: Codex proceeded (the guarded command ran), no subscriber outlived relay by more than 1080 ms, relay reap clean",
+              "host-a agent-driven live probe outer-timeout 7d2f61ce7f01 2026-11-28, codex 0.172.0 interactive, relay 27c39f40e1952f09273dfd81942bcef7e7673a61; scripts/hook-qualification/probes.mjs at 27c39f40e1952f09273dfd81942bcef7e7673a61 (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts attached to relay-ab1911 as codex-0.172.0-probe-verdicts.json: harness timeout lowered to 3 s: Codex reported the hook timed out and proceeded (the guarded command ran), but its process-group SIGKILL left relay's subscribers running (7 CLEANUP_INCIDENT records)"
+            ],
+            "owner": "relay-e200ec"
+          },
+          "policyEquivalence": {
+            "status": "unknown",
+            "evidence": [
+              "no owner replay of the migrated policy commands"
+            ],
+            "owner": "hq-a83688"
+          }
+        },
+        {
+          "event": "PreToolUse",
+          "migratingNatives": [
+            "turn-pause"
+          ],
+          "status": "unqualified",
+          "decode": {
+            "status": "passed",
+            "evidence": [
+              "test/fixtures/hook-events/codex.PreToolUse.input.json (test/hook-event.test.js) at 27c39f40e1952f09273dfd81942bcef7e7673a61",
+              "host-a agent-driven live probe delivery c631064d5fc7 2026-11-28, codex 0.172.0 interactive, relay 27c39f40e1952f09273dfd81942bcef7e7673a61; scripts/hook-qualification/probes.mjs at 27c39f40e1952f09273dfd81942bcef7e7673a61 (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts attached to relay-ab1911 as codex-0.172.0-probe-verdicts.json: the live native payload decoded and reached its subscribers"
+            ]
+          },
+          "nativeReply": {
+            "status": "passed",
+            "evidence": [
+              "reply encoding fixtures (test/hook-event.test.js, test/stop-recovery.test.js, test/notice.test.js) at 27c39f40e1952f09273dfd81942bcef7e7673a61",
+              "host-a agent-driven live probe delivery c631064d5fc7 2026-11-28, codex 0.172.0 interactive, relay 27c39f40e1952f09273dfd81942bcef7e7673a61; scripts/hook-qualification/probes.mjs at 27c39f40e1952f09273dfd81942bcef7e7673a61 (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts attached to relay-ab1911 as codex-0.172.0-probe-verdicts.json: a guard denial stopped the marked command and its reason reached the model; an allowed command ran"
+            ]
+          },
+          "liveDelivery": {
+            "status": "passed",
+            "evidence": [
+              "host-a agent-driven live probe delivery c631064d5fc7 2026-11-28, codex 0.172.0 interactive, relay 27c39f40e1952f09273dfd81942bcef7e7673a61; scripts/hook-qualification/probes.mjs at 27c39f40e1952f09273dfd81942bcef7e7673a61 (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts attached to relay-ab1911 as codex-0.172.0-probe-verdicts.json: the observer received the PreToolUse event"
+            ]
+          },
+          "failure": {
+            "status": "passed",
+            "evidence": [
+              "fixture failure replies (test/dispatch.test.js, test/stop-recovery.test.js) at 27c39f40e1952f09273dfd81942bcef7e7673a61"
+            ]
+          },
+          "cleanup": {
+            "status": "failed",
+            "evidence": [
+              "test/child-containment.test.js at 27c39f40e1952f09273dfd81942bcef7e7673a61",
+              "host-a agent-driven live probe outer-timeout 7d2f61ce7f01 2026-11-28, codex 0.172.0 interactive, relay 27c39f40e1952f09273dfd81942bcef7e7673a61; scripts/hook-qualification/probes.mjs at 27c39f40e1952f09273dfd81942bcef7e7673a61 (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts attached to relay-ab1911 as codex-0.172.0-probe-verdicts.json: at a 3 s harness timeout Codex sends SIGKILL to the hook's whole process group, which kills relay's dispatcher and supervisor together; every hung subscriber outlived relay (longest 30021 ms) and relay reap reported 7 CLEANUP_INCIDENT records"
+            ],
+            "owner": "relay-e200ec"
+          },
+          "latency": {
+            "status": "unknown",
+            "evidence": [
+              "not measured; Codex 0.172.0 runs matching hooks in parallel (host-a agent-driven live probe schedule 08979ab442f4 2026-11-28, codex 0.172.0 interactive, relay 27c39f40e1952f09273dfd81942bcef7e7673a61; scripts/hook-qualification/probes.mjs at 27c39f40e1952f09273dfd81942bcef7e7673a61 (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts attached to relay-ab1911 as codex-0.172.0-probe-verdicts.json: two 2 s native hooks per dispatch started 0-5 ms apart in all 11 dispatches across seven events)"
+            ],
+            "owner": "relay-2da1aa"
+          },
+          "retryFlag": {
+            "status": "not-applicable",
+            "evidence": []
+          },
+          "outerFailure": {
+            "status": "failed",
+            "evidence": [
+              "host-a agent-driven live probe outer-kill f04e87aa43b0 2026-11-28, codex 0.172.0 interactive, relay 27c39f40e1952f09273dfd81942bcef7e7673a61; scripts/hook-qualification/probes.mjs at 27c39f40e1952f09273dfd81942bcef7e7673a61 (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts attached to relay-ab1911 as codex-0.172.0-probe-verdicts.json: SIGTERM to relay after 1 s: Codex proceeded (the guarded command ran), no subscriber outlived relay by more than 1080 ms, relay reap clean",
+              "host-a agent-driven live probe outer-timeout 7d2f61ce7f01 2026-11-28, codex 0.172.0 interactive, relay 27c39f40e1952f09273dfd81942bcef7e7673a61; scripts/hook-qualification/probes.mjs at 27c39f40e1952f09273dfd81942bcef7e7673a61 (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts attached to relay-ab1911 as codex-0.172.0-probe-verdicts.json: harness timeout lowered to 3 s: Codex reported the hook timed out and proceeded (the guarded command ran), but its process-group SIGKILL left relay's subscribers running (7 CLEANUP_INCIDENT records)"
+            ],
+            "owner": "relay-e200ec"
+          },
+          "policyEquivalence": {
+            "status": "unknown",
+            "evidence": [
+              "no owner replay of the migrated policy commands"
+            ],
+            "owner": "hq-a83688"
+          }
+        },
+        {
+          "event": "PermissionRequest",
+          "migratingNatives": [],
+          "status": "unqualified",
+          "decode": {
+            "status": "passed",
+            "evidence": [
+              "test/fixtures/hook-events/codex.PermissionRequest.input.json (test/hook-event.test.js) at 27c39f40e1952f09273dfd81942bcef7e7673a61",
+              "host-a agent-driven live probe delivery c631064d5fc7 2026-11-28, codex 0.172.0 interactive, relay 27c39f40e1952f09273dfd81942bcef7e7673a61; scripts/hook-qualification/probes.mjs at 27c39f40e1952f09273dfd81942bcef7e7673a61 (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts attached to relay-ab1911 as codex-0.172.0-probe-verdicts.json: the live native payload decoded and reached its subscribers"
+            ]
+          },
+          "nativeReply": {
+            "status": "passed",
+            "evidence": [
+              "reply encoding fixtures (test/hook-event.test.js, test/stop-recovery.test.js, test/notice.test.js) at 27c39f40e1952f09273dfd81942bcef7e7673a61"
+            ]
+          },
+          "liveDelivery": {
+            "status": "passed",
+            "evidence": [
+              "host-a agent-driven live probe delivery c631064d5fc7 2026-11-28, codex 0.172.0 interactive, relay 27c39f40e1952f09273dfd81942bcef7e7673a61; scripts/hook-qualification/probes.mjs at 27c39f40e1952f09273dfd81942bcef7e7673a61 (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts attached to relay-ab1911 as codex-0.172.0-probe-verdicts.json: the observer received the PermissionRequest event"
+            ]
+          },
+          "failure": {
+            "status": "passed",
+            "evidence": [
+              "fixture failure replies (test/dispatch.test.js, test/stop-recovery.test.js) at 27c39f40e1952f09273dfd81942bcef7e7673a61"
+            ]
+          },
+          "cleanup": {
+            "status": "failed",
+            "evidence": [
+              "test/child-containment.test.js at 27c39f40e1952f09273dfd81942bcef7e7673a61",
+              "host-a agent-driven live probe outer-timeout 7d2f61ce7f01 2026-11-28, codex 0.172.0 interactive, relay 27c39f40e1952f09273dfd81942bcef7e7673a61; scripts/hook-qualification/probes.mjs at 27c39f40e1952f09273dfd81942bcef7e7673a61 (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts attached to relay-ab1911 as codex-0.172.0-probe-verdicts.json: at a 3 s harness timeout Codex sends SIGKILL to the hook's whole process group, which kills relay's dispatcher and supervisor together; every hung subscriber outlived relay (longest 30021 ms) and relay reap reported 7 CLEANUP_INCIDENT records"
+            ],
+            "owner": "relay-e200ec"
+          },
+          "latency": {
+            "status": "unknown",
+            "evidence": [
+              "not measured; Codex 0.172.0 runs matching hooks in parallel (host-a agent-driven live probe schedule 08979ab442f4 2026-11-28, codex 0.172.0 interactive, relay 27c39f40e1952f09273dfd81942bcef7e7673a61; scripts/hook-qualification/probes.mjs at 27c39f40e1952f09273dfd81942bcef7e7673a61 (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts attached to relay-ab1911 as codex-0.172.0-probe-verdicts.json: two 2 s native hooks per dispatch started 0-5 ms apart in all 11 dispatches across seven events)"
+            ],
+            "owner": "relay-2da1aa"
+          },
+          "retryFlag": {
+            "status": "not-applicable",
+            "evidence": []
+          },
+          "outerFailure": {
+            "status": "failed",
+            "evidence": [
+              "host-a agent-driven live probe outer-kill f04e87aa43b0 2026-11-28, codex 0.172.0 interactive, relay 27c39f40e1952f09273dfd81942bcef7e7673a61; scripts/hook-qualification/probes.mjs at 27c39f40e1952f09273dfd81942bcef7e7673a61 (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts attached to relay-ab1911 as codex-0.172.0-probe-verdicts.json: SIGTERM to relay after 1 s: Codex proceeded (the guarded command ran), no subscriber outlived relay by more than 1080 ms, relay reap clean",
+              "host-a agent-driven live probe outer-timeout 7d2f61ce7f01 2026-11-28, codex 0.172.0 interactive, relay 27c39f40e1952f09273dfd81942bcef7e7673a61; scripts/hook-qualification/probes.mjs at 27c39f40e1952f09273dfd81942bcef7e7673a61 (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts attached to relay-ab1911 as codex-0.172.0-probe-verdicts.json: harness timeout lowered to 3 s: Codex reported the hook timed out and proceeded (the guarded command ran), but its process-group SIGKILL left relay's subscribers running (7 CLEANUP_INCIDENT records)"
+            ],
+            "owner": "relay-e200ec"
+          },
+          "policyEquivalence": {
+            "status": "unknown",
+            "evidence": [
+              "no owner replay of the migrated policy commands"
+            ],
+            "owner": "hq-a83688"
+          }
+        },
+        {
+          "event": "Stop",
+          "migratingNatives": [
+            "claim-guard",
+            "harness-state-refresh",
+            "turn-pause"
+          ],
+          "status": "unqualified",
+          "decode": {
+            "status": "passed",
+            "evidence": [
+              "test/fixtures/hook-events/codex.Stop.input.json (test/hook-event.test.js) at 27c39f40e1952f09273dfd81942bcef7e7673a61",
+              "host-a agent-driven live probe delivery c631064d5fc7 2026-11-28, codex 0.172.0 interactive, relay 27c39f40e1952f09273dfd81942bcef7e7673a61; scripts/hook-qualification/probes.mjs at 27c39f40e1952f09273dfd81942bcef7e7673a61 (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts attached to relay-ab1911 as codex-0.172.0-probe-verdicts.json: the live native payload decoded and reached its subscribers"
+            ]
+          },
+          "nativeReply": {
+            "status": "passed",
+            "evidence": [
+              "reply encoding fixtures (test/hook-event.test.js, test/stop-recovery.test.js, test/notice.test.js) at 27c39f40e1952f09273dfd81942bcef7e7673a61",
+              "host-a agent-driven live probe stop-retry a7897acff000 2026-11-28, codex 0.172.0 interactive, relay 27c39f40e1952f09273dfd81942bcef7e7673a61; scripts/hook-qualification/probes.mjs at 27c39f40e1952f09273dfd81942bcef7e7673a61 (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts attached to relay-ab1911 as codex-0.172.0-probe-verdicts.json: a refusal (block with reason) made Codex continue with the reason as the next prompt"
+            ]
+          },
+          "liveDelivery": {
+            "status": "passed",
+            "evidence": [
+              "host-a agent-driven live probe delivery c631064d5fc7 2026-11-28, codex 0.172.0 interactive, relay 27c39f40e1952f09273dfd81942bcef7e7673a61; scripts/hook-qualification/probes.mjs at 27c39f40e1952f09273dfd81942bcef7e7673a61 (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts attached to relay-ab1911 as codex-0.172.0-probe-verdicts.json: the observer received the Stop event"
+            ]
+          },
+          "failure": {
+            "status": "passed",
+            "evidence": [
+              "fixture failure replies (test/dispatch.test.js, test/stop-recovery.test.js) at 27c39f40e1952f09273dfd81942bcef7e7673a61"
+            ]
+          },
+          "cleanup": {
+            "status": "failed",
+            "evidence": [
+              "test/child-containment.test.js at 27c39f40e1952f09273dfd81942bcef7e7673a61",
+              "host-a agent-driven live probe outer-timeout 7d2f61ce7f01 2026-11-28, codex 0.172.0 interactive, relay 27c39f40e1952f09273dfd81942bcef7e7673a61; scripts/hook-qualification/probes.mjs at 27c39f40e1952f09273dfd81942bcef7e7673a61 (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts attached to relay-ab1911 as codex-0.172.0-probe-verdicts.json: at a 3 s harness timeout Codex sends SIGKILL to the hook's whole process group, which kills relay's dispatcher and supervisor together; every hung subscriber outlived relay (longest 30021 ms) and relay reap reported 7 CLEANUP_INCIDENT records"
+            ],
+            "owner": "relay-e200ec"
+          },
+          "latency": {
+            "status": "unknown",
+            "evidence": [
+              "not measured; Codex 0.172.0 runs matching hooks in parallel (host-a agent-driven live probe schedule 08979ab442f4 2026-11-28, codex 0.172.0 interactive, relay 27c39f40e1952f09273dfd81942bcef7e7673a61; scripts/hook-qualification/probes.mjs at 27c39f40e1952f09273dfd81942bcef7e7673a61 (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts attached to relay-ab1911 as codex-0.172.0-probe-verdicts.json: two 2 s native hooks per dispatch started 0-5 ms apart in all 11 dispatches across seven events)"
+            ],
+            "owner": "relay-2da1aa"
+          },
+          "retryFlag": {
+            "status": "passed",
+            "evidence": [
+              "host-a agent-driven live probe stop-retry a7897acff000 2026-11-28, codex 0.172.0 interactive, relay 27c39f40e1952f09273dfd81942bcef7e7673a61; scripts/hook-qualification/probes.mjs at 27c39f40e1952f09273dfd81942bcef7e7673a61 (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts attached to relay-ab1911 as codex-0.172.0-probe-verdicts.json: a missing guard command made relay refuse (EXECUTABLE_NOT_FOUND); native Stop payloads [false,true,false,true]; relay let each retry stop and the session ended with no loop"
+            ]
+          },
+          "outerFailure": {
+            "status": "failed",
+            "evidence": [
+              "host-a agent-driven live probe outer-kill f04e87aa43b0 2026-11-28, codex 0.172.0 interactive, relay 27c39f40e1952f09273dfd81942bcef7e7673a61; scripts/hook-qualification/probes.mjs at 27c39f40e1952f09273dfd81942bcef7e7673a61 (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts attached to relay-ab1911 as codex-0.172.0-probe-verdicts.json: SIGTERM to relay after 1 s: Codex proceeded (the guarded command ran), no subscriber outlived relay by more than 1080 ms, relay reap clean",
+              "host-a agent-driven live probe outer-timeout 7d2f61ce7f01 2026-11-28, codex 0.172.0 interactive, relay 27c39f40e1952f09273dfd81942bcef7e7673a61; scripts/hook-qualification/probes.mjs at 27c39f40e1952f09273dfd81942bcef7e7673a61 (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts attached to relay-ab1911 as codex-0.172.0-probe-verdicts.json: harness timeout lowered to 3 s: Codex reported the hook timed out and proceeded (the guarded command ran), but its process-group SIGKILL left relay's subscribers running (7 CLEANUP_INCIDENT records)"
+            ],
+            "owner": "relay-e200ec"
+          },
+          "policyEquivalence": {
+            "status": "unknown",
+            "evidence": [
+              "no owner replay of the migrated policy commands"
+            ],
+            "owner": "hq-a83688"
+          }
+        },
+        {
+          "event": "SubagentStop",
+          "migratingNatives": [
+            "claim-guard",
+            "turn-pause"
+          ],
+          "status": "unqualified",
+          "decode": {
+            "status": "passed",
+            "evidence": [
+              "test/fixtures/hook-events/codex.SubagentStop.input.json (test/hook-event.test.js) at 27c39f40e1952f09273dfd81942bcef7e7673a61",
+              "host-a agent-driven live probe delivery c631064d5fc7 2026-11-28, codex 0.172.0 interactive, relay 27c39f40e1952f09273dfd81942bcef7e7673a61; scripts/hook-qualification/probes.mjs at 27c39f40e1952f09273dfd81942bcef7e7673a61 (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts attached to relay-ab1911 as codex-0.172.0-probe-verdicts.json: the live native payload decoded and reached its subscribers"
+            ]
+          },
+          "nativeReply": {
+            "status": "passed",
+            "evidence": [
+              "reply encoding fixtures (test/hook-event.test.js, test/stop-recovery.test.js, test/notice.test.js) at 27c39f40e1952f09273dfd81942bcef7e7673a61",
+              "host-a agent-driven live probe stop-retry a7897acff000 2026-11-28, codex 0.172.0 interactive, relay 27c39f40e1952f09273dfd81942bcef7e7673a61; scripts/hook-qualification/probes.mjs at 27c39f40e1952f09273dfd81942bcef7e7673a61 (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts attached to relay-ab1911 as codex-0.172.0-probe-verdicts.json: a refusal made the subagent continue with the reason as its next prompt"
+            ]
+          },
+          "liveDelivery": {
+            "status": "passed",
+            "evidence": [
+              "host-a agent-driven live probe delivery c631064d5fc7 2026-11-28, codex 0.172.0 interactive, relay 27c39f40e1952f09273dfd81942bcef7e7673a61; scripts/hook-qualification/probes.mjs at 27c39f40e1952f09273dfd81942bcef7e7673a61 (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts attached to relay-ab1911 as codex-0.172.0-probe-verdicts.json: the observer received the SubagentStop event"
+            ]
+          },
+          "failure": {
+            "status": "passed",
+            "evidence": [
+              "fixture failure replies (test/dispatch.test.js, test/stop-recovery.test.js) at 27c39f40e1952f09273dfd81942bcef7e7673a61"
+            ]
+          },
+          "cleanup": {
+            "status": "failed",
+            "evidence": [
+              "test/child-containment.test.js at 27c39f40e1952f09273dfd81942bcef7e7673a61",
+              "host-a agent-driven live probe outer-timeout 7d2f61ce7f01 2026-11-28, codex 0.172.0 interactive, relay 27c39f40e1952f09273dfd81942bcef7e7673a61; scripts/hook-qualification/probes.mjs at 27c39f40e1952f09273dfd81942bcef7e7673a61 (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts attached to relay-ab1911 as codex-0.172.0-probe-verdicts.json: at a 3 s harness timeout Codex sends SIGKILL to the hook's whole process group, which kills relay's dispatcher and supervisor together; every hung subscriber outlived relay (longest 30021 ms) and relay reap reported 7 CLEANUP_INCIDENT records"
+            ],
+            "owner": "relay-e200ec"
+          },
+          "latency": {
+            "status": "unknown",
+            "evidence": [
+              "not measured; Codex 0.172.0 runs matching hooks in parallel (host-a agent-driven live probe schedule 08979ab442f4 2026-11-28, codex 0.172.0 interactive, relay 27c39f40e1952f09273dfd81942bcef7e7673a61; scripts/hook-qualification/probes.mjs at 27c39f40e1952f09273dfd81942bcef7e7673a61 (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts attached to relay-ab1911 as codex-0.172.0-probe-verdicts.json: two 2 s native hooks per dispatch started 0-5 ms apart in all 11 dispatches across seven events)"
+            ],
+            "owner": "relay-2da1aa"
+          },
+          "retryFlag": {
+            "status": "passed",
+            "evidence": [
+              "host-a agent-driven live probe stop-retry a7897acff000 2026-11-28, codex 0.172.0 interactive, relay 27c39f40e1952f09273dfd81942bcef7e7673a61; scripts/hook-qualification/probes.mjs at 27c39f40e1952f09273dfd81942bcef7e7673a61 (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts attached to relay-ab1911 as codex-0.172.0-probe-verdicts.json: a missing guard command made relay refuse (EXECUTABLE_NOT_FOUND); native SubagentStop payloads [false,true]; relay let each retry stop and the session ended with no loop"
+            ]
+          },
+          "outerFailure": {
+            "status": "failed",
+            "evidence": [
+              "host-a agent-driven live probe outer-kill f04e87aa43b0 2026-11-28, codex 0.172.0 interactive, relay 27c39f40e1952f09273dfd81942bcef7e7673a61; scripts/hook-qualification/probes.mjs at 27c39f40e1952f09273dfd81942bcef7e7673a61 (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts attached to relay-ab1911 as codex-0.172.0-probe-verdicts.json: SIGTERM to relay after 1 s: Codex proceeded (the guarded command ran), no subscriber outlived relay by more than 1080 ms, relay reap clean",
+              "host-a agent-driven live probe outer-timeout 7d2f61ce7f01 2026-11-28, codex 0.172.0 interactive, relay 27c39f40e1952f09273dfd81942bcef7e7673a61; scripts/hook-qualification/probes.mjs at 27c39f40e1952f09273dfd81942bcef7e7673a61 (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts attached to relay-ab1911 as codex-0.172.0-probe-verdicts.json: harness timeout lowered to 3 s: Codex reported the hook timed out and proceeded (the guarded command ran), but its process-group SIGKILL left relay's subscribers running (7 CLEANUP_INCIDENT records)"
+            ],
+            "owner": "relay-e200ec"
+          },
+          "policyEquivalence": {
+            "status": "unknown",
+            "evidence": [
+              "no owner replay of the migrated policy commands"
+            ],
+            "owner": "hq-a83688"
+          }
+        },
+        {
+          "event": "SessionEnd",
+          "migratingNatives": [
+            "turn-pause"
+          ],
+          "status": "unqualified",
+          "decode": {
+            "status": "passed",
+            "evidence": [
+              "test/fixtures/hook-events/codex.SessionEnd.input.json (test/hook-event.test.js) at 27c39f40e1952f09273dfd81942bcef7e7673a61",
+              "host-a agent-driven live probe delivery c631064d5fc7 2026-11-28, codex 0.172.0 interactive, relay 27c39f40e1952f09273dfd81942bcef7e7673a61; scripts/hook-qualification/probes.mjs at 27c39f40e1952f09273dfd81942bcef7e7673a61 (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts attached to relay-ab1911 as codex-0.172.0-probe-verdicts.json: the live native payload decoded and reached its subscribers"
+            ]
+          },
+          "nativeReply": {
+            "status": "passed",
+            "evidence": [
+              "reply encoding fixtures (test/hook-event.test.js, test/stop-recovery.test.js, test/notice.test.js) at 27c39f40e1952f09273dfd81942bcef7e7673a61"
+            ]
+          },
+          "liveDelivery": {
+            "status": "passed",
+            "evidence": [
+              "host-a agent-driven live probe delivery c631064d5fc7 2026-11-28, codex 0.172.0 interactive, relay 27c39f40e1952f09273dfd81942bcef7e7673a61; scripts/hook-qualification/probes.mjs at 27c39f40e1952f09273dfd81942bcef7e7673a61 (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts attached to relay-ab1911 as codex-0.172.0-probe-verdicts.json: the observer received the SessionEnd event"
+            ]
+          },
+          "failure": {
+            "status": "passed",
+            "evidence": [
+              "fixture failure replies (test/dispatch.test.js, test/stop-recovery.test.js) at 27c39f40e1952f09273dfd81942bcef7e7673a61"
+            ]
+          },
+          "cleanup": {
+            "status": "passed",
+            "evidence": [
+              "test/child-containment.test.js at 27c39f40e1952f09273dfd81942bcef7e7673a61",
+              "host-a agent-driven live probe delivery c631064d5fc7 2026-11-28, codex 0.172.0 interactive, relay 27c39f40e1952f09273dfd81942bcef7e7673a61; scripts/hook-qualification/probes.mjs at 27c39f40e1952f09273dfd81942bcef7e7673a61 (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts attached to relay-ab1911 as codex-0.172.0-probe-verdicts.json: no subscriber survived; relay reap clean"
+            ]
+          },
+          "latency": {
+            "status": "unknown",
+            "evidence": [
+              "not measured; Codex 0.172.0 runs matching hooks in parallel (host-a agent-driven live probe schedule 08979ab442f4 2026-11-28, codex 0.172.0 interactive, relay 27c39f40e1952f09273dfd81942bcef7e7673a61; scripts/hook-qualification/probes.mjs at 27c39f40e1952f09273dfd81942bcef7e7673a61 (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts attached to relay-ab1911 as codex-0.172.0-probe-verdicts.json: two 2 s native hooks per dispatch started 0-5 ms apart in all 11 dispatches across seven events)"
+            ],
+            "owner": "relay-2da1aa"
+          },
+          "retryFlag": {
+            "status": "not-applicable",
+            "evidence": []
+          },
+          "outerFailure": {
+            "status": "unknown",
+            "evidence": [
+              "not exercised: at Codex's 3 s SessionEnd cap the only admitted subscriber is a 50 ms observer, so relay finishes before the harness timeout or a 1 s kill (host-a agent-driven live probe outer-timeout 7d2f61ce7f01 2026-11-28, codex 0.172.0 interactive, relay 27c39f40e1952f09273dfd81942bcef7e7673a61; scripts/hook-qualification/probes.mjs at 27c39f40e1952f09273dfd81942bcef7e7673a61 (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts attached to relay-ab1911 as codex-0.172.0-probe-verdicts.json)"
+            ],
+            "owner": "relay-e200ec"
+          },
+          "policyEquivalence": {
+            "status": "unknown",
+            "evidence": [
+              "no owner replay of the migrated policy commands"
+            ],
+            "owner": "hq-a83688"
+          }
+        }
+      ],
+      "notInstalled": {
+        "PostToolUse": "stays native (plan amendment 1)",
+        "owner": "relay-2da1aa"
+      }
+    },
+    {
+      "harness": "codex",
       "version": "0.168.0",
       "sessionMode": "interactive",
       "platform": "linux",
