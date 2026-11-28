@@ -8,10 +8,11 @@ import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const STUB = join(fileURLToPath(new URL('.', import.meta.url)), 'stub-model.mjs');
-const delay = (ms) => new Promise((done) => setTimeout(done, ms));
-const quote = (value) => `'${String(value).replaceAll("'", "'\\''")}'`;
-function requireThat(ok, message) { if (!ok) throw new Error(message); }
+export const delay = (/** @type {number} */ ms) => new Promise((done) => setTimeout(done, ms));
+export const shellQuote = (/** @type {unknown} */ value) => `'${String(value).replaceAll("'", "'\\''")}'`;
+function requireThat(/** @type {unknown} */ ok, /** @type {string} */ message) { if (!ok) throw new Error(message); }
 
+/** @param {{home: string, port: number, path?: string, terminal?: boolean}} options */
 export function liveEnvironment({ home, port, path = [dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter), terminal = false }) {
   return {
     PATH: path, HOME: home, ...(terminal ? { TERM: 'xterm-256color' } : {}), LANG: 'C.UTF-8',
@@ -22,6 +23,7 @@ export function liveEnvironment({ home, port, path = [dirname(process.execPath),
   };
 }
 
+/** @param {{runDir: string, replies: unknown[], stubModule?: string, readyTimeoutMs?: number}} options */
 export async function startStubModel({ runDir, replies, stubModule = STUB, readyTimeoutMs = 5000 }) {
   const root = resolve(runDir), requests = join(root, 'requests');
   mkdirSync(requests, { recursive: true, mode: 0o700 });
@@ -35,8 +37,10 @@ export async function startStubModel({ runDir, replies, stubModule = STUB, ready
   child.stdout.on('data', (chunk) => { stdout += chunk; });
   child.stderr.on('data', (chunk) => { stderr += chunk; });
   const exited = new Promise((resolveExit) => child.once('exit', (code, signal) => resolveExit({ code, signal })));
-  let stopResolved;
+  /** @type {(value?: unknown) => void} */
+  let stopResolved = () => {};
   const stopped = new Promise((done) => { stopResolved = done; });
+  /** @type {Promise<number>} */
   const ready = new Promise((resolveReady, reject) => {
     const timer = setTimeout(() => reject(new Error(`stub did not listen: ${stderr || stdout}`)), readyTimeoutMs);
     child.stdout.on('data', () => {
@@ -62,14 +66,129 @@ export async function startStubModel({ runDir, replies, stubModule = STUB, ready
   }
 }
 
-function harnessPath(value) {
+/**
+ * Processes a live probe starts, killed on SIGINT/SIGTERM or close, with one abort reason shared by
+ * every bounded wait. Callers register extra cleanups (a tmux server, a stub) with onAbort.
+ * @param {{timeoutMs?: number}} [options]
+ */
+export function ownedProcesses({ timeoutMs = 120000 } = {}) {
+  /** @type {Set<import('node:child_process').ChildProcess>} */
+  const active = new Set();
+  /** @type {Set<() => void>} */
+  const cleanups = new Set();
+  /** @type {Error|null} */
+  let aborted = null;
+  const abort = (/** @type {string} */ signal) => {
+    aborted ??= new Error(`live probe interrupted by ${signal}`);
+    for (const child of active) child.kill('SIGKILL');
+    for (const cleanup of cleanups) cleanup();
+  };
+  const onInt = () => abort('SIGINT'), onTerm = () => abort('SIGTERM');
+  process.once('SIGINT', onInt); process.once('SIGTERM', onTerm);
+  const check = () => { if (aborted) throw aborted; };
+  /**
+   * @param {string} command @param {string[]} args
+   * @param {{cwd?: string, env?: Record<string, string>, timeout?: number, input?: string}} [options]
+   * @returns {Promise<{code: number|null, signal: string|null, stdout: string, stderr: string}>}
+   */
+  async function run(command, args, { cwd, env, timeout = timeoutMs, input } = {}) {
+    check();
+    const child = spawn(command, args, { cwd, env, timeout, killSignal: 'SIGKILL', stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
+    active.add(child);
+    let stdout = '', stderr = '';
+    child.stdout?.on('data', (chunk) => { stdout += chunk; if (Buffer.byteLength(stdout) > 16 * 1024 * 1024) child.kill('SIGKILL'); });
+    child.stderr?.on('data', (chunk) => { stderr += chunk; if (Buffer.byteLength(stderr) > 16 * 1024 * 1024) child.kill('SIGKILL'); });
+    if (input !== undefined) child.stdin?.end(input);
+    /** @type {{code: number|null, signal: string|null, stdout: string, stderr: string}} */
+    const result = await new Promise((resolveResult, reject) => {
+      child.once('error', reject);
+      child.once('close', (code, signal) => resolveResult({ code, signal, stdout, stderr }));
+    });
+    active.delete(child);
+    check();
+    requireThat(Buffer.byteLength(stdout) <= 16 * 1024 * 1024 && Buffer.byteLength(stderr) <= 16 * 1024 * 1024, `${command} output exceeded 16 MiB`);
+    return result;
+  }
+  return {
+    run, check,
+    get aborted() { return aborted; },
+    onAbort(/** @type {() => void} */ cleanup) { cleanups.add(cleanup); return () => cleanups.delete(cleanup); },
+    close() {
+      process.removeListener('SIGINT', onInt); process.removeListener('SIGTERM', onTerm);
+      for (const child of active) child.kill('SIGKILL');
+    },
+  };
+}
+
+/**
+ * A private tmux server (its socket in a fresh 0700 directory) holding one session, so a real
+ * interactive harness runs without the live desktop. Every wait is bounded and leaves a pane
+ * snapshot on timeout.
+ * @param {{root: string, label: string, owner: ReturnType<typeof ownedProcesses>, log: (message: string) => void}} options
+ */
+export function privateTmux({ root, label, owner, log }) {
+  const socketDir = mkdtempSync(join(tmpdir(), 'rqs-')), socket = join(socketDir, 'tmux.sock');
+  const session = label.replace(/[^A-Za-z0-9_-]/g, '-');
+  const tmuxEnv = { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: root, LANG: 'C.UTF-8' };
+  const tmux = (/** @type {string[]} */ args, timeout = 10000) => owner.run('tmux', ['-S', socket, ...args], { cwd: root, env: tmuxEnv, timeout });
+  let closed = false;
+  const kill = () => { if (!closed) spawnSync('tmux', ['-S', socket, 'kill-server'], { env: tmuxEnv }); };
+  const release = owner.onAbort(kill);
+  const pane = async () => (await tmux(['capture-pane', '-p', '-t', session])).stdout;
+  const snapshot = async (/** @type {string} */ name) => { writeFileSync(join(root, `pane-${name}.txt`), await pane(), { mode: 0o600 }); };
+  return {
+    pane, snapshot,
+    /** @param {string} command a shell command line (quote it with shellQuote) @param {string} cwd */
+    async start(command, cwd) {
+      const started = await tmux(['new-session', '-d', '-s', session, '-x', '200', '-y', '50', '-c', cwd, command]);
+      requireThat(started.code === 0, `tmux new-session failed: ${started.stderr}`);
+    },
+    /** @param {string} description @param {() => Promise<unknown>|unknown} predicate */
+    async waitFor(description, predicate, limit = 60000) {
+      const deadline = Date.now() + limit;
+      while (!owner.aborted && Date.now() < deadline) {
+        if (await predicate()) { log(`ok: ${description}`); return; }
+        await delay(250);
+      }
+      await snapshot(`timeout-${Date.now()}`).catch(() => {});
+      log(`TIMEOUT waiting for ${description}`);
+      throw owner.aborted ?? new Error(`timed out waiting for ${description}`);
+    },
+    /** @param {string} text */
+    async submit(text) {
+      await tmux(['send-keys', '-t', session, '-l', text]); await delay(400); await tmux(['send-keys', '-t', session, 'Enter']);
+      log(`submitted: ${text}`);
+    },
+    /** @param {...string} keys */
+    async keys(...keys) { await tmux(['send-keys', '-t', session, ...keys]); log(`keys: ${keys.join(' ')}`); },
+    async alive() { return (await tmux(['has-session', '-t', session])).code === 0; },
+    close() { kill(); closed = true; release(); rmSync(socketDir, { recursive: true, force: true }); },
+  };
+}
+
+/** @param {string|undefined} value @param {string} name */
+export function harnessPath(value, name = 'claude') {
   if (value) return realpathSync(value);
-  const found = spawnSync('/bin/sh', ['-c', 'command -v claude'], { encoding: 'utf8', env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: '/nonexistent' } });
-  requireThat(found.status === 0 && found.stdout.trim(), 'claude is not on PATH; pass --claude PATH');
+  const found = spawnSync('/bin/sh', ['-c', `command -v ${name}`], { encoding: 'utf8', env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: '/nonexistent' } });
+  requireThat(found.status === 0 && found.stdout.trim(), `${name} is not on PATH; pass --${name} PATH`);
   return realpathSync(found.stdout.trim());
 }
 
-/** Run one startup session and one resumed session against a private Claude Code home. */
+/** The onboarding and trust state a private Claude Code home needs to start without a dialog. @param {string} home @param {string} work */
+export function seedClaudeHome(home, work) {
+  mkdirSync(join(home, '.claude'), { recursive: true, mode: 0o700 });
+  const configuration = { hasCompletedOnboarding: true, theme: 'dark', numStartups: 5,
+    customApiKeyResponses: { approved: ['tub-0000000000000000'], rejected: [] },
+    projects: { [work]: { hasTrustDialogAccepted: true, hasCompletedProjectOnboarding: true } } };
+  writeFileSync(join(home, '.claude/.claude.json'), JSON.stringify(configuration), { mode: 0o600 });
+  writeFileSync(join(home, '.claude.json'), JSON.stringify(configuration), { mode: 0o600 });
+}
+
+/**
+ * Run one startup session and one resumed session against a private Claude Code home.
+ * @param {{runDir: string, mode: string, claude?: string, label: string, replies: unknown[], sleep?: number,
+ *   firstPrompt?: string, resumePrompt?: string, firstAnswer?: string, resumedAnswer?: string, model?: string, timeoutMs?: number}} options
+ */
 export async function runClaudeTurns({ runDir, mode, claude, label, replies, sleep = 0,
   firstPrompt = 'selection first', resumePrompt = 'selection resumed',
   firstAnswer = 'selection first turn done', resumedAnswer = 'selection resumed turn done',
@@ -79,51 +198,22 @@ export async function runClaudeTurns({ runDir, mode, claude, label, replies, sle
   const root = resolve(runDir), home = join(root, 'home'), work = join(root, 'work');
   const executable = harnessPath(claude);
   const stub = await startStubModel({ runDir: root, replies });
-  const active = new Set();
-  let aborted = null, tmuxCleanup = null;
-  const abort = (signal) => {
-    aborted ??= new Error(`live probe interrupted by ${signal}`);
-    for (const child of active) child.kill('SIGKILL');
-    if (tmuxCleanup) tmuxCleanup();
-    void stub.stop();
-  };
-  const onInt = () => abort('SIGINT'), onTerm = () => abort('SIGTERM');
-  process.once('SIGINT', onInt); process.once('SIGTERM', onTerm);
-
-  async function run(command, args, { cwd = work, env, timeout = timeoutMs } = {}) {
-    requireThat(!aborted, aborted?.message);
-    const child = spawn(command, args, { cwd, env, timeout, killSignal: 'SIGKILL' });
-    active.add(child);
-    let stdout = '', stderr = '';
-    child.stdout.on('data', (chunk) => { stdout += chunk; requireThat(Buffer.byteLength(stdout) < 16 * 1024 * 1024, 'harness output exceeded 16 MiB'); });
-    child.stderr.on('data', (chunk) => { stderr += chunk; requireThat(Buffer.byteLength(stderr) < 16 * 1024 * 1024, 'harness error output exceeded 16 MiB'); });
-    const result = await new Promise((resolveResult, reject) => {
-      child.once('error', reject);
-      child.once('close', (code, signal) => resolveResult({ code, signal, stdout, stderr }));
-    });
-    active.delete(child);
-    requireThat(!aborted, aborted?.message);
-    return result;
-  }
-
+  const owner = ownedProcesses({ timeoutMs });
+  owner.onAbort(() => { void stub.stop(); });
   try {
-    const configuration = { hasCompletedOnboarding: true, theme: 'dark', numStartups: 5,
-      customApiKeyResponses: { approved: ['tub-0000000000000000'], rejected: [] },
-      projects: { [work]: { hasTrustDialogAccepted: true, hasCompletedProjectOnboarding: true } } };
-    writeFileSync(join(home, '.claude/.claude.json'), JSON.stringify(configuration), { mode: 0o600 });
-    writeFileSync(join(home, '.claude.json'), JSON.stringify(configuration), { mode: 0o600 });
+    seedClaudeHome(home, work);
     const env = liveEnvironment({ home, port: stub.port, terminal: mode === 'interactive' });
-    const driver = (message) => writeFileSync(join(root, 'driver.log'), `${new Date().toISOString()} ${message}\n`, { flag: 'a', mode: 0o600 });
-    const version = await run(executable, ['--version'], { env, timeout: 10000 });
+    const driver = (/** @type {string} */ message) => writeFileSync(join(root, 'driver.log'), `${new Date().toISOString()} ${message}\n`, { flag: 'a', mode: 0o600 });
+    const version = await owner.run(executable, ['--version'], { cwd: work, env, timeout: 10000 });
     requireThat(version.code === 0, `claude --version failed: ${version.stderr}`);
     writeFileSync(join(root, 'claude-version.txt'), version.stdout, { mode: 0o600 });
     const common = ['--setting-sources', 'user', '--model', model];
 
     if (mode === 'print') {
-      const printTurn = async (number, prompt, resume) => {
+      const printTurn = async (/** @type {number} */ number, /** @type {string} */ prompt, /** @type {string|null} */ resume) => {
         const args = ['-p', ...common, ...(resume ? ['--resume', resume] : []), '--output-format', 'json',
           '--debug', 'hooks', '--debug-file', join(root, `debug-${number}.log`), prompt];
-        const result = await run(executable, args, { env });
+        const result = await owner.run(executable, args, { cwd: work, env });
         writeFileSync(join(root, `result-${number}.json`), result.stdout, { mode: 0o600 });
         writeFileSync(join(root, `stderr-${number}.log`), result.stderr, { mode: 0o600 });
         driver(`print turn ${number} rc=${result.code ?? result.signal}`);
@@ -135,36 +225,18 @@ export async function runClaudeTurns({ runDir, mode, claude, label, replies, sle
       const session = await printTurn(1, firstPrompt, null);
       await printTurn(2, resumePrompt, session);
     } else if (mode === 'interactive') {
-      const socketDir = mkdtempSync(join(tmpdir(), 'rqs-')), socket = join(socketDir, 'tmux.sock'), session = label.replace(/[^A-Za-z0-9_-]/g, '-');
-      const tmuxEnv = { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: root, LANG: 'C.UTF-8' };
-      const tmux = (args, timeout = 10000) => run('tmux', ['-S', socket, ...args], { cwd: root, env: tmuxEnv, timeout });
-      tmuxCleanup = () => { spawnSync('tmux', ['-S', socket, 'kill-server'], { env: tmuxEnv }); };
+      const terminal = privateTmux({ root, label, owner, log: driver });
       try {
-        const pane = async () => (await tmux(['capture-pane', '-p', '-t', session])).stdout;
-        const waitFor = async (description, predicate, limit = 60000) => {
-          const deadline = Date.now() + limit;
-          while (!aborted && Date.now() < deadline) {
-            if (await predicate()) { driver(`ok: ${description}`); return; }
-            await delay(250);
-          }
-          writeFileSync(join(root, `pane-timeout-${Date.now()}.txt`), await pane(), { mode: 0o600 });
-          throw aborted ?? new Error(`timed out waiting for ${description}`);
-        };
-        const submit = async (text) => {
-          await tmux(['send-keys', '-t', session, '-l', text]); await delay(400); await tmux(['send-keys', '-t', session, 'Enter']);
-        };
-        const round = async (prompt, answer, resume, number) => {
+        const round = async (/** @type {string} */ prompt, /** @type {string} */ answer, /** @type {string|null} */ resume, /** @type {number} */ number) => {
           const args = [common, '--permission-mode', 'default', ...(resume ? ['--resume', resume] : []),
             '--debug', 'hooks', '--debug-file', join(root, `debug-${number}.log`)].flat();
-          const command = ['env', '-i', ...Object.entries(env).map(([key, value]) => `${key}=${value}`), executable, ...args].map(quote).join(' ');
-          const started = await tmux(['new-session', '-d', '-s', session, '-x', '200', '-y', '50', '-c', work, command]);
-          requireThat(started.code === 0, `tmux new-session failed: ${started.stderr}`);
-          await waitFor('prompt ready', async () => (await pane()).includes('for shortcuts'));
-          await submit(prompt);
-          await waitFor('turn reply', async () => (await pane()).includes(answer));
+          await terminal.start(['env', '-i', ...Object.entries(env).map(([key, value]) => `${key}=${value}`), executable, ...args].map(shellQuote).join(' '), work);
+          await terminal.waitFor('prompt ready', async () => (await terminal.pane()).includes('for shortcuts'));
+          await terminal.submit(prompt);
+          await terminal.waitFor('turn reply', async () => (await terminal.pane()).includes(answer));
           await delay(Math.round(sleep * 1000) + 4000);
-          await submit('/exit');
-          await waitFor('session exit', async () => (await tmux(['has-session', '-t', session])).code !== 0);
+          await terminal.submit('/exit');
+          await terminal.waitFor('session exit', async () => !(await terminal.alive()));
         };
         await round(firstPrompt, firstAnswer, null, 1);
         const projects = readdirSync(join(home, '.claude/projects'), { recursive: true, withFileTypes: true });
@@ -172,8 +244,7 @@ export async function runClaudeTurns({ runDir, mode, claude, label, replies, sle
         requireThat(transcripts.length === 1, `expected one interactive transcript, found ${transcripts.length}`);
         await round(resumePrompt, resumedAnswer, transcripts[0].name.slice(0, -6), 2);
       } finally {
-        tmuxCleanup(); tmuxCleanup = null;
-        rmSync(socketDir, { recursive: true, force: true });
+        terminal.close();
       }
     } else {
       throw new Error(`unknown mode ${mode}`);
@@ -181,9 +252,7 @@ export async function runClaudeTurns({ runDir, mode, claude, label, replies, sle
     driver('done');
     return { runDir: root, mode, label, claude: executable, version: readFileSync(join(root, 'claude-version.txt'), 'utf8').trim() };
   } finally {
-    process.removeListener('SIGINT', onInt); process.removeListener('SIGTERM', onTerm);
-    if (tmuxCleanup) tmuxCleanup();
-    for (const child of active) child.kill('SIGKILL');
+    owner.close();
     await stub.stop();
   }
 }

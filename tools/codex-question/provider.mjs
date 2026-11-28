@@ -5,7 +5,9 @@ export const customToolCall = (callId,name,input,namespace) => ({type:'response.
 export const assistantMessage = (id,text) => ({type:'response.output_item.done',item:{type:'message',role:'assistant',id,content:[{type:'output_text',text}]}});
 export const completed = id => ({type:'response.completed',response:{id,usage:{input_tokens:0,input_tokens_details:null,output_tokens:0,output_tokens_details:null,total_tokens:0}}});
 
-export async function startScriptedProvider({script,signal,maxBodyBytes=8*1024*1024}) {
+// `onBody(index, body)` (optional) receives each parsed request body before its step runs, for probes
+// that check what reached the model (hook context, refusal reasons) beyond the summarized request.
+export async function startScriptedProvider({script,signal,maxBodyBytes=8*1024*1024,onBody}) {
  const requests=[],delays=new Set(); let step=0, failure, closing;
  const server=http.createServer(async(req,res)=>{
   const path=req.url, index=requests.length;
@@ -24,6 +26,7 @@ export async function startScriptedProvider({script,signal,maxBodyBytes=8*1024*1
    // Catalog models in code mode receive their tools as an input item, not in `tools`.
    additionalTools:(body.input??[]).filter(i=>i?.type==='additional_tools'&&Array.isArray(i.tools)).flatMap(i=>i.tools.flatMap(t=>t?.type==='namespace'&&Array.isArray(t.tools)?t.tools.map(c=>({name:c?.name,type:c?.type,namespace:t.name})):[{name:t?.name,type:t?.type,namespace:null}])),model:typeof body.model==='string'?body.model:null,toolTypes:(body.tools??[]).map(t=>[t?.type??null,t?.name??t?.function?.name??null]),userTexts:(body.input??[]).filter(i=>i?.type==='message'&&i.role==='user').map(i=>typeof i.content==='string'?i.content:Array.isArray(i.content)?i.content.map(c=>typeof c?.text==='string'?c.text:'').join(''):'')};
    requests.push(r);
+   onBody?.(index,body);
    if(step>=script.length){failure=new Error('script-exhausted');res.writeHead(500).end('script-exhausted');return}
    // A step returns its events, or {delayMs, events} to hold the response (abortable by close).
    const reply=await script[step++](r),events=Array.isArray(reply)?reply:reply.events;
