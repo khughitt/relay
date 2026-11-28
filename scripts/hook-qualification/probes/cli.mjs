@@ -4,9 +4,9 @@
 // on the installer's own bindings. Each run writes its raw evidence and verdict.json into a new run
 // directory; nothing outside it changes, and no host hook, setting, PATH entry or service is touched.
 //
-//   node probes.mjs run --harness claude-code|codex --probe NAME --output DIR [--relay CHECKOUT] [--harness-bin PATH]
-//   node probes.mjs verdict DIR...
-//   node probes.mjs list
+//   node cli.mjs run --harness claude-code|codex --probe NAME --output DIR [--relay CHECKOUT] [--harness-bin PATH]
+//   node cli.mjs verdict DIR...
+//   node cli.mjs list
 //
 // `run` refuses unless only the loopback interface is visible (run it under
 // `bwrap --dev-bind / / --unshare-net --die-with-parent`), so no request can leave the host.
@@ -14,11 +14,12 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { delay, ownedProcesses, privateTmux } from './live.mjs';
-import { loadRun, judgeRun } from './probe-verdict.mjs';
+import { STUB, delay, ownedProcesses, privateTmux } from '../live.mjs';
+import { loadRun, judgeRun } from './verdict.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const SUB = join(HERE, 'probe-sub.mjs');
+const SUB = join(HERE, 'subscriber.mjs');
+const ROOT = join(HERE, '../../..');
 const fail = (/** @type {string} */ message) => { throw new Error(message); };
 
 /** @returns {string[]} the interfaces /proc/net/dev lists */
@@ -68,34 +69,51 @@ export function hookSettings({ planHooks, selectBindings, harness, node, relayBi
   return settings;
 }
 
-/** This process and its ancestors: their argv names the run directory too, and they are never probe processes. */
-function ancestry() {
-  const pids = new Set([process.pid]);
-  for (let pid = process.ppid; pid > 1 && !pids.has(pid);) {
+/**
+ * The pids of a process and its ancestors, read from a /proc-shaped directory: the runner's own launchers
+ * (timeout, bwrap, a shell) name the run directory in their argv and must never be treated as run processes.
+ * @param {string} proc @param {number} self @param {number} parent
+ */
+export function ancestry(proc, self, parent) {
+  const pids = new Set([self]);
+  for (let pid = parent; pid > 1 && !pids.has(pid);) {
     pids.add(pid);
-    try { pid = Number(readFileSync(`/proc/${pid}/stat`, 'utf8').replace(/^.*\) /s, '').split(' ')[1]); } catch { break; }
+    try { pid = Number(readFileSync(join(proc, String(pid), 'stat'), 'utf8').replace(/^.*\) /s, '').split(' ')[1]); } catch { break; }
   }
   return pids;
 }
 
-/** Processes outside this process's own ancestry whose argv contains every needle, from /proc. @param {string[]} needles */
-function processesNaming(needles) {
-  const found = [], own = ancestry();
-  for (const name of readdirSync('/proc')) {
+/**
+ * Processes outside the caller's ancestry whose argv satisfies match.
+ * @param {(argv: string[]) => boolean} match
+ * @param {{proc?: string, self?: number, parent?: number}} [options]
+ */
+export function scanProcesses(match, { proc = '/proc', self = process.pid, parent = process.ppid } = {}) {
+  const found = [], own = ancestry(proc, self, parent);
+  for (const name of readdirSync(proc)) {
     if (!/^\d+$/.test(name) || own.has(Number(name))) continue;
     let argv;
-    try { argv = readFileSync(`/proc/${name}/cmdline`, 'utf8').split('\0').filter(Boolean); } catch { continue; }
-    if (needles.every((needle) => argv.some((arg) => arg.includes(needle)))) found.push({ pid: Number(name), argv });
+    try { argv = readFileSync(join(proc, name, 'cmdline'), 'utf8').split('\0').filter(Boolean); } catch { continue; }
+    if (match(argv)) found.push({ pid: Number(name), argv });
   }
   return found;
 }
 
 /**
+ * A run's own leftover: one of its programs (exact argv element) that also names a path inside the run
+ * directory on a path boundary. A reader of a run file (tail, an editor) runs none of the programs, and a
+ * sibling run whose directory merely shares this one's prefix names no path inside it.
+ * @param {string[]} argv @param {{root: string, programs: string[]}} run
+ */
+export const ownedByRun = (argv, { root, programs }) =>
+  argv.some((arg) => programs.includes(arg)) && argv.some((arg) => arg === root || arg.startsWith(`${root}/`));
+
+/**
  * Watches the run's probe subscribers (lifetimes) and, when killAfterMs is set, sends SIGTERM to every
  * relay hook process of the run once it has lived that long. Both stop with stop().
- * @param {{subsDir: string, subscribersPath: string, killAfterMs?: number|null}} options
+ * @param {{subsDir: string, subscribersPath: string, relayBin: string, killAfterMs?: number|null}} options
  */
-function watchProcesses({ subsDir, subscribersPath, killAfterMs = null }) {
+function watchProcesses({ subsDir, subscribersPath, relayBin, killAfterMs = null }) {
   /** @type {Map<number, {pid: number, args: string[], firstSeen: number, lastSeen: number}>} */
   const lifetimes = new Map();
   /** @type {Map<number, number>} */
@@ -106,13 +124,12 @@ function watchProcesses({ subsDir, subscribersPath, killAfterMs = null }) {
   const loop = (async () => {
     while (running) {
       const now = Date.now();
-      for (const { pid, argv } of processesNaming([SUB, subsDir])) {
+      for (const { pid, argv } of scanProcesses((argv) => argv.includes(SUB) && argv.includes(subsDir))) {
         const seen = lifetimes.get(pid) ?? { pid, args: argv.slice(argv.indexOf(subsDir) + 1), firstSeen: now, lastSeen: now };
         seen.lastSeen = now; lifetimes.set(pid, seen);
       }
       if (killAfterMs !== null) {
-        for (const { pid, argv } of processesNaming([subscribersPath, 'hook'])) {
-          if (!argv.includes('hook')) continue;
+        for (const { pid, argv } of scanProcesses((argv) => argv.includes(relayBin) && argv.includes('hook') && argv.includes(subscribersPath))) {
           if (!hooks.has(pid)) hooks.set(pid, now);
           if (now - /** @type {number} */ (hooks.get(pid)) >= killAfterMs && !kills.some((kill) => kill.pid === pid)) {
             try { process.kill(pid, 'SIGTERM'); kills.push({ at: now, pid, event: /** @type {string} */ (argv.at(-1)) }); } catch {}
@@ -136,8 +153,8 @@ async function candidateModules(checkout) {
 
 /** @type {Record<string, () => Promise<any>>} */
 const HARNESSES = {
-  'claude-code': () => import('./probe-claude.mjs'),
-  codex: () => import('./probe-codex.mjs'),
+  'claude-code': () => import('./claude.mjs'),
+  codex: () => import('./codex.mjs'),
 };
 
 /**
@@ -145,7 +162,7 @@ const HARNESSES = {
  * and keystroke flow; this function owns the run directory, relay wiring, monitoring and cleanup.
  * @param {{harness: string, probe: string, output: string, relay?: string, harnessBin?: string, node?: string}} options
  */
-export async function runProbe({ harness, probe, output, relay = join(HERE, '../..'), harnessBin, node = process.execPath }) {
+export async function runProbe({ harness, probe, output, relay = ROOT, harnessBin, node = process.execPath }) {
   const visible = interfaces();
   if (visible.length !== 1 || visible[0] !== 'lo') fail(`refusing to run: interfaces ${visible.join(', ')} are visible; run under bwrap --unshare-net so only loopback exists`);
   if (!Object.hasOwn(HARNESSES, harness)) fail(`unknown harness ${harness}`);
@@ -154,7 +171,7 @@ export async function runProbe({ harness, probe, output, relay = join(HERE, '../
   const checkout = resolve(relay), relayBin = join(checkout, 'bin/relay.js');
   if (!existsSync(relayBin)) fail(`${checkout} is not a relay checkout`);
   const identity = checkoutIdentity(checkout, ['bin', 'src', 'package.json']);
-  const tool = checkoutIdentity(join(HERE, '../..'), ['scripts/hook-qualification', 'tools/codex-question']);
+  const tool = checkoutIdentity(ROOT, ['scripts/hook-qualification', 'tools/codex-question']);
   const root = resolve(output);
   if (existsSync(root)) fail(`${root} exists; use a new run directory`);
   mkdirSync(root, { recursive: true, mode: 0o700 });
@@ -181,7 +198,7 @@ export async function runProbe({ harness, probe, output, relay = join(HERE, '../
     timeoutSeconds: definition.harnessTimeoutSeconds ?? null, natives: definition.natives?.(ctx) ?? {} });
 
   const owner = ownedProcesses({ timeoutMs: 120000 });
-  const watcher = watchProcesses({ subsDir: dirs.subs, subscribersPath, killAfterMs: definition.killAfterMs ?? null });
+  const watcher = watchProcesses({ subsDir: dirs.subs, subscribersPath, relayBin, killAfterMs: definition.killAfterMs ?? null });
   /** @type {any} */
   let session = null, terminal = null, failure = null;
   try {
@@ -206,7 +223,8 @@ export async function runProbe({ harness, probe, output, relay = join(HERE, '../
     await session?.stop?.().catch((/** @type {unknown} */ error) => log(`model stop: ${error instanceof Error ? error.message : error}`));
     writeFileSync(join(root, 'lifetimes.json'), `${JSON.stringify(lifetimes, null, 2)}\n`, { mode: 0o600 });
     writeFileSync(join(root, 'kills.json'), `${JSON.stringify(kills, null, 2)}\n`, { mode: 0o600 });
-    const survivors = processesNaming([root]).map(({ pid, argv }) => ({ pid, argv: argv.slice(0, 6) }));
+    const programs = [SUB, STUB, relayBin, join(dirs.bin, 'relay-probe-sub'), join(dirs.bin, 'relay-probe-quick')];
+    const survivors = scanProcesses((argv) => ownedByRun(argv, { root, programs })).map(({ pid, argv }) => ({ pid, argv: argv.slice(0, 6) }));
     writeFileSync(join(root, 'survivors.json'), `${JSON.stringify(survivors, null, 2)}\n`, { mode: 0o600 });
     // Reap while any survivor still runs, so relay's own recovery reports it; only then end the run's leftovers.
     const reap = spawnSync(node, [relayBin, 'reap', '--outer-ms', '10000'], { encoding: 'utf8', timeout: 15000,
@@ -256,7 +274,7 @@ async function main(argv) {
     }
     return passed ? 0 : 1;
   }
-  fail('usage: probes.mjs run|verdict|list (see the header)');
+  fail('usage: probes/cli.mjs run|verdict|list (see the header)');
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

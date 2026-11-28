@@ -1,8 +1,8 @@
 // @ts-check
-// Claude Code live probes for probes.mjs: a real interactive session against the local Messages stub.
+// Claude Code live probes for cli.mjs: a real interactive session against the local Messages stub.
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { delay, harnessPath, liveEnvironment, seedClaudeHome, shellQuote, startStubModel } from './live.mjs';
+import { delay, harnessPath, liveEnvironment, seedClaudeHome, shellQuote, startStubModel } from '../live.mjs';
 
 /** The hook kind each installer binding dispatches. */
 export const KINDS = { SessionStart: 'session-start', UserPromptSubmit: 'prompt', PreToolUse: 'before-tool', 'Notification:idle_prompt': 'needs-input',
@@ -61,10 +61,10 @@ export const PROBES = {
       { name: 'obs', role: 'observer', kinds: ALL, mode: ['observe'] },
     ],
     replies: (/** @type {any} */ ctx) => [{ tool: 'Bash', input: { command: `touch allowme-${ctx.marker}.txt`, description: 'probe allow' } },
-      { tool: 'Bash', input: { command: `echo denyme-${ctx.marker}`, description: 'probe deny' } }, { text: 'probe turn done' }, { error: 400 }],
+      { tool: 'Bash', input: { command: `touch denyme-${ctx.marker}.txt`, description: 'probe deny' } }, { text: 'probe turn done' }, { error: 400 }],
     expect: (/** @type {any} */ ctx) => ({
       contexts: [{ label: 'SessionStart', marker: `SS${ctx.marker}`, size: 10000 }, { label: 'UserPromptSubmit', marker: `UPS${ctx.marker}`, size: 10000 }],
-      blocked: { prompt: `blockme please ${ctx.marker}` }, toolAllow: { file: `allowme-${ctx.marker}.txt` }, toolDeny: { word: 'denyme' }, observed: ALL }),
+      blocked: { prompt: `blockme please ${ctx.marker}` }, toolAllow: { file: `allowme-${ctx.marker}.txt` }, toolDeny: { word: 'denyme', file: `denyme-${ctx.marker}.txt` }, observed: ALL }),
     async flow(/** @type {any} */ ctx) {
       await ready(ctx);
       await ctx.terminal.submit(`probe one ${ctx.marker}: run the allow command, then the deny command`);
@@ -122,13 +122,18 @@ export async function prepare(ctx) {
   const executable = harnessPath(harnessBin, 'claude');
   const stub = await startStubModel({ runDir: root, replies: definition.replies(ctx) });
   owner.onAbort(() => { void stub.stop(); });
-  const home = join(root, 'home');
-  seedClaudeHome(home, dirs.work);
-  writeFileSync(join(home, '.claude/settings.json'), `${JSON.stringify(settings, null, 2)}\n`, { mode: 0o600 });
-  const env = { ...liveEnvironment({ home, port: stub.port, terminal: true }), RELAY_STATE_DIR: dirs.state };
-  const version = await owner.run(executable, ['--version'], { cwd: dirs.work, env, timeout: 10000 });
-  if (version.code !== 0) throw new Error(`claude --version failed: ${version.stderr}`);
-  const command = ['env', '-i', ...Object.entries(env).map(([key, value]) => `${key}=${value}`), executable,
-    '--setting-sources', 'user', '--model', 'claude-haiku-5-5', '--permission-mode', 'default'].map(shellQuote).join(' ');
-  return { version: version.stdout.trim().split(/\s+/)[0], command, stop: () => stub.stop() };
+  try {
+    const home = join(root, 'home');
+    seedClaudeHome(home, dirs.work);
+    writeFileSync(join(home, '.claude/settings.json'), `${JSON.stringify(settings, null, 2)}\n`, { mode: 0o600 });
+    const env = { ...liveEnvironment({ home, port: stub.port, terminal: true }), RELAY_STATE_DIR: dirs.state };
+    const version = await owner.run(executable, ['--version'], { cwd: dirs.work, env, timeout: 10000 });
+    if (version.code !== 0) throw new Error(`claude --version failed: ${version.stderr}`);
+    const command = ['env', '-i', ...Object.entries(env).map(([key, value]) => `${key}=${value}`), executable,
+      '--setting-sources', 'user', '--model', 'claude-haiku-5-5', '--permission-mode', 'default'].map(shellQuote).join(' ');
+    return { version: version.stdout.trim().split(/\s+/)[0], command, stop: () => stub.stop() };
+  } catch (error) {
+    await stub.stop();
+    throw error;
+  }
 }

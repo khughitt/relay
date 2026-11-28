@@ -1,12 +1,12 @@
 // @ts-check
-// Codex live probes for probes.mjs: a real interactive TUI session against the scripted local Responses
+// Codex live probes for cli.mjs: a real interactive TUI session against the scripted local Responses
 // provider (tools/codex-question/provider.mjs). The private CODEX_HOME holds only the probe's config and
 // hooks.json, and --dangerously-bypass-hook-trust runs those scratch hooks without persisting trust.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { delay, harnessPath, shellQuote } from './live.mjs';
-import { assistantMessage, completed, functionCall, responseCreated, startScriptedProvider } from '../../tools/codex-question/provider.mjs';
-import { probeEnvironment } from '../../tools/codex-question/private-server.mjs';
+import { delay, harnessPath, shellQuote } from '../live.mjs';
+import { assistantMessage, completed, functionCall, responseCreated, startScriptedProvider } from '../../../tools/codex-question/provider.mjs';
+import { probeEnvironment } from '../../../tools/codex-question/private-server.mjs';
 
 /** The hook kind each installer binding dispatches. */
 export const KINDS = { SessionStart: 'session-start', SubagentStart: 'child-start', UserPromptSubmit: 'prompt', PreToolUse: 'before-tool',
@@ -107,10 +107,10 @@ export const PROBES = {
       { name: 'obs', role: 'observer', kinds: Object.values(KINDS).filter((kind) => kind !== 'session-end'), mode: ['observe'] },
       quickEnd,
     ],
-    router: (/** @type {any} */ ctx) => router(ctx, { allow: `touch allowme-${ctx.marker}.txt`, escalate: true, deny: `echo denyme-${ctx.marker}` }),
+    router: (/** @type {any} */ ctx) => router(ctx, { allow: `touch allowme-${ctx.marker}.txt`, escalate: true, deny: `touch denyme-${ctx.marker}.txt` }),
     expect: (/** @type {any} */ ctx) => ({
       contexts: [{ label: 'SessionStart', marker: `SS${ctx.marker}`, size: 10000 }, { label: 'UserPromptSubmit', marker: `UPS${ctx.marker}`, size: 10000 }],
-      blocked: { prompt: `blockme please ${ctx.marker}` }, toolAllow: { file: `allowme-${ctx.marker}.txt` }, toolDeny: { word: 'denyme' }, observed: Object.values(KINDS) }),
+      blocked: { prompt: `blockme please ${ctx.marker}` }, toolAllow: { file: `allowme-${ctx.marker}.txt` }, toolDeny: { word: 'denyme', file: `denyme-${ctx.marker}.txt` }, observed: Object.values(KINDS) }),
     async flow(/** @type {any} */ ctx) {
       await ready(ctx);
       await ctx.terminal.submit(`probe one ${ctx.marker}: run the allow command, then the deny command`);
@@ -196,19 +196,24 @@ export async function prepare(ctx) {
     writeFileSync(join(dirs.requests, `${String(index).padStart(3, '0')}-responses.json`), JSON.stringify(body), { mode: 0o600 });
   } });
   owner.onAbort(() => { void provider.close().catch(() => {}); });
-  const env = { ...probeEnvironment(root), RELAY_STATE_DIR: dirs.state, TERM: 'xterm-256color', LANG: 'C.UTF-8' };
-  for (const dir of [env.HOME, env.CODEX_HOME, env.XDG_RUNTIME_DIR, env.XDG_CONFIG_HOME, env.XDG_STATE_HOME, env.XDG_CACHE_HOME]) mkdirSync(dir, { recursive: true, mode: 0o700 });
-  writeFileSync(join(env.CODEX_HOME, 'config.toml'), [
-    'model = "mock-model"', 'model_provider = "relay_scripted"', 'approval_policy = "on-request"', 'sandbox_mode = "workspace-write"',
-    'cli_auth_credentials_store = "file"',
-    `[projects.${JSON.stringify(dirs.work)}]`, 'trust_level = "trusted"',
-    '[model_providers.relay_scripted]', 'name = "relay scripted"', `base_url = ${JSON.stringify(provider.baseUrl)}`, 'wire_api = "responses"',
-    'request_max_retries = 0', 'stream_max_retries = 0', 'supports_websockets = false', 'requires_openai_auth = false',
-    '[tui]', 'screen_reader_detection_done = true', 'show_tooltips = false', ''].join('\n'), { mode: 0o600 });
-  writeFileSync(join(env.CODEX_HOME, 'hooks.json'), `${JSON.stringify(settings, null, 2)}\n`, { mode: 0o600 });
-  const version = await owner.run(executable, ['--version'], { cwd: dirs.work, env, timeout: 10000 });
-  if (version.code !== 0) throw new Error(`codex --version failed: ${version.stderr}`);
-  const command = ['env', '-i', ...Object.entries(env).map(([key, value]) => `${key}=${value}`), executable,
-    '--dangerously-bypass-hook-trust', '--no-alt-screen'].map(shellQuote).join(' ');
-  return { version: version.stdout.trim().split(/\s+/).at(-1), command, stop: () => provider.close() };
+  try {
+    const env = { ...probeEnvironment(root), RELAY_STATE_DIR: dirs.state, TERM: 'xterm-256color', LANG: 'C.UTF-8' };
+    for (const dir of [env.HOME, env.CODEX_HOME, env.XDG_RUNTIME_DIR, env.XDG_CONFIG_HOME, env.XDG_STATE_HOME, env.XDG_CACHE_HOME]) mkdirSync(dir, { recursive: true, mode: 0o700 });
+    writeFileSync(join(env.CODEX_HOME, 'config.toml'), [
+      'model = "mock-model"', 'model_provider = "relay_scripted"', 'approval_policy = "on-request"', 'sandbox_mode = "workspace-write"',
+      'cli_auth_credentials_store = "file"',
+      `[projects.${JSON.stringify(dirs.work)}]`, 'trust_level = "trusted"',
+      '[model_providers.relay_scripted]', 'name = "relay scripted"', `base_url = ${JSON.stringify(provider.baseUrl)}`, 'wire_api = "responses"',
+      'request_max_retries = 0', 'stream_max_retries = 0', 'supports_websockets = false', 'requires_openai_auth = false',
+      '[tui]', 'screen_reader_detection_done = true', 'show_tooltips = false', ''].join('\n'), { mode: 0o600 });
+    writeFileSync(join(env.CODEX_HOME, 'hooks.json'), `${JSON.stringify(settings, null, 2)}\n`, { mode: 0o600 });
+    const version = await owner.run(executable, ['--version'], { cwd: dirs.work, env, timeout: 10000 });
+    if (version.code !== 0) throw new Error(`codex --version failed: ${version.stderr}`);
+    const command = ['env', '-i', ...Object.entries(env).map(([key, value]) => `${key}=${value}`), executable,
+      '--dangerously-bypass-hook-trust', '--no-alt-screen'].map(shellQuote).join(' ');
+    return { version: version.stdout.trim().split(/\s+/).at(-1), command, stop: () => provider.close() };
+  } catch (error) {
+    await provider.close().catch(() => {});
+    throw error;
+  }
 }

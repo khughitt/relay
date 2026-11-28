@@ -7,17 +7,17 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
-const dir = join(root, 'scripts/hook-qualification');
+const dir = join(root, 'scripts/hook-qualification/probes');
 const load = (name) => import(pathToFileURL(join(dir, name)).href);
 const scratch = (t) => { const path = mkdtempSync(join(tmpdir(), 'relay-probes-')); t.after(() => rmSync(path, { recursive: true, force: true })); return path; };
-const sub = (logDir, args, input) => spawnSync(process.execPath, [join(dir, 'probe-sub.mjs'), logDir, ...args],
+const sub = (logDir, args, input) => spawnSync(process.execPath, [join(dir, 'subscriber.mjs'), logDir, ...args],
   { input, encoding: 'utf8', env: { PATH: '/usr/bin:/bin', HOME: logDir }, timeout: 10000 });
 
 test('the probe program answers as a guard, a notice and a native recorder, and logs each input', (t) => {
   // Break caught: a guard that never denies, or a notice clipped short of its size, passes delivery probes falsely.
   const logs = scratch(t);
   const envelope = (text) => JSON.stringify({ event: { kind: 'prompt', nativeEvent: 'UserPromptSubmit' }, private: { prompt: text } });
-  assert.deepEqual(JSON.parse(sub(logs, ['guard', 'blockme'], envelope('please blockme')).stdout), { decision: 'deny', reason: 'PROBE-DENY blockme by probe-sub' });
+  assert.deepEqual(JSON.parse(sub(logs, ['guard', 'blockme'], envelope('please blockme')).stdout), { decision: 'deny', reason: 'PROBE-DENY blockme by the probe subscriber' });
   assert.deepEqual(JSON.parse(sub(logs, ['guard', 'blockme'], envelope('harmless')).stdout), { decision: 'allow' });
   const notice = JSON.parse(sub(logs, ['notice', '10000', 'SSabc'], envelope('x')).stdout).context;
   assert.equal(notice.length, 10000);
@@ -40,7 +40,7 @@ test('a sleeping native hook logs its start and end for the scheduling verdict',
 
 test('scheduling classifies overlapping pairs as parallel and back-to-back pairs as serial', async () => {
   // Break caught: the Codex latency rows depend on this classification; a mixed or unpaired run must not read as parallel.
-  const { scheduling } = await load('probe-verdict.mjs');
+  const { scheduling } = await load('verdict.mjs');
   const pair = (event, a, b) => [{ label: 'a', event, start: a, end: a + 2000 }, { label: 'b', event, start: b, end: b + 2000 }];
   assert.deepEqual(scheduling(pair('Stop', 0, 3), ['a', 'b'], 2000).Stop.map((d) => d.kind), ['parallel']);
   assert.deepEqual(scheduling(pair('Stop', 0, 2001), ['a', 'b'], 2000).Stop.map((d) => d.kind), ['serial']);
@@ -56,7 +56,7 @@ function passingRun() {
     meta: { schema: 1, harness: 'codex', version: '0.172.0', sessionMode: 'interactive', platform: 'linux', probe: 'delivery', marker: M,
       relay: { commit: 'f'.repeat(40), dirty: false },
       expect: { contexts: [{ label: 'SessionStart', marker: `SS${M}`, size: 10000 }], blocked: { prompt: `blockme please ${M}` },
-        toolAllow: { file: `allowme-${M}.txt` }, toolDeny: { word: 'denyme' }, observed: ['session-start', 'turn-end'],
+        toolAllow: { file: `allowme-${M}.txt` }, toolDeny: { word: 'denyme', file: `denyme-${M}.txt` }, observed: ['session-start', 'turn-end'],
         retry: [{ event: 'Stop', reason: 'EXECUTABLE_NOT_FOUND', turns: 1 }] } },
     subs: [
       { mode: 'guard', kind: 'prompt', event: 'UserPromptSubmit', text: `{"prompt":"blockme please ${M}"}` },
@@ -65,21 +65,23 @@ function passingRun() {
     ],
     native: [{ mode: 'native', kind: 'Stop', event: 'Stop', body: { stop_hook_active: false } }, { mode: 'native', kind: 'Stop', event: 'Stop', body: { stop_hook_active: true } }],
     schedule: [],
-    requests: [{ file: '000', text: JSON.stringify({ input: [context] }) }, { file: '002', text: 'PROBE-DENY denyme relay refused: EXECUTABLE_NOT_FOUND' }],
+    requests: [{ file: '000', text: JSON.stringify({ input: [context] }) }, { file: '002', text: 'PROBE-DENY denyme relay refused: EXECUTABLE_NOT_FOUND: guard stop-guard Stop: missing' }],
     work: [`allowme-${M}.txt`], lifetimes: [], kills: [], survivors: [], reap: { status: 0, stdout: 'Reaped 0 agent(s).\n', stderr: '' },
   };
 }
 
 test('a run meeting every expectation passes, and each broken expectation fails its own check', async () => {
   // Break caught: a verdict that passes a clipped context, a leaked prompt, a looped retry or a reap incident.
-  const { judgeRun } = await load('probe-verdict.mjs');
+  const { judgeRun } = await load('verdict.mjs');
   const good = judgeRun(passingRun());
   assert.equal(good.passed, true, JSON.stringify(good.checks.filter((c) => c.status !== 'passed')));
   const failing = (mutate) => { const run = passingRun(); mutate(run); return judgeRun(run).checks.filter((c) => c.status === 'failed').map((c) => c.name); };
   assert.deepEqual(failing((run) => { run.requests[0].text = run.requests[0].text.replace('c'.repeat(100), ''); }), ['context SessionStart']);
   assert.deepEqual(failing((run) => { run.requests.push({ file: '003', text: `blockme please ${run.meta.marker}` }); }), ['prompt blocked']);
   assert.deepEqual(failing((run) => { run.work = []; }), ['tool allowed']);
-  assert.deepEqual(failing((run) => { run.requests[1].text = 'relay refused: EXECUTABLE_NOT_FOUND'; }), ['tool denied']);
+  assert.deepEqual(failing((run) => { run.requests[1].text = 'relay refused: EXECUTABLE_NOT_FOUND: guard stop-guard Stop: missing'; }), ['tool denied']);
+  assert.deepEqual(failing((run) => { run.work.push(`denyme-${run.meta.marker}.txt`); }), ['tool denied']);
+  assert.deepEqual(failing((run) => { run.requests[1].text = run.requests[1].text.replace(' Stop:', ' SubagentStop:'); }), ['retry Stop']);
   assert.deepEqual(failing((run) => { run.subs.pop(); }), ['observers']);
   assert.deepEqual(failing((run) => { run.native.push({ mode: 'native', kind: 'Stop', event: 'Stop', body: { stop_hook_active: true } }); }), ['retry Stop']);
   assert.deepEqual(failing((run) => { run.meta.relay.dirty = true; }), ['relay-clean']);
@@ -89,7 +91,7 @@ test('a run meeting every expectation passes, and each broken expectation fails 
 
 test('outer-failure checks record the harness behaviour and fail on a subscriber that outlives the bound', async () => {
   // Break caught: Codex's timeout kills relay's whole process group; orphaned subscribers must fail containment, not pass.
-  const { judgeRun } = await load('probe-verdict.mjs');
+  const { judgeRun } = await load('verdict.mjs');
   const run = { ...passingRun(), subs: [{ mode: 'hang', kind: 'prompt', event: 'UserPromptSubmit', text: '{}' }], native: [], requests: [], work: ['outer-x.txt'] };
   run.meta = { ...run.meta, expect: { outer: { mode: 'timeout', file: 'outer-x.txt', events: ['UserPromptSubmit'], maxLifetimeMs: 5000 } } };
   run.lifetimes = [{ pid: 9, args: ['hang', '30'], firstSeen: 0, lastSeen: 2000 }];
@@ -102,7 +104,7 @@ test('outer-failure checks record the harness behaviour and fail on a subscriber
 
 test('loadRun parses record names and keeps only model requests that carry tools', async (t) => {
   // Break caught: counting title or token-count requests as model turns breaks the exact-request and retry checks.
-  const { loadRun } = await load('probe-verdict.mjs');
+  const { loadRun } = await load('verdict.mjs');
   const run = scratch(t);
   for (const name of ['subs', 'native', 'requests', 'work']) mkdirSync(join(run, name));
   writeFileSync(join(run, 'probe.json'), JSON.stringify({ harness: 'codex', expect: {} }));
@@ -121,7 +123,7 @@ test('loadRun parses record names and keeps only model requests that carry tools
 
 test('probe settings are the installer bindings, with optional harness timeouts and native groups', async () => {
   // Break caught: hand-written hook entries can drift from what relay install writes, so the probe tests another shape.
-  const { hookSettings } = await load('probes.mjs');
+  const { hookSettings } = await load('cli.mjs');
   const { planHooks, selectBindings } = await import(pathToFileURL(join(root, 'src/install/hooks.js')).href);
   const base = { planHooks, selectBindings, harness: 'codex', node: '/usr/bin/node', relayBin: '/r/bin/relay.js', subscribersPath: '/r/cfg/subscribers.json' };
   const installed = hookSettings(base);
@@ -136,7 +138,7 @@ test('probe settings are the installer bindings, with optional harness timeouts 
 
 test('the loopback check reads interface names from /proc/net/dev', async () => {
   // Break caught: a run outside an unshared network namespace could reach a real model endpoint.
-  const { interfaces } = await load('probes.mjs');
+  const { interfaces } = await load('cli.mjs');
   const header = 'Inter-|   Receive\n face |bytes    packets\n';
   assert.deepEqual(interfaces(`${header}    lo: 0 0\n`), ['lo']);
   assert.deepEqual(interfaces(`${header}    lo: 0 0\n  eth0: 1 2\n`), ['lo', 'eth0']);
@@ -144,7 +146,7 @@ test('the loopback check reads interface names from /proc/net/dev', async () => 
 
 test('the Codex reply program routes a stop refusal by the prompt before the hook prompt', async () => {
   // Break caught: Codex returns a Stop refusal as a <hook_prompt> user message; routing on it skipped the retry answer.
-  const { router } = await load('probe-codex.mjs');
+  const { router } = await load('codex.mjs');
   const route = router({ marker: 'm1' }, {});
   const text = (events) => events.find((event) => event.item?.type === 'message')?.item.content[0].text;
   const request = (userTexts) => ({ toolNames: [], functionCallOutputs: [], userTexts });
@@ -152,4 +154,34 @@ test('the Codex reply program routes a stop refusal by the prompt before the hoo
   const refusal = '<hook_prompt hook_run_id="stop:8">relay refused: EXECUTABLE_NOT_FOUND: guard stop-guard Stop</hook_prompt>';
   assert.equal(text(route(request(['probe stop retry m1', refusal]), { input: [{ content: refusal }] })), 'second answer after the refused stop');
   assert.equal(text(route(request(['CHILD-TASK m1: reply and stop', refusal]), { input: [{ content: refusal }] })), 'child second answer');
+});
+
+test('a spilled context counts only when its own marker heads the harness preview', async () => {
+  // Break caught: another hook's spill preview in the same request reported a truncated context as spilled.
+  const { judgeRun } = await load('verdict.mjs');
+  const run = { ...passingRun(), native: [], subs: [], work: [] };
+  run.meta = { ...run.meta, expect: { contexts: [{ label: 'SessionStart', marker: 'SSx', size: 10000, observe: true }, { label: 'UserPromptSubmit', marker: 'UPSx', size: 50, observe: true }] } };
+  const ups = `BEGIN-UPSx ${'c'.repeat(50 - 'BEGIN-UPSx '.length - ' END-UPSx'.length)} END-UPSx`;
+  run.requests = [{ file: '000', text: `BEGIN-SSx cccc …truncated… Full hook output saved to: /tmp/hook_outputs/t/1.txt ${ups}` }];
+  const findings = judgeRun(run).findings;
+  assert.equal(findings.SessionStartContext.outcome, 'spilled');
+  assert.equal(findings.UserPromptSubmitContext.outcome, 'intact');
+  assert.equal(findings.UserPromptSubmitContext.spilledRequests, 0);
+  run.requests = [{ file: '000', text: `BEGIN-SSx cccc END-SSx then BEGIN-UPSx cc Full hook output saved to: /tmp/x` }];
+  assert.equal(judgeRun(run).findings.SessionStartContext.outcome, 'missing');
+});
+
+test('the survivor scan takes only run programs naming a path inside the run, never readers, siblings or ancestors', async (t) => {
+  // Break caught: a substring match SIGKILLed the runner's launchers, a tail on a run file and a run with a longer name.
+  const { scanProcesses, ownedByRun } = await load('cli.mjs');
+  const proc = scratch(t), root = '/runs/codex-delivery-1', SUB = '/repo/scripts/hook-qualification/probes/subscriber.mjs';
+  const add = (pid, ppid, argv) => { mkdirSync(join(proc, String(pid))); writeFileSync(join(proc, String(pid), 'cmdline'), `${argv.join('\0')}\0`); writeFileSync(join(proc, String(pid), 'stat'), `${pid} (x y) S ${ppid} 1`); };
+  add(10, 1, ['timeout', '400', 'bwrap', 'node', 'cli.mjs', 'run', '--output', root]);
+  add(11, 10, ['node', 'cli.mjs', 'run', '--output', root]);
+  add(20, 1, ['node', SUB, `${root}/subs`, 'hang', '30']);
+  add(21, 1, ['tail', '-f', `${root}/driver.log`]);
+  add(22, 1, ['node', SUB, '/runs/codex-delivery-10/subs', 'hang', '30']);
+  add(23, 1, ['tee', `${root}.log`]);
+  const found = scanProcesses((argv) => ownedByRun(argv, { root, programs: [SUB] }), { proc, self: 11, parent: 10 });
+  assert.deepEqual(found.map((entry) => entry.pid), [20]);
 });

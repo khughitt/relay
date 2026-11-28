@@ -136,28 +136,32 @@ Fixture results never fill `liveDelivery`, `retryFlag`, `outerFailure` or a nati
 
 ### Agent-driven probes (Claude Code, Codex)
 
-`scripts/hook-qualification/probes.mjs` runs the Claude Code and Codex probes with no user step, so they can be repeated at every harness version. Each run starts a real interactive session of the installed harness in a private tmux server, with a scratch home, an environment built key by key with no credential, and a loopback stand-in for the model service: `stub-model.mjs` (Anthropic Messages) for Claude Code, `tools/codex-question/provider.mjs` (Responses) for Codex. It writes relay's own installer bindings (`planHooks` from the relay checkout under test) and a schema-3 subscriber file naming `probe-sub.mjs`. Codex loads that scratch `hooks.json` with `--dangerously-bypass-hook-trust`, which applies to that invocation only and persists no trust. No model charge is incurred and no host hook, setting, `PATH` entry or service changes. The runner refuses to start unless only the loopback interface is visible, so run it in an unshared network namespace:
+`scripts/hook-qualification/probes/cli.mjs` runs the Claude Code and Codex probes with no user step, so they can be repeated at every harness version. Each run starts a real interactive session of the installed harness in a private tmux server, with a scratch home, an environment built key by key with no credential, and a loopback stand-in for the model service: `stub-model.mjs` (Anthropic Messages) for Claude Code, `tools/codex-question/provider.mjs` (Responses) for Codex. It writes relay's own installer bindings (`planHooks` from the relay checkout under test) and a schema-3 subscriber file naming `probes/subscriber.mjs`. Codex loads that scratch `hooks.json` with `--dangerously-bypass-hook-trust`, which applies to that invocation only and persists no trust. No model charge is incurred and no host hook, setting, `PATH` entry or service changes. The runner refuses to start unless only the loopback interface is visible, so run it in an unshared network namespace:
 
 ```sh
 umask 077
 for HARNESS in claude-code codex; do
   for PROBE in delivery stop-retry outer-timeout outer-kill schedule; do
     bwrap --dev-bind / / --unshare-net --die-with-parent \
-      node scripts/hook-qualification/probes.mjs run --harness "$HARNESS" --probe "$PROBE" \
+      node scripts/hook-qualification/probes/cli.mjs run --harness "$HARNESS" --probe "$PROBE" \
         --output "$RUNS/$HARNESS-$PROBE" --relay "$RELAY_CHECKOUT"
   done
 done
-node scripts/hook-qualification/probes.mjs verdict "$RUNS"/*
+bwrap --dev-bind / / --unshare-net --die-with-parent \
+  node scripts/hook-qualification/probes/cli.mjs run --harness codex --probe context-bytes \
+    --output "$RUNS/codex-context-bytes" --relay "$RELAY_CHECKOUT"
+node scripts/hook-qualification/probes/cli.mjs verdict "$RUNS"/*
 ```
 
 `--relay` names the relay checkout under test (default: this one) and `--harness-bin` an exact harness binary (default: the one on `PATH`). Each run directory is new and private (`probe.json` with the harness version, the relay commit and the probe tool's commit, the subscriber config, request bodies, subscriber envelopes, native payloads, pane snapshots, process lifetimes, kills, survivors and `relay reap` output) and holds raw transcript material: keep it in task scratch, never in the repository. `verdict.json` and the printed verdict name each check. A run fails when the relay runtime files (`bin`, `src`, `package.json`) have uncommitted changes, when any subscriber or harness process survives the session, or when `relay reap` reports a `CLEANUP_INCIDENT`. Interactive runs alone are covered; print-mode runs are not automated here.
 
 | Probe | What it drives | What the verdict checks |
 | --- | --- | --- |
-| `delivery` | A 10,000-character notice on every SessionStart and UserPromptSubmit, guards that deny a marked prompt and a marked Bash command, and one observer on every installer kind. The session approves one tool call, ends a turn, sends the blocked prompt and, for Codex, spawns a subagent; Claude Code also waits for the idle notification and fails one request. | Each context reached a model request intact (its length is the delivered `contextLimit` evidence); the blocked prompt reached no request; the allowed command ran and the deny reason reached the model; every expected kind reached the observer. |
+| `delivery` | A 10,000-character notice on every SessionStart and UserPromptSubmit, guards that deny a marked prompt and a marked Bash command, and one observer on every installer kind. The session approves one tool call, ends a turn, sends the blocked prompt and, for Codex, spawns a subagent; Claude Code also waits for the idle notification and fails one request. | Each context reached a model request intact (its length is the delivered `contextLimit` evidence); the blocked prompt reached no request; the allowed command ran, the denied one did not, and the deny reason reached the model; every expected kind reached the observer. |
 | `stop-retry` | A Stop guard (and on Codex a SubagentStop guard) whose command is missing, so relay refuses the first stop (`EXECUTABLE_NOT_FOUND`), beside a native recorder. | The native payloads show `stop_hook_active` false then true for each turn, the refusal reached the next model request, and the session ended with no loop. SubagentStop is proved by its own entry, never by Stop's. |
 | `outer-timeout` | A hanging subscriber (30 s, `timeoutMs` 15000) on every route, with every relay entry's harness `timeout` lowered to 3 s. | Every route dispatched; the harness behaviour on the unreplied hook (whether the guarded tool call ran); no subscriber lived past the bound; nothing survived and reap reported no incident. |
 | `outer-kill` | The same subscribers; a watcher sends `SIGTERM` to every relay hook process of the run once it is 1 s old. | As `outer-timeout`, plus the kills delivered. |
+| `context-bytes` (Codex) | A 10,000-character SessionStart notice and a 5,000-character UserPromptSubmit notice in a two-byte script. | Whether each context reached the model intact or as the harness's preview naming a saved file; Codex counts context in UTF-8 bytes, so this bounds the native `contextLimit` for non-ASCII text. |
 | `schedule` | Two native hooks per event, each sleeping 2 s and logging its start and end, with no relay entry. | Whether the harness runs matching hooks in parallel or serially (the judge's `schedules` kind), per dispatch and event. |
 
 The outer-failure result is the behaviour observed, not relay's fallback. A failed containment check is a finding against the route, recorded with its owner; do not rerun until it passes.

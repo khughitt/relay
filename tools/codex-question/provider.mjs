@@ -10,8 +10,9 @@ export const completed = id => ({type:'response.completed',response:{id,usage:{i
 export async function startScriptedProvider({script,signal,maxBodyBytes=8*1024*1024,onBody}) {
  const requests=[],delays=new Set(); let step=0, failure, closing;
  const server=http.createServer(async(req,res)=>{
-  const path=req.url, index=requests.length;
-  const refuse=(status,code)=>{requests.push({index,path,refused:code});req.resume();res.writeHead(status).end(code)};
+  // A request is numbered when it is recorded, so concurrent requests (a parent and a subagent) never share one.
+  const path=req.url;
+  const refuse=(status,code)=>{requests.push({index:requests.length,path,refused:code});req.resume();res.writeHead(status).end(code)};
   if(req.method!=='POST'||path!=='/v1/responses')return refuse(404,'path');
   if(req.headers['content-encoding']&&req.headers['content-encoding']!=='identity')return refuse(415,'content-encoding');
   const chunks=[];let size=0;
@@ -22,6 +23,7 @@ export async function startScriptedProvider({script,signal,maxBodyBytes=8*1024*1
    if((body.tools??[]).some(t=>t?.namespace!=null&&typeof t.namespace!=='string'))return refuse(400,'shape');
    if((body.tools??[]).some(t=>t?.type==='namespace'&&(typeof t.name!=='string'||!Array.isArray(t.tools)||t.tools.some(c=>typeof c?.name!=='string'))))return refuse(400,'shape');
    const toolNames=(body.tools??[]).flatMap(t=>t?.type==='namespace'?t.tools.map(c=>({name:c.name,namespace:t.name})):typeof t?.name==='string'?[{name:t.name,namespace:t.namespace??null}]:[]);
+   const index=requests.length;
    const r={index,path,toolNames,inputTypes:(body.input??[]).map(i=>i?.type).filter(t=>typeof t==='string'),functionCallOutputs:(body.input??[]).filter(i=>['function_call_output','custom_tool_call_output'].includes(i?.type)&&typeof i.call_id==='string'&&i.output!==undefined).map(i=>({callId:i.call_id,output:typeof i.output==='string'?i.output:JSON.stringify(i.output)})),
    // Catalog models in code mode receive their tools as an input item, not in `tools`.
    additionalTools:(body.input??[]).filter(i=>i?.type==='additional_tools'&&Array.isArray(i.tools)).flatMap(i=>i.tools.flatMap(t=>t?.type==='namespace'&&Array.isArray(t.tools)?t.tools.map(c=>({name:c?.name,type:c?.type,namespace:t.name})):[{name:t?.name,type:t?.type,namespace:null}])),model:typeof body.model==='string'?body.model:null,toolTypes:(body.tools??[]).map(t=>[t?.type??null,t?.name??t?.function?.name??null]),userTexts:(body.input??[]).filter(i=>i?.type==='message'&&i.role==='user').map(i=>typeof i.content==='string'?i.content:Array.isArray(i.content)?i.content.map(c=>typeof c?.text==='string'?c.text:'').join(''):'')};

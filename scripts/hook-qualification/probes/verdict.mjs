@@ -1,5 +1,5 @@
 // @ts-check
-// Evidence extraction for live probe runs: loadRun reads a run directory written by probes.mjs, and
+// Evidence extraction for live probe runs: loadRun reads a run directory written by cli.mjs, and
 // judgeRun turns it into named checks from the expectations recorded in probe.json. judgeRun is pure,
 // so the verdict rules are tested without a harness.
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
@@ -99,7 +99,10 @@ export function judgeRun(run) {
     const lengths = perRequest.flat();
     const intact = perRequest.filter((found) => found.includes(size)).length;
     const longest = lengths.length ? Math.max(...lengths) : 0;
-    const spilled = requests.filter((request) => request.text.includes(`BEGIN-${marker}`) && /Full hook output saved to/.test(request.text)).length;
+    // The harness's preview keeps the context's head, so its own marker precedes the saved-file footer with
+    // no end marker or other context between them; another hook's spill in the same request does not count.
+    const preview = new RegExp(`BEGIN-${escape(marker)} (?:(?!END-${escape(marker)}|BEGIN-)[\\s\\S])*Full hook output saved to`, 'u');
+    const spilled = requests.filter((request) => preview.test(request.text)).length;
     const bytes = Buffer.byteLength(`BEGIN-${marker} ${fill.repeat(Math.max(0, size - `BEGIN-${marker} `.length - ` END-${marker}`.length))} END-${marker}`);
     const outcome = intact ? 'intact' : spilled ? 'spilled' : 'missing';
     findings[`${label}Context`] = { size, utf8Bytes: bytes, outcome, intactRequests: intact, spilledRequests: spilled, longest };
@@ -117,8 +120,8 @@ export function judgeRun(run) {
   }
   if (expect.toolAllow) check('tool allowed', run.work.includes(expect.toolAllow.file), `${expect.toolAllow.file} ${run.work.includes(expect.toolAllow.file) ? 'exists' : 'is missing'} in the work directory`);
   if (expect.toolDeny) {
-    const reason = `PROBE-DENY ${expect.toolDeny.word}`, carried = later(reason);
-    check('tool denied', carried > 0, carried ? `the deny reason reached ${carried} model requests` : 'the deny reason reached no model request');
+    const reason = `PROBE-DENY ${expect.toolDeny.word}`, carried = later(reason), ran = run.work.includes(expect.toolDeny.file);
+    check('tool denied', carried > 0 && !ran, `the denied command ${ran ? 'ran' : 'did not run'}; the deny reason reached ${carried} model requests`);
   }
   if (expect.observed) {
     const seen = new Set(run.subs.filter((record) => record.mode === 'observe').map((record) => record.kind));
@@ -128,7 +131,9 @@ export function judgeRun(run) {
   for (const { event, reason, turns } of expect.retry ?? []) {
     const flags = run.native.filter((record) => record.mode === 'native' && record.kind === event).map((record) => record.body?.stop_hook_active);
     const wanted = Array.from({ length: turns }, () => [false, true]).flat();
-    const carried = later(reason);
+    // relay's refusal names the guard and the native event: `<CODE>: guard <name> <event>: ...`.
+    const refusal = new RegExp(`${escape(reason)}: guard \\S+ ${escape(event)}:`);
+    const carried = requests.filter((request) => refusal.test(request.text)).length;
     findings[`${event}Retry`] = flags;
     check(`retry ${event}`, JSON.stringify(flags) === JSON.stringify(wanted) && carried > 0,
       `stop_hook_active ${JSON.stringify(flags)} (want ${JSON.stringify(wanted)}); the refusal reached ${carried} model requests`);

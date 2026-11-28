@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const STUB = join(fileURLToPath(new URL('.', import.meta.url)), 'stub-model.mjs');
+export const STUB = join(fileURLToPath(new URL('.', import.meta.url)), 'stub-model.mjs');
 export const delay = (/** @type {number} */ ms) => new Promise((done) => setTimeout(done, ms));
 export const shellQuote = (/** @type {unknown} */ value) => `'${String(value).replaceAll("'", "'\\''")}'`;
 function requireThat(/** @type {unknown} */ ok, /** @type {string} */ message) { if (!ok) throw new Error(message); }

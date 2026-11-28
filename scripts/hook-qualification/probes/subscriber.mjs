@@ -1,9 +1,9 @@
 // Live-probe programs, one file for both kinds of caller:
-//   relay subscriber:  probe-sub.mjs LOGDIR observe | guard WORD | notice SIZE MARKER [FILL] | hang SECONDS
+//   relay subscriber:  subscriber.mjs LOGDIR observe | guard WORD | notice SIZE MARKER [FILL] | hang SECONDS
 //     guard denies when its envelope mentions WORD and allows otherwise; notice returns SIZE characters
 //     (JavaScript string length) of context framed by BEGIN-MARKER and END-MARKER, filled with FILL
 //     (one UTF-16 unit, default c); hang never replies.
-//   native hook:       probe-sub.mjs LOGDIR native LABEL | sleep LABEL SECONDS
+//   native hook:       subscriber.mjs LOGDIR native LABEL | sleep LABEL SECONDS
 //     native records the harness's own payload; sleep also holds the hook SECONDS and logs its start and
 //     end (epoch milliseconds) to LOGDIR/schedule.jsonl, so two matching hooks show parallel or serial.
 // Every invocation records its input under LOGDIR as <ms>-<pid>-<mode>-<kind>-<event>.json.
@@ -25,7 +25,7 @@ process.stdin.on('end', () => {
   writeFileSync(join(logDir, `${started}-${process.pid}-${mode}-${kind}-${event}.json`), input || '{}', { mode: 0o600 });
   if (mode === 'guard') {
     const word = args[0];
-    process.stdout.write(JSON.stringify(input.includes(word) ? { decision: 'deny', reason: `PROBE-DENY ${word} by probe-sub` } : { decision: 'allow' }));
+    process.stdout.write(JSON.stringify(input.includes(word) ? { decision: 'deny', reason: `PROBE-DENY ${word} by the probe subscriber` } : { decision: 'allow' }));
   } else if (mode === 'notice') {
     const size = Number(args[0]), marker = args[1], fill = args[2] ?? 'c';
     const head = `BEGIN-${marker} `, tail = ` END-${marker}`;
@@ -37,7 +37,7 @@ process.stdin.on('end', () => {
       appendFileSync(join(logDir, 'schedule.jsonl'), `${JSON.stringify({ label: args[0], event, pid: process.pid, start: started, end: Date.now() })}\n`, { mode: 0o600 });
     }, Number(args[1]) * 1000);
   } else if (mode !== 'observe' && mode !== 'native') {
-    process.stderr.write(`probe-sub: unknown mode ${mode}\n`);
+    process.stderr.write(`probe subscriber: unknown mode ${mode}\n`);
     process.exitCode = 2;
   }
 });
