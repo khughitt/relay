@@ -162,7 +162,7 @@ test('a spilled context counts only when its own marker heads the harness previe
   const run = { ...passingRun(), native: [], subs: [], work: [] };
   run.meta = { ...run.meta, expect: { contexts: [{ label: 'SessionStart', marker: 'SSx', size: 10000, observe: true }, { label: 'UserPromptSubmit', marker: 'UPSx', size: 50, observe: true }] } };
   const ups = `BEGIN-UPSx ${'c'.repeat(50 - 'BEGIN-UPSx '.length - ' END-UPSx'.length)} END-UPSx`;
-  run.requests = [{ file: '000', text: `BEGIN-SSx cccc …truncated… Full hook output saved to: /tmp/hook_outputs/t/1.txt ${ups}` }];
+  run.requests = [{ file: '000', text: JSON.stringify({ input: [`BEGIN-SSx cccc…2521 tokens truncated…cccc END-SSx\n\nFull hook output saved to: /tmp/hook_outputs/t/1.txt`, ups] }) }];
   const findings = judgeRun(run).findings;
   assert.equal(findings.SessionStartContext.outcome, 'spilled');
   assert.equal(findings.UserPromptSubmitContext.outcome, 'intact');

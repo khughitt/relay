@@ -99,9 +99,9 @@ export function judgeRun(run) {
     const lengths = perRequest.flat();
     const intact = perRequest.filter((found) => found.includes(size)).length;
     const longest = lengths.length ? Math.max(...lengths) : 0;
-    // The harness's preview keeps the context's head, so its own marker precedes the saved-file footer with
-    // no end marker or other context between them; another hook's spill in the same request does not count.
-    const preview = new RegExp(`BEGIN-${escape(marker)} (?:(?!END-${escape(marker)}|BEGIN-)[\\s\\S])*Full hook output saved to`, 'u');
+    // The harness's preview keeps the context's head and tail, so the context's own end marker is followed
+    // directly by the saved-file footer; another hook's spill in the same request does not count.
+    const preview = new RegExp(`END-${escape(marker)}(?:\\\\n|\\s)*Full hook output saved to`, 'u');
     const spilled = requests.filter((request) => preview.test(request.text)).length;
     const bytes = Buffer.byteLength(`BEGIN-${marker} ${fill.repeat(Math.max(0, size - `BEGIN-${marker} `.length - ` END-${marker}`.length))} END-${marker}`);
     const outcome = intact ? 'intact' : spilled ? 'spilled' : 'missing';
