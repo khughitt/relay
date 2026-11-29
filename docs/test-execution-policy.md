@@ -2,7 +2,7 @@
 
 Type: guide; document types 1.
 
-Relay's registered pre-release stage skips routine broad local verification by
+Relay's registered pre-release stage skips routine broad local tests by
 default. The original switch to hosted broad verification followed a run on
 Node 22 and 26. Each job passed all 784 tests with zero reported skips and zero
 excluded modules. [Accepted hosted run](https://github.com/khughitt/relay/actions/runs/41063297144)
@@ -16,7 +16,7 @@ default. Without that file, the test wrapper uses the registered stage reported
 by `tasks where`. A detached records directory can declare the project's stage.
 The override file belongs at the code checkout's Git root.
 
-The pre-release default skips `test`, `test-fast`, and `check-code`. Focused tests
+The pre-release default skips `test` and `test-fast`. `check-code`, focused tests
 and mandatory hygiene still run. An invalid policy file or an invalid stage
 needed to resolve the default produces an error. A recorded skip has null
 outcomes and counts as neither a test pass nor a timing sample.
@@ -25,12 +25,12 @@ outcomes and counts as neither a test pass nor a timing sample.
 runs strict TypeScript checking for the runtime, `test/types` contracts and selected
 integration, qualification, test and tool files. [`tsconfig.json`](../tsconfig.json)
 names the checked roots and records the remaining omissions and their follow-up.
-`just check` composes both. `just gate` adds the full suite. Both hooks always run hygiene before requesting
-broad children. Their timing series now covers hygiene only; compare neither
-with historical whole-hook timings nor with suite duration.
+`just check` composes both. `just gate` adds the full suite. Both hooks always run hygiene
+and then `check-code` before requesting broad children. Their timing series now covers
+hygiene only; compare neither with historical whole-hook timings nor with suite duration.
 
-`just test-full` forces a deliberate full suite through TT_FORCE=1. To force the
-whole check chain, use `TT_FORCE=1 just check`. Forced failure remains a failure.
+`just test-full` forces a deliberate full suite through TT_FORCE=1. `just check`
+runs the whole check chain without force. Forced failure remains a failure.
 Hosted workflows must explicitly set TT_FORCE=1 for all nested invocations;
 a hosted broad skip without force is a configuration error.
 
@@ -64,9 +64,9 @@ sysctl configuration and must never be run on development or self-hosted machine
 The initial hosted setup and bounded activation pushes were explicitly approved;
 additional publishing or hosted invocations outside that grant need authorization.
 
-To restore routine broad checks while relay is pre-release, add a `.tt.toml`
+To restore routine broad tests while relay is pre-release, add a `.tt.toml`
 override at the checkout root with `automatic_broad = true` and
-`broad_targets = ["test", "test-fast", "check-code"]`. Record the
+`broad_targets = ["test", "test-fast"]`. Record the
 landed enabled revision/time on the adoption task; old timing samples do not
 establish a fresh latency failure. Disabled obligations are retired explicitly,
 never reported as performance-verified.
