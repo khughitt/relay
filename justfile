@@ -100,7 +100,7 @@ work-link *names:
 setup:
     {{tt}} setup -- sh -c '{{setup_cmd}}'
 
-# Hook timers cover mandatory hygiene only; broad children decide separately.
+# Hook timers cover mandatory hygiene only; check-code and test children decide separately.
 hook-pre-commit:
     {{tt}} hook-pre-commit -- sh -c '{{check_hygiene_cmd}}'
     just check-code

@@ -87,13 +87,13 @@ MIT — see [LICENSE](LICENSE).
 
 ## Development checks
 
-Relay's registered pre-release stage skips routine broad local checks by default. Run focused tests and mandatory hygiene while working, and force the full gate when required:
+Relay's registered pre-release stage skips routine broad local tests by default. Run focused tests and mandatory hygiene while working, and force the full gate when required:
 
 ```sh
 just check-hygiene
 just test-one test/cli.test.js
 just docs
-TT_FORCE=1 just check
+just check
 just test-full
 TT_FORCE=1 just gate
 ```
