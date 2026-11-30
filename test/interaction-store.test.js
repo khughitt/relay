@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { tempState, tempPaths } from './helpers/fixture.js';
 import { loadStore, inboxPaths, RETENTION_MS, writeDurable } from '../src/interaction/store.js';
 import * as L from '../src/interaction/lifecycle.js';
-import { questionMessage, answerMessage, HANDLE, NOW, withdrawalMessage, deferMessage, noticeMessage } from './helpers/interaction.js';
+import { questionMessage, answerMessage, HANDLE, NOW, withdrawalMessage, deferMessage, noticeMessage, addressedQuestion, addressedAnswer } from './helpers/interaction.js';
 
 const entry = (q = questionMessage()) => L.createEntry(q, { handback: false, waiter: HANDLE, now: NOW });
 // An io wrapper whose rename fails once for a path matching `when`: a crash between two writes.
@@ -418,4 +418,53 @@ test('detached take and stale evidence survive strict reload', async (t) => {
   const forged = { ...e, question: { ...q, body: { ...q.body, native: questionMessage().body.native } } };
   await assert.rejects(store.put(forged), { code: 'INVALID_ENTRY' });
   assert.equal(store.seq(), seq);
+});
+
+test('mixed inbox recovers addressed receipt, original answer and consumption without replay mutations', async (t) => {
+  const p = await tempState(t), { store } = await loadStore(p.stateDir, { now: NOW });
+  await store.put(entry());
+  const { q, sender, recipient } = addressedQuestion();
+  let e = await store.put(L.createAddressedEntry(q, sender, recipient, NOW));
+  e = await store.put(L.applyAddressedAttempt(e, NOW + 1).entry);
+  e = await store.put(L.applyAddressedAttempt(e, NOW + 2).entry);
+  e = await store.put(L.applyAddressedReceipt(e, 'r1', NOW + 3).entry);
+  const answer = addressedAnswer(q);
+  e = await store.put(L.applyAnswer(e, answer, NOW + 4).entry);
+  e = await store.put(L.applyTake(e, q.body.expiresAt + 1, { kind: 'user' }).entry);
+  const { store: restarted, rejected } = await loadStore(p.stateDir, { now: q.body.expiresAt + 2 });
+  assert.deepEqual(rejected, []);
+  assert.equal(restarted.all().length, 2);
+  const recovered = restarted.get(q.id);
+  assert.deepEqual(recovered, e);
+  assert.equal(restarted.seq(), e.seq);
+  assert.equal(L.applyAnswer(recovered, answer, e.updatedAt).changed, false);
+  assert.equal(L.applyAddressedReceipt(recovered, 'r1', e.updatedAt).changed, false);
+  assert.equal(L.applyTake(recovered, e.updatedAt, q.from).changed, false);
+  assert.deepEqual(recovered.answer.from, q.to);
+  assert.equal(recovered.answer.body.artifactRevision, 'r1');
+});
+
+test('an interrupted addressed replacement keeps the original binding, including across restart', async (t) => {
+  const p = await tempState(t), { store } = await loadStore(p.stateDir, { now: NOW });
+  const { q, sender, recipient } = addressedQuestion();
+  await store.put(L.createAddressedEntry(q, sender, recipient, NOW));
+  const other = { ...recipient, process: { ...recipient.process, start: '101' } };
+  const forged = addressedQuestion({ body: { supersedes: q.id } });
+  await store.put(L.createAddressedEntry(forged.q, sender, other, NOW + 1));
+  const { store: reopened, rejected } = await loadStore(p.stateDir, { now: NOW + 2 });
+  assert.deepEqual(rejected.map((r) => r.name), [`${forged.q.id}.json`]);
+  const predecessor = reopened.get(q.id);
+  assert.equal(predecessor.state, 'pending');
+
+  const next = addressedQuestion({ body: { supersedes: q.id } });
+  const io = crashOn((to) => to.endsWith(`${q.id}.json`));
+  const { store: failing } = await loadStore(p.stateDir, { io, now: NOW + 3 });
+  await assert.rejects(failing.supersede(
+    L.createAddressedEntry(next.q, sender, recipient, NOW + 3),
+    L.applySuperseded(predecessor, next.q.id, NOW + 3).entry,
+  ), { code: 'IO_ERROR' });
+  const { store: recovered, rejected: afterCrash } = await loadStore(p.stateDir, { now: NOW + 4 });
+  assert.deepEqual(afterCrash, []);
+  assert.equal(recovered.get(q.id).supersededBy, next.q.id);
+  assert.deepEqual(recovered.get(next.q.id).route.addressed.recipient, recipient);
 });

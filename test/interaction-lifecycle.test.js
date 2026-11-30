@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as L from '../src/interaction/lifecycle.js';
-import { questionMessage, answerMessage, deferMessage, withdrawalMessage, noticeMessage, HANDLE, OTHER_HANDLE, NOW } from './helpers/interaction.js';
+import { questionMessage, answerMessage, deferMessage, withdrawalMessage, noticeMessage, HANDLE, OTHER_HANDLE, NOW, addressedQuestion, addressedAnswer } from './helpers/interaction.js';
 
 const T = NOW + 5000;
 const fresh = (opts = {}) => { const q = questionMessage(opts.question); return { q, e: L.createEntry(q, { handback: opts.handback ?? false, waiter: HANDLE, now: NOW }) }; };
@@ -453,4 +453,51 @@ test('strict validation distinguishes detached and native receipt evidence', () 
     badRow(native.e, 'consumed', 'take'),
     badRow({ ...a, question: { ...q, body: { ...q.body, artifact: { ref: 'design', revision: 'r1' } } } }, 'answered', 'refusal:STALE'),
   ]) assert.throws(() => L.validateEntry(stamped(broken)), { code: 'INVALID_ENTRY' });
+});
+
+test('addressed delivery has one latest attempt, one receipt and one attributed consumption', () => {
+  const { q, sender, recipient } = addressedQuestion();
+  let e = L.createAddressedEntry(q, sender, recipient, NOW);
+  for (let i = 0; i < 80; i++) e = step(L.applyAddressedAttempt(e, T + i));
+  assert.equal(e.route.addressed.attemptedAt, T + 79);
+  assert.equal(e.route.addressed.receivedAt, null);
+  assert.equal(e.log.length, 2);
+  e = step(L.applyAddressedReceipt(e, 'r1', T + 100));
+  assert.equal(e.state, 'pending');
+  assert.equal(e.route.addressed.receivedAt, T + 100);
+  assert.equal(L.applyAddressedReceipt(e, 'r1', T + 101).changed, false);
+  assert.equal(L.applyAddressedAttempt(e, T + 101).changed, false);
+  refused(L.applyAddressedReceipt(e, 'old', T + 101), 'STALE');
+
+  const answer = addressedAnswer(q);
+  refused(L.applyAnswer(e, { ...answer, from: q.from }, T + 102), 'INVALID_PARTIES');
+  e = step(L.applyAnswer(e, answer, T + 102));
+  assert.equal(e.route.addressed.receivedAt, T + 100);
+  assert.equal(L.applyAnswer(e, answer, T + 103).changed, false);
+  refused(L.applyAnswer(e, { ...answer, body: { ...answer.body, artifactRevision: 'old' } }, T + 103), 'STALE');
+  refused(L.applyAnswer(e, { ...answer, createdAt: answer.createdAt + 1 }, T + 103), 'ID_CONFLICT');
+
+  const afterDeadline = q.body.expiresAt + 1;
+  e = step(L.applyClock(e, afterDeadline));
+  assert.equal(e.state, 'answered');
+  e = step(L.applyTake(e, afterDeadline, { kind: 'user' }));
+  assert.equal(e.state, 'consumed');
+  assert.deepEqual(e.route.addressed.consumedBy, { kind: 'user' });
+  assert.equal(L.applyTake(e, afterDeadline + 1, q.from).changed, false);
+  assert.deepEqual(e.answer, answer);
+});
+
+test('addressed answers can acknowledge atomically, and withdrawal seals an unanswered route', () => {
+  const { q, sender, recipient } = addressedQuestion();
+  const e = L.createAddressedEntry(q, sender, recipient, NOW);
+  const a = addressedAnswer(q);
+  const answer = step(L.applyAnswer(e, a, T));
+  assert.equal(answer.route.addressed.receivedAt, T);
+  const withdraw = { ...withdrawalMessage(q), to: q.to };
+  assert.equal(L.applyWithdraw(answer, withdraw, T + 1).error.code, 'ANSWERED');
+  const withdrawn = step(L.applyWithdraw(e, withdraw, T));
+  refused(L.applyAnswer(withdrawn, a, T + 1), 'WITHDRAWN');
+  assert.equal(L.applyAddressedAttempt(withdrawn, T + 1).changed, false);
+  assert.equal(step(L.applyClock(e, q.body.expiresAt)).state, 'expired');
+  assert.throws(() => L.createAddressedEntry({ ...q, body: { ...q.body, class: 'authorization' } }, sender, recipient, NOW), {code:'INVALID_MESSAGE'});
 });

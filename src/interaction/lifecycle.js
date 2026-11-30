@@ -4,7 +4,7 @@ import { validateHandle } from '../index.js';
 import { isDeepStrictEqual } from 'node:util';
 import {validateOwner} from '../serve/codex/owner.js';
 import {parseAnswers,nativeAnswers as codexAnswers} from '../routes/codex.js';
-import { checkAnswer, isUuid, validateMessage, LOCAL_SURFACES, WITHDRAWAL_REASONS } from './message.js';
+import { checkAddressedQuestion, checkAnswer, isUuid, validateMessage, LOCAL_SURFACES, WITHDRAWAL_REASONS } from './message.js';
 // The question lifecycle as pure functions (docs/questions.md, "Lifecycle"). Each returns { entry, changed, error };
 // new log rows carry seq: null, which the store stamps when it persists the entry.
 export const CONFIRM_WINDOW_MS = 60000;
@@ -43,6 +43,37 @@ export function createEntry(question, { handback, waiter, now }) {
     route: { handback, waiter }, answer: null, handedAt: null, observed: null, withdrawal: null, supersededBy: null,
     messages: [], observations: [], seq: null, updatedAt: now, log: [{ seq: null, at: now, state: 'pending', cause: 'question' }] };
 }
+/** @param {import("../types.js").QuestionMessage} question @param {import("../types.js").PeerMember} sender @param {import("../types.js").PeerMember} recipient @param {number} now */
+export function createAddressedEntry(question, sender, recipient, now) {
+  checkAddressedQuestion(question, sender.agentId, recipient.agentId);
+  const entry = createEntry(question, { handback: false, waiter: null, now });
+  return { ...entry, route: { handback: false, waiter: null, addressed: { sender, recipient, attemptedAt: null, receivedAt: null, consumedBy: null } } };
+}
+
+/** @param {import("../types.js").Entry|null} entry @returns {entry is import("../types.js").QuestionEntry & {route: import("../types.js").AddressedRoute}} */
+export const isAddressed = (entry) => entry?.kind === 'question' && entry.route.addressed !== undefined;
+
+/** @param {import("../types.js").QuestionEntry} entry @param {number} now */
+export function applyAddressedAttempt(entry, now) {
+  if (!isAddressed(entry) || entry.state !== 'pending' || entry.route.addressed.receivedAt !== null
+      || now >= entry.question.body.expiresAt) return keep(entry);
+  const route = { ...entry.route, addressed: { ...entry.route.addressed, attemptedAt: now } };
+  return annotate({ ...entry, log: entry.log.filter((row) => row.cause !== 'attempt') }, now, 'attempt', { route });
+}
+
+/** @param {import("../types.js").QuestionEntry} entry @param {string|null} revision */
+const matchesRevision = (entry, revision) => revision === (entry.question.body.artifact?.revision ?? null);
+
+/** @param {import("../types.js").QuestionEntry} entry @param {string|null} revision @param {number} now */
+export function applyAddressedReceipt(entry, revision, now) {
+  if (!isAddressed(entry)) return refuse(entry, 'UNSUPPORTED_ROUTE');
+  if (!matchesRevision(entry, revision)) return refuse(entry, 'STALE', { revision: entry.question.body.artifact?.revision });
+  if (entry.route.addressed.receivedAt !== null) return keep(entry);
+  if (entry.state !== 'pending') return refuse(entry, CLOSED[entry.state]);
+  const route = { ...entry.route, addressed: { ...entry.route.addressed, receivedAt: now } };
+  return annotate(entry, now, 'receipt', { route });
+}
+
 /** @param {import("../types.js").NoticeMessage} notice @param {{now: number}} options @returns {import("../types.js").NoticeEntry} */
 export function createNotice(notice, { now }) {
   return { schema: 1, id: notice.id, kind: 'notice', notice, state: 'active', seen: false,
@@ -51,7 +82,15 @@ export function createNotice(notice, { now }) {
 /** @param {import("../types.js").QuestionEntry} entry @param {import("../types.js").AnswerMessage} message @param {number} now */
 export function applyAnswer(entry, message, now) {
   const body = message.body, q = entry.question.body;
-  if (entry.answer !== null && entry.answer.body.answerId === body.answerId) return keep(entry);
+  if (isAddressed(entry)) {
+    if (message.correlationId !== entry.id || !sameParty(message.from, entry.question.to) || !sameParty(message.to, entry.question.from)) {
+      return refuse(entry, 'INVALID_PARTIES');
+    }
+    if (!matchesRevision(entry, body.artifactRevision)) return refuse(entry, 'STALE', { revision: q.artifact?.revision });
+    if (entry.answer !== null && (entry.answer.body.answerId === body.answerId || entry.answer.id === message.id)) {
+      return isDeepStrictEqual(entry.answer, message) ? keep(entry) : refuse(entry, 'ID_CONFLICT');
+    }
+  } else if (entry.answer !== null && entry.answer.body.answerId === body.answerId) return keep(entry);
   if (ANSWER_HOLDING.includes(entry.state)) return refuse(entry, 'ALREADY_ANSWERED', { answer: entry.answer });
   if (entry.state !== 'pending') return refuse(entry, CLOSED[entry.state]);
   try { checkAnswer(q, body); } catch (caught) { const error = /** @type {import('../types.js').Failure} */ (caught); return refuse(entry, 'INVALID_ANSWER', { message: error.message }); }
@@ -60,7 +99,10 @@ export function applyAnswer(entry, message, now) {
     return { ...annotate(entry, now, 'refusal:STALE', {}), error: { code: 'STALE', revision: q.artifact.revision } };
   }
   if (conflictingId(entry, message)) return refuse(entry, 'ID_CONFLICT');
-  return move(entry, now, 'answered', 'answer', { answer: message, messages: accepted(entry, message, now) });
+  const route = isAddressed(entry)
+    ? { ...entry.route, addressed: { ...entry.route.addressed, receivedAt: entry.route.addressed.receivedAt ?? now } }
+    : entry.route;
+  return move(entry, now, 'answered', 'answer', { route, answer: message, messages: accepted(entry, message, now) });
 }
 /** @param {import("../types.js").QuestionEntry} entry @param {import("../types.js").DeferMessage} message @param {number} now */
 export function applyDefer(entry, message, now) {
@@ -82,9 +124,14 @@ export function applyWithdraw(entry, message, now) {
 }
 /** @param {import("../types.js").QuestionEntry} entry @param {string} byId @param {number} now */
 export const applySuperseded = (entry, byId, now) => move(entry, now, 'withdrawn', 'superseded', { withdrawal: { reason: 'superseded' }, supersededBy: byId });
-/** @param {import("../types.js").Entry|null} predecessor @param {import("../types.js").QuestionMessage} replacement */
-export function checkSupersede(predecessor, replacement) {
+/** @param {import("../types.js").AddressedDelivery|undefined} a @param {import("../types.js").AddressedDelivery|undefined} b */
+export const sameAddressedParties = (a, b) => !a || !b ? a === b
+  : isDeepStrictEqual(a.sender, b.sender) && isDeepStrictEqual(a.recipient, b.recipient);
+
+/** @param {import("../types.js").Entry|null} predecessor @param {import("../types.js").QuestionMessage} replacement @param {import("../types.js").AddressedDelivery} [addressed] */
+export function checkSupersede(predecessor, replacement, addressed) {
   if (!predecessor || predecessor.kind !== 'question') return { code: 'NOT_SUPERSEDABLE' };
+  if (!sameAddressedParties(predecessor.route.addressed, addressed)) return { code: 'NOT_SUPERSEDABLE' };
   if (ANSWER_HOLDING.includes(predecessor.state)) return { code: 'ANSWERED', answer: predecessor.answer };
   if (predecessor.state !== 'pending' || !sameParty(predecessor.question.from, replacement.from)) return { code: 'NOT_SUPERSEDABLE' };
   return null;
@@ -146,21 +193,23 @@ export function applyAskerGone(entry, now) {
   if (entry.state === 'answered') return move(entry, now, 'undeliverable', 'asker-gone');
   return keep(entry);
 }
-/** @param {import("../types.js").Entry} entry @param {number} now */
-export function applyTake(entry, now) {
+/** @param {import("../types.js").Entry} entry @param {number} now @param {import("../types.js").Party} [actor] */
+export function applyTake(entry, now, actor) {
   if (entry.kind !== 'question') return refuse(entry, 'NOT_A_QUESTION');
   if (entry.question.body.native !== null) return refuse(entry, 'UNSUPPORTED_ROUTE');
   if (entry.state === 'consumed') return keep(entry);
   if (entry.state === 'pending') return refuse(entry, 'NOT_ANSWERED');
   if (entry.state !== 'answered' && entry.state !== 'undeliverable') return refuse(entry, CLOSED[entry.state]);
-  return move(entry, now, 'consumed', 'take');
+  if (!isAddressed(entry)) return move(entry, now, 'consumed', 'take');
+  if (!actor || (actor.kind !== 'user' && !sameParty(actor, entry.question.from))) return refuse(entry, 'INVALID_PARTIES');
+  return move(entry, now, 'consumed', 'take', { route: { ...entry.route, addressed: { ...entry.route.addressed, consumedBy: actor } } });
 }
 /** @template {import("../types.js").Entry} E @param {E} entry @param {number} now @returns {import("../types.js").Result<E>} */
 export function applyClock(entry, now) {
   if (entry.kind === 'notice') return entry.state === 'active' && now >= entry.notice.body.expiresAt ? move(entry, now, 'expired', 'expiry') : keep(entry);
   if (entry.state === 'pending' && now >= entry.question.body.expiresAt) return move(entry, now, 'expired', 'expiry');
   // Native handoff expires here; detached answers remain available through take until pruning.
-  if (entry.state === 'answered' && now >= entry.question.body.expiresAt) return move(entry, now, 'undeliverable', 'expiry');
+  if (entry.state === 'answered' && !isAddressed(entry) && now >= entry.question.body.expiresAt) return move(entry, now, 'undeliverable', 'expiry');
   if (entry.state === 'handed' && now >= (/** @type {number} */ (entry.handedAt)) + CONFIRM_WINDOW_MS) return move(entry, now, 'unconfirmed', 'window');
   return keep(entry);
 }
@@ -169,7 +218,7 @@ export const applySeen = (entry, now) => entry.kind === 'notice' && !entry.seen 
 /** @param {import("../types.js").Entry} entry */
 export function nextDeadline(entry) {
   if (entry.kind === 'notice') return entry.state === 'active' ? entry.notice.body.expiresAt : null;
-  if (entry.state === 'pending' || entry.state === 'answered') return entry.question.body.expiresAt;
+  if (entry.state === 'pending' || (entry.state === 'answered' && !isAddressed(entry))) return entry.question.body.expiresAt;
   if (entry.state === 'handed') return (/** @type {number} */ (entry.handedAt)) + CONFIRM_WINDOW_MS;
   return null;
 }
@@ -191,6 +240,24 @@ const normalized = (message) => {
 };
 /** @param {unknown} v */
 const answers = (v) => object(v) && Object.values(v).every((value) => typeof value === 'string');
+/** @param {Record<string, any>} entry @param {unknown} v */
+function validateAddressedRoute(entry, v) {
+  if (!object(v) || !keys(v, ['sender', 'recipient', 'attemptedAt', 'receivedAt', 'consumedBy'])) fail('invalid addressed route');
+  for (const member of [v.sender, v.recipient]) {
+    if (!object(member) || !keys(member, ['agentId', 'process']) || !isDeepStrictEqual(validateHandle(member.process), member.process)) fail('invalid addressed binding');
+  }
+  checkAddressedQuestion(entry.question, v.sender.agentId, v.recipient.agentId);
+  const attempts = entry.log.filter((/** @type {import("../types.js").LogRow} */ row) => row.cause === 'attempt');
+  const receipts = entry.log.filter((/** @type {import("../types.js").LogRow} */ row) => row.cause === 'receipt');
+  const answer = entry.log.find((/** @type {import("../types.js").LogRow} */ row) => row.cause === 'answer');
+  const receipt = receipts[0] ?? answer;
+  if (attempts.length > 1 || receipts.length > 1 || v.attemptedAt !== (attempts[0]?.at ?? null)
+      || v.receivedAt !== (receipt?.at ?? null)
+      || (attempts[0] && (attempts[0].at >= entry.question.body.expiresAt || (receipt && attempts[0].seq >= receipt.seq)))) fail('invalid addressed evidence');
+  if (entry.state === 'consumed' ? !isDeepStrictEqual(v.consumedBy, { kind: 'user' }) && !sameParty(v.consumedBy, entry.question.from)
+    : v.consumedBy !== null) fail('invalid addressed consumption');
+}
+
 /** @param {unknown} v @returns {import("../types.js").StoredEntry} */
 export function validateEntry(v) {
   try {
@@ -216,16 +283,18 @@ export function validateEntry(v) {
       || !QUESTION_STATES.includes(v.state) || !v.log.every((l) => QUESTION_STATES.includes(l.state))) fail('invalid question entry');
     if (!['inbox', 'desktop'].includes(v.presentation) || !object(v.route) || typeof v.route.handback !== 'boolean') fail('invalid route');
     const codex=v.question.body.native?.harness==='codex';
+    const addressed = v.route.addressed;
+    if (addressed !== undefined) validateAddressedRoute(v, addressed);
     if(codex){
       if(!keys(v.route,['handback','connector','terminal'])||v.route.handback!==true||typeof v.route.terminal!=='boolean')fail('invalid Codex route');
       validateOwner(v.route.connector,v.question);
       if(v.state==='consumed'&&!v.route.terminal)fail('Codex receipt needs protocol terminal');
     }else{
-      if(!keys(v.route,['handback','waiter'])||!Object.hasOwn(v.route,'waiter'))fail('invalid hook route');
+      if(!keys(v.route,['handback','waiter','addressed'])||!Object.hasOwn(v.route,'waiter'))fail('invalid hook route');
       if(v.route.waiter!==null&&!isDeepStrictEqual(validateHandle(v.route.waiter),v.route.waiter))fail('invalid waiter');
     }
     const detached = v.question.body.native === null;
-    if (detached && (v.route.waiter !== null || v.route.handback || v.question.from.kind !== 'agent' || v.question.to.kind !== 'user'
+    if (detached && (v.route.waiter !== null || v.route.handback || v.question.from.kind !== 'agent' || v.question.to.kind !== (addressed ? 'agent' : 'user')
       || v.handedAt !== null || v.observed !== null || !Array.isArray(v.observations) || v.observations.length !== 0
       || ['handed', 'unconfirmed', 'released'].includes(v.state))) fail('invalid detached entry');
     if (ANSWER_HOLDING.includes(v.state) !== (v.answer !== null)) fail('answer does not match state');
@@ -248,7 +317,9 @@ export function validateEntry(v) {
       const previous = v.log[i - 1].state, row = v.log[i];
       let valid = false;
       if (detached && ['handed', 'confirm', 'confirm-mismatch', 'window', 'native-answer', 'asker-gone'].includes(row.cause)) fail('invalid detached transition');
-      if (row.cause === 'answer') valid = previous === 'pending' && row.state === 'answered';
+      if (row.cause === 'attempt' || row.cause === 'receipt') valid = !!addressed && previous === 'pending' && row.state === 'pending';
+      else if (addressed && (row.cause.startsWith('defer:') || row.cause === 'refusal:STALE')) fail('invalid addressed transition');
+      else if (row.cause === 'answer') valid = previous === 'pending' && row.state === 'answered';
       else if (row.cause === 'take') valid = detached && ['answered', 'undeliverable'].includes(previous) && row.state === 'consumed';
       else if (row.cause === 'refusal:STALE') valid = previous === 'pending' && row.state === 'pending' && v.question.body.artifact !== null;
       else if (row.cause.startsWith('defer:')) valid = previous === 'pending' && row.state === (v.route.handback ? 'released' : 'pending');
@@ -267,7 +338,7 @@ export function validateEntry(v) {
         && row.state === (row.cause === 'confirm' ? 'consumed' : 'unconfirmed');
       else if (row.cause === 'window') valid = previous === 'handed' && row.state === 'unconfirmed' && row.at >= v.handedAt + CONFIRM_WINDOW_MS;
       else if (row.cause === 'expiry') valid = row.at >= v.question.body.expiresAt
-        && ((previous === 'pending' && row.state === 'expired') || (previous === 'answered' && row.state === 'undeliverable'));
+        && ((previous === 'pending' && row.state === 'expired') || (!addressed && previous === 'answered' && row.state === 'undeliverable'));
       else if (row.cause === 'native-answer') valid = ['released', 'expired'].includes(previous) && row.state === previous;
       if (!valid) fail('invalid question transition');
     }
@@ -290,10 +361,13 @@ export function validateEntry(v) {
       if (!['answer', 'defer', 'withdrawal'].includes(message.kind) || message.correlationId !== v.id || ids.has(message.id)) fail('invalid history correlation');
       ids.add(message.id);
       if (message.kind === 'answer') {
+        if (addressed && (!sameParty(message.from, v.question.to) || !sameParty(message.to, v.question.from))) fail('invalid addressed answer parties');
         if (savedAnswer !== null) fail('multiple accepted answers');
         savedAnswer = message;
       }
       if (message.kind === 'withdrawal') {
+        if (addressed && (!sameParty(message.to, v.question.to) || (message.from.kind !== 'user' && !sameParty(message.from, v.question.from))
+          || message.body.reason !== (message.from.kind === 'user' ? 'user' : 'asker'))) fail('invalid addressed withdrawal parties');
         if (withdrawal !== null) fail('multiple accepted withdrawals');
         withdrawal = message.body;
       }

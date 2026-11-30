@@ -98,6 +98,30 @@ type Presence = { mode: 'here' | 'away'; updatedAt: number };
 
 Questions contain 1–4 items; `single` and `multi` items have 2–4 options. Item IDs and option IDs are unique within their containers, and answers use option IDs rather than labels or positions. Unknown optional message fields are ignored, whereas unknown durable entry fields on disk are rejected. An `'answered'` outcome supplies every item; `'declined'` supplies `{}`. An `'authorization'` answer is local-only (`LOCAL_ONLY` over proxied HTTP), and even a saved answer grants no authority; a remote client may decline or defer. Raw harness payloads, transcripts, and environment values are never persisted.
 
+### Addressed question storage
+
+A question between two distinct agent parties uses the detached envelope with
+`native: null`. It accepts the clarification and artifact-review classes.
+The durable route has `handback: false`, `waiter: null`, and an `addressed`
+object. Its `sender` and `recipient` each store an `agentId` and the full
+registry `process` handle. `attemptedAt` and `receivedAt` start null.
+A later presentation attempt replaces the previous attempt at a new service
+sequence. It records the attempt time and leaves display unconfirmed.
+
+A receipt records when the recipient acknowledged the question and leaves its
+state pending. The recipient's answer can record the same receipt atomically
+with the answer. The answer's parties reverse the question's parties. A saved
+answer remains available after the delivery deadline. The first collection
+stores `consumedBy` as the actual party. Retries preserve the earliest receipt,
+the saved answer, and the original collection party. An unanswered question
+expires at its delivery deadline. Withdrawal and receipt stop future attempts.
+
+`RELAY_ADDRESSED_ADMISSION` is a service setting. It accepts `0` (the default)
+or `1`. Enabling admission permits new addressed entries, including replacements.
+Disabling admission after use leaves the capable reader able to recover existing
+entries. Keep production admission off while an older rollback reader could open
+the same store. An older reader can quarantine addressed entries.
+
 ## Lifecycle
 
 | State | Meaning / human `--pretty` label |

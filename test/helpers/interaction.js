@@ -35,3 +35,18 @@ export function noticeMessage(patch = {}) {
     createdAt: NOW, context: { project: null, taskId: null, cwd: null },
     body: { expiresAt: NOW + 60_000, title: 'Build done', text: 'All green.', level: 'info' }, ...patch };
 }
+
+export function addressedQuestion(patch = {}) {
+  const sender = { agentId: 'claude-code:s1', process: HANDLE };
+  const recipient = { agentId: 'claude-code:s2', process: OTHER_HANDLE };
+  const q = questionMessage({
+    to: { kind: 'agent', agentId: recipient.agentId },
+    ...patch,
+    body: { native: null, class: 'artifact-review', artifact: { ref: 'a', revision: 'r1' }, ...patch.body },
+  });
+  return { q, sender, recipient };
+}
+
+export function addressedAnswer(q, patch = {}) {
+  return { ...answerMessage(q, { surface: 'cli', artifactRevision: q.body.artifact.revision, ...patch }), from: q.to };
+}

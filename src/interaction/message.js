@@ -138,8 +138,19 @@ const BODY = {
 export function validateMessage(v) {
   if (!object(v) || v.schema !== 1 || !MESSAGE_KINDS.includes(v.kind) || !isUuid(v.id) || !isUuid(v.correlationId) || !ms(v.createdAt)) fail('invalid message envelope');
   if ((v.kind === 'question' || v.kind === 'notice') && v.correlationId !== v.id) fail('a question or notice correlates to itself');
-  return /** @type {import("../types.js").Message} */ ({ schema: 1, id: v.id, kind: v.kind, correlationId: v.correlationId, from: party(v.from), to: party(v.to),
+  const message = /** @type {import("../types.js").Message} */ ({ schema: 1, id: v.id, kind: v.kind, correlationId: v.correlationId, from: party(v.from), to: party(v.to),
     createdAt: v.createdAt, context: context(v.context), body: BODY[v.kind](v.body) });
+  if (message.kind === 'question' && message.to.kind === 'agent') {
+    if (message.from.kind !== 'agent') fail('addressed questions require an agent sender');
+    checkAddressedQuestion(message, message.from.agentId, message.to.agentId);
+  }
+  return message;
+}
+
+/** @param {import("../types.js").QuestionMessage} message @param {string} sender @param {string} recipient */
+export function checkAddressedQuestion(message, sender, recipient) {
+  if (message.from.agentId !== sender || message.to.agentId !== recipient || sender === recipient
+      || message.body.native !== null || message.body.class === 'authorization') fail('addressed questions require distinct agent parties, no native call, and a non-authorization class');
 }
 
 /** @param {import("../types.js").Question} q @param {import("../types.js").Answer} a */

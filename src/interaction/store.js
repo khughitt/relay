@@ -3,7 +3,7 @@ import { relayError, ensurePrivateDir, checkPrivate } from './support.js';
 import * as fs from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { validateEntry, isTerminal, applySuperseded } from './lifecycle.js';
+import { validateEntry, isTerminal, applySuperseded, checkSupersede, sameAddressedParties } from './lifecycle.js';
 // The inbox's durable store (docs/questions.md, "Messages and entries" and "Lifecycle"). relay serve is its only writer. Each change allocates a
 // sequence number, writes seq, then the entry; both writes are fsynced files renamed into place
 // followed by a directory fsync.
@@ -108,10 +108,11 @@ export async function loadStore(stateDir, { io = fs, now = Date.now() } = {}) {
   // Supersession reconciliation (docs/questions.md, "Lifecycle"): finish an interrupted replacement before any request.
   for (const n of store.all()) {
     const x = n.kind === 'question' && !isTerminal(n) ? n.question.body.supersedes : null;
-    if (x === null) continue;
+    if (x === null || n.kind !== 'question') continue;
     const predecessor = store.get(x);
-    if (predecessor?.state === 'withdrawn' && predecessor.supersededBy === n.id) continue;
-    if (predecessor?.state === 'pending') { await store.put(applySuperseded(predecessor, n.id, now).entry); continue; }
+    if (predecessor?.state === 'withdrawn' && predecessor.supersededBy === n.id
+      && sameAddressedParties(predecessor.route.addressed, n.route.addressed)) continue;
+    if (predecessor?.state === 'pending' && !checkSupersede(predecessor, n.question, n.route.addressed)) { await store.put(applySuperseded(predecessor, n.id, now).entry); continue; }
     entries.delete(n.id);
     await quarantine(`${n.id}.json`, predecessor ? `predecessor ${x} is ${predecessor.state}` : `predecessor ${x} is missing`);
   }

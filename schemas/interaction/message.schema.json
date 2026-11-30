@@ -94,6 +94,25 @@
     {
       "if": {
         "properties": {
+          "kind": { "const": "question" },
+          "to": { "properties": { "kind": { "const": "agent" } } }
+        }
+      },
+      "then": {
+        "properties": {
+          "from": { "properties": { "kind": { "const": "agent" } } },
+          "body": {
+            "properties": {
+              "native": { "type": "null" },
+              "class": { "enum": ["clarification", "artifact-review"] }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
           "kind": {
             "const": "answer"
           }
