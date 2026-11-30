@@ -100,6 +100,11 @@ function trace(/** @type {string} */ config, /** @type {string} */ evidence, /**
   process.exitCode = result.status ?? 1;
 }
 
+/** @param {string} pane */
+export function claudePromptReady(pane) {
+  return /^─{8,}[ \t]*\r?\n❯[^\S\r\n]*\r?\n─{8,}[ \t]*$/mu.test(pane);
+}
+
 const quoteCommand = (/** @type {string[]} */ words) => words.map(shellQuote).join(' ');
 const bash = (/** @type {string} */ script, /** @type {string} */ description) => ({ tool: 'Bash', input: { command: quoteCommand(['/bin/sh', script]), description } });
 
@@ -270,7 +275,7 @@ fi
     await terminal.start(quoteCommand(['env', '-i', ...Object.entries(env).map(([k, v]) => `${k}=${v}`), executable,
       '--setting-sources', 'user', '--model', 'claude-haiku-5-5', ...(resume === null ? [] : ['--resume', resume]),
       '--debug', 'hooks', '--debug-file', join(dir, 'native-debug.log')]), work);
-    await terminal.waitFor(`${label} prompt ready`, async () => (await terminal.pane()).includes('for shortcuts'), 30000);
+    await terminal.waitFor(`${label} prompt ready`, async () => claudePromptReady(await terminal.pane()), 30000);
     return result;
   }
   const readStops = () => readdirSync(evidence).filter((name) => name.endsWith('.start.json')).map((name) => {

@@ -247,3 +247,12 @@ test('negative pilot outcomes never qualify delivery and incomplete evidence nev
   assert.equal(pilotVerdict('delivery', delivered, { ...complete, cleanupFailures: 1 }).deliveryProof, false);
   assert.equal(pilotVerdict('delivery', delivered, complete).deliveryProof, true);
 });
+
+test('the addressed pilot recognizes the empty Claude Code composer without a shortcut footer', async () => {
+  const { claudePromptReady } = await import('../scripts/hook-qualification/probes/addressed.mjs');
+  const pane = ['Claude Code v2.1.332', '▎ Auto mode is now Claude Code’s default permission mode.',
+    '────────────────────────', '❯\u00a0', '────────────────────────', '  auto mode on (shift+tab to cycle)'].join('\n');
+  assert.equal(claudePromptReady(pane), true);
+  assert.equal(claudePromptReady('❯ 1. Accept the trust dialog'), false);
+  assert.equal(claudePromptReady('Loading. Press ? for shortcuts.'), false);
+});
