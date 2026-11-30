@@ -688,3 +688,16 @@ test('resolveAgyAppDataDir follows agyAppDataDir -> ANTIGRAVITY_APP_DATA_DIR -> 
   });
   assert.deepEqual(Object.keys(res.snapshot.agents), [`agy:${AR1}`]);
 });
+
+import {exceptionBytes, exceptionCases} from './helpers/hq-exceptions.js';
+for (const c of exceptionCases('agy-classification')) test(c.id + ' hook', async t => {
+  const p = await tempState(t);
+  const {conversation} = c.input;
+  const {appData, database} = agyStore(t, {conversation});
+  await fs.writeFile(database, exceptionBytes(c));
+  const opts = {...codexOptions(p), agyAppDataDir: appData};
+  await applyEvent(agyEv('PreToolUse', AR2), opts);
+  const result = await applyEvent(agyEv('Stop', conversation), opts);
+  assert.equal(Boolean(result.snapshot.agents['agy:' + conversation]), c.expected.kind !== 'subagent');
+  assert.equal(result.diagnostics.some(d => d.code === 'AGY_CLASSIFICATION_UNAVAILABLE'), c.expected.kind === 'unknown');
+});
