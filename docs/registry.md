@@ -113,6 +113,9 @@ Read operations and reaping separate liveness reporting from state mutation (`sr
 
 - `readSnapshot` reads and validates `$STATE/agents.json`, returning `null` when the file is absent, without creating directories, locking, pruning, `chmod`ing, or rewriting files.
 - `listAgents` reads the snapshot via `readSnapshot` and probes each `Agent.process` via `processOps.probe`, returning `Listing` (`{ snapshot: Snapshot | null, liveness: Record<string, Liveness> }`) without locking or pruning dead rows.
+- The pretty registry list aligns IDs and labels at the available width and uses
+  labelled continuations for long rows. A terminal uses HQ harness colours when
+  `NO_COLOR` is empty or unset.
 - `reapRegistry` (`src/bus/transaction.js`, invoked by `relay reap` and `reconcile`) acquires the writer lock, probes every row in `agents.json`, prunes only confirmed-dead processes (`status: 'dead'`), increments `revision` only when at least one key is removed (or when superseding a schema-1 file), and returns `MutationResult` (`{ snapshot, changed, reaped, diagnostics }`).
 
 Only confirmed-dead processes are pruned:

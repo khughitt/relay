@@ -23,6 +23,7 @@
   "files": [
     "bin/",
     "src/",
+    "tools/palette.toml",
     "integrations/forward/*.js",
     "integrations/opencode/*.js",
     "integrations/pi/*.js",
@@ -44,7 +45,8 @@
     "relay": "bin/relay.js"
   },
   "dependencies": {
-    "jsonc-parser": "^3.3.1"
+    "jsonc-parser": "^3.3.1",
+    "smol-toml": "1.9.1"
   },
   "devDependencies": {
     "@types/node": "^22.20.5",

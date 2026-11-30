@@ -150,8 +150,31 @@ test('list text names each row\'s scope, and a worker\'s root',async()=>{
   const row=(id,scope,extra={})=>({id,harness:'codex',scope,state:'working',...extra});
   const snapshot={agents:{'codex:r1':row('codex:r1','session'),'codex:w1':row('codex:w1','worker',{root:'codex:r1'})}};
   let out='';const code=await main(['list','--pretty'],{stdout:{write:(s,cb)=>{out+=s;cb?.();}},stderr:{write:(s,cb)=>cb?.()},list:async()=>({snapshot,liveness:{}})});
-  assert.equal(code,0);assert.equal(out,'codex:r1 codex working session\ncodex:w1 codex working worker root=codex:r1\n');
+  assert.equal(code,0);assert.equal(out,'codex:r1 codex working session\ncodex:w1 codex working worker  root=codex:r1\n');
 });
+test("registry reads align variable ids and reflow at narrow widths", async () => {
+  const agents = {
+    short: {id: "codex:r", harness: "codex", state: "working", scope: "session"},
+    long: {id: "agy:a-long-session", harness: "agy", state: "working", scope: "session"},
+  };
+  const render = async (columns) => {
+    let output = "";
+    const code = await main(["list", "--pretty"], {
+      stdout: {columns, write: (text, cb) => { output += text; cb?.(); }},
+      stderr: {write: (_text, cb) => cb?.()},
+      list: async () => ({snapshot: {agents}, liveness: {}}),
+    });
+    assert.equal(code, 0);
+    return output;
+  };
+  const wide = (await render(100)).trimEnd().split("\n");
+  assert.equal(wide[0].indexOf("working"), wide[1].indexOf("working"));
+  const narrow = (await render(28)).trimEnd().split("\n");
+  assert.ok(narrow.every(line => line.length <= 28), narrow.join("\n"));
+  assert.ok(narrow.includes("agy:a-long-session"));
+  assert.match(narrow.join("\n"), /harness: agy/);
+});
+
 test('a hook started from a deleted working directory still refuses rather than failing open', async t => {
   const base=await tempState(t),p=layout(base),gone=join(base.stateDir,'gone');
   await fs.mkdir(gone);
