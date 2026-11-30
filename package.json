@@ -1,6 +1,6 @@
 {
   "name": "relay",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "private": true,
   "license": "MIT",
   "type": "module",
@@ -23,7 +23,7 @@
   "files": [
     "bin/",
     "src/",
-    "tools/palette.toml",
+    "tools/palette.json",
     "integrations/forward/*.js",
     "integrations/opencode/*.js",
     "integrations/pi/*.js",
@@ -45,8 +45,7 @@
     "relay": "bin/relay.js"
   },
   "dependencies": {
-    "jsonc-parser": "^3.3.1",
-    "smol-toml": "1.9.1"
+    "jsonc-parser": "^3.3.1"
   },
   "devDependencies": {
     "@types/node": "^22.20.5",

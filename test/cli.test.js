@@ -175,6 +175,26 @@ test("registry reads align variable ids and reflow at narrow widths", async () =
   assert.match(narrow.join("\n"), /harness: agy/);
 });
 
+test('the shipped palette matches the HQ source and needs no presentation dependency', async t => {
+  const fixture = await tempState(t);
+  const manifest = JSON.parse(await fs.readFile(new URL('../package.json', import.meta.url), 'utf8'));
+  assert.deepEqual(Object.keys(manifest.dependencies), ['jsonc-parser']);
+  const source = new URL('../tools/palette.toml', import.meta.url);
+  const projection = spawnSync('python3', ['-c', [
+    'import json, sys, tomllib',
+    'with open(sys.argv[1], "rb") as source:',
+    '    palette = tomllib.load(source)',
+    'harnesses = {key: {field: row[field] for field in ("aliases", "rgb", "xterm")}',
+    '             for key, row in palette["harness"].items()}',
+    'print(json.dumps({"version": palette["version"], "harness": harnesses}))',
+  ].join('\n'), source.pathname], {
+    encoding: 'utf8', env: {PATH: process.env.PATH ?? '', HOME: fixture.stateDir},
+  });
+  assert.equal(projection.status, 0, projection.stderr);
+  const shipped = JSON.parse(await fs.readFile(new URL('../tools/palette.json', import.meta.url), 'utf8'));
+  assert.deepEqual(shipped, JSON.parse(projection.stdout));
+});
+
 test('a hook started from a deleted working directory still refuses rather than failing open', async t => {
   const base=await tempState(t),p=layout(base),gone=join(base.stateDir,'gone');
   await fs.mkdir(gone);
