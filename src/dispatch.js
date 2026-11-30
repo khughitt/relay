@@ -96,8 +96,10 @@ function launcher({ cwd, searchPath, env, clock, workDeadline, supervise, sessio
     started: () => supervisor !== null,
     /** @returns {Promise<{cleanup: 'complete'|'failed'}|null>} */
     async close() {
-      if (supervisor === null) return null;
-      try { return await (await supervisor).close(); } catch { return { cleanup: 'failed' }; }
+      const active = supervisor;
+      supervisor = null;
+      if (active === null) return null;
+      try { return await (await active).close(); } catch { return { cleanup: 'failed' }; }
     },
   };
 }
@@ -224,7 +226,11 @@ export async function dispatchHook(request, deps = {}) {
   let adopted = false;
   /** @type {Supervise|undefined} */
   const adopt = launched !== null && deps.supervise === undefined && deps.run === undefined
-    ? async (options) => { adopted = true; return (await import('./child-supervisor.js')).createChildSupervisor({ ...options, launched }); } : deps.supervise;
+    ? async (options) => {
+      if (adopted) return supervisorFactory(options);
+      adopted = true;
+      return (await import('./child-supervisor.js')).createChildSupervisor({ ...options, launched });
+    } : deps.supervise;
   try { return await dispatchOnce(request, { ...deps, ...(adopt === undefined ? {} : { supervise: adopt }) }); }
   finally { if (launched !== null && !adopted) await (await import('./supervisor-launch.js')).releaseSupervisor(launched); }
 }
@@ -341,13 +347,13 @@ async function dispatchOnce({ harness, nativeEvent, input, outerMs, subscribersP
     recordDir: () => { try { return join((paths ??= statePaths()).stateDir, 'children'); } catch { return null; } } });
   /** @type {import("./types.js").Output} */
   let outcome;
-  /** @type {string|null} */
-  let optionalReason = null;
   try { outcome = await deliver(); }
-  finally {
+  finally { await finishSupervisor(); }
+
+  async function finishSupervisor() {
     const closed = await close();
     if (closed?.cleanup === 'failed') diagnostics.push('CONTAINMENT_FAILED: the dispatch supervisor did not finish cleanup');
-    else if (optionalReason !== null) outcome = failureReply({ adapter, harness, nativeEvent, explicitDenial: optionalReason, diagnostics: [] });
+    return closed;
   }
   // deliver() leaves the dispatch's diagnostics out of its stderr; they are appended here, after
   // the supervisor has closed, so a cleanup failure is reported on every path.
@@ -362,9 +368,8 @@ async function dispatchOnce({ harness, nativeEvent, input, outerMs, subscribersP
       return failureReply({ adapter, harness, nativeEvent, explicitDenial: denial, diagnostics: [] });
     }
     if (error) return failureReply({ adapter, harness, nativeEvent, retry: recovery?.retry ?? null, error, diagnostics: [] });
-    if (optionalDenial !== null) {
-      optionalReason = optionalDenial;
-      return adapter.encodeReply(nativeEvent, { decision: 'allow' });
+    if (optionalDenial !== null && (await finishSupervisor())?.cleanup === 'complete') {
+      return failureReply({ adapter, harness, nativeEvent, explicitDenial: optionalDenial, diagnostics: [] });
     }
     const noticeContexts = await runNotices(notices, event, { clock, workDeadline, launch, since: start }, diagnostics);
     let combined;

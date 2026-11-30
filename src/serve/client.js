@@ -16,6 +16,12 @@ export function connectSocket(socketPath, { signal, maxReplyBytes = Infinity } =
 /** @param {import("node:net").Socket} socket @param {number} maxReplyBytes */
 function wrap(socket, maxReplyBytes) {
   let next = 1, closed = false;
+  /** @type {Error|null} */
+  let protocolError = null;
+  const invalidReply = () => {
+    protocolError = relayError('INVALID_REPLY', 'malformed reply from relay serve');
+    socket.destroy();
+  };
   /** @type {Map<number, {resolve: (value: unknown) => void, reject: (error: Error) => void}>} */
   const pending = new Map();
   /** @type {Set<(message: import("../types.js").SocketPush) => void>} */
@@ -24,15 +30,23 @@ function wrap(socket, maxReplyBytes) {
   socket.on('error', () => {});
   lineReader(socket, (line) => {
     let message;
-    try { message = JSON.parse(line); } catch { socket.destroy(); return; }
-    const waiting = message.reqId != null ? pending.get(message.reqId) : undefined;
-    if (waiting) { pending.delete(message.reqId); waiting.resolve(message); return; }
+    try { message = JSON.parse(line); } catch { return invalidReply(); }
+    if (!message || typeof message !== 'object' || Array.isArray(message)) return invalidReply();
+    if (Object.hasOwn(message, 'reqId')) {
+      const waiting = pending.get(message.reqId);
+      if (!waiting || typeof message.ok !== 'boolean'
+          || (!message.ok && (typeof message.error?.code !== 'string' || typeof message.error?.message !== 'string'))) return invalidReply();
+      pending.delete(message.reqId);
+      waiting.resolve(message);
+      return;
+    }
+    if (typeof message.type !== 'string') return invalidReply();
     for (const fn of pushes) fn(message);
   }, maxReplyBytes);
   /** @type {Promise<void>} */
   const closedPromise = new Promise((resolve) => socket.once('close', () => {
     closed = true;
-    for (const { reject } of pending.values()) reject(relayError('SERVE_UNAVAILABLE', 'connection to relay serve closed'));
+    for (const { reject } of pending.values()) reject(protocolError ?? relayError('SERVE_UNAVAILABLE', 'connection to relay serve closed'));
     pending.clear(); resolve();
   }));
   return {

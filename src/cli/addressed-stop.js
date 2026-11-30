@@ -68,7 +68,8 @@ export async function runAddressedStop(stdin) {
     }
   } catch (error) {
     if (signal.aborted || monotonicMs() >= deadline) return allow('DEADLINE');
-    return allow(/** @type {import('../types.js').Failure} */ (error).code === 'SERVE_UNAVAILABLE' ? 'UNAVAILABLE' : 'UNCONFIRMED');
+    const code = (/** @type {import('../types.js').Failure} */ (error)).code;
+    return allow(code === 'SERVE_UNAVAILABLE' ? 'UNAVAILABLE' : code === 'INVALID_REPLY' ? 'INVALID_REPLY' : 'UNCONFIRMED');
   }
   if (signal.aborted || monotonicMs() >= deadline) return allow('DEADLINE');
   if (response?.ok !== true) return allow(response?.ok === false ? 'UNCONFIRMED' : 'INVALID_REPLY');

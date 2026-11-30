@@ -275,3 +275,25 @@ test('addressed CLI derives both parties, and recovery refuses session hints', {
   assert.deepEqual(result.entry.answer.to, q.from);
   assert.deepEqual(result.entry.answer.from, q.to);
 });
+
+test('addressed watch reports a dropped connection with the last emitted cursor', async (t) => {
+  const { createServer } = await import('node:net');
+  const { runAddressed } = await import('../src/cli/addressed.js');
+  const { addressedQuestion } = await import('./helpers/interaction.js');
+  const { Readable } = await import('node:stream');
+  const p = await tempState(t), socketPath = join(p.stateDir, 'serve.sock');
+  const { recipient } = addressedQuestion();
+  const fixture = createServer((conn) => conn.once('data', (data) => {
+    const request = JSON.parse(data.toString());
+    assert.equal(request.op, 'agent.watch');
+    conn.end(`${JSON.stringify({ type: 'agent.entry', entry: { seq: 7 } })}\n${JSON.stringify({ reqId: request.reqId, ok: true, seq: 11 })}\n`);
+  }));
+  await new Promise((resolve) => fixture.listen(socketPath, resolve));
+  t.after(() => new Promise((resolve) => fixture.close(resolve)));
+  const observed = [];
+  await assert.rejects(runAddressed({ action: 'watch', args: [], since: '4', socketPath,
+    whoami: async () => ({ status: 'resolved', agent: { id: recipient.agentId, process: recipient.process, scope: 'session' } }),
+    readAgents: async () => null, processOps: {}, stdin: Readable.from([]), write: async (value) => { observed.push(value); },
+  }), { code: 'WATCH_INTERRUPTED', message: /sequence 7/ });
+  assert.deepEqual(observed, [{ type: 'agent.entry', entry: { seq: 7 } }]);
+});

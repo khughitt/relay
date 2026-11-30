@@ -178,31 +178,49 @@ Record each probe's outcome on the HookQualification row it proves, citing the t
 
 ## Addressed delivery pilot
 
-Run the addressed pilot from a clean Relay candidate after obtaining the
-live-contact and host window for an isolated run. Use an existing private
-evidence parent and a fresh output directory inside it.
+Run the sandbox preflight before the live-contact and host-window request. It
+checks a restricted mount view, private process namespace, allowlisted
+environment, private terminal and loopback handshake. It does not invoke a
+harness. Use an existing private evidence parent and a fresh directory for
+each authorized case. Run from the clean pinned Relay checkout.
 
 ```sh
-timeout --signal=INT 180s bwrap --ro-bind / / --dev /dev --proc /proc \
-  --tmpfs /tmp --bind "$EVIDENCE_PARENT" "$EVIDENCE_PARENT" \
-  --unshare-net --die-with-parent -- "$NODE" \
-  scripts/hook-qualification/probes/addressed.mjs run \
-  --claude "$CLAUDE" --output "$EVIDENCE_PARENT/pilot-1" --outer-ms 20000
+"$NODE" scripts/hook-qualification/probes/addressed-sandbox.mjs preflight
+"$NODE" scripts/hook-qualification/probes/addressed-sandbox.mjs run \
+  --revision "$RELAY_COMMIT" --claude "$CLAUDE" \
+  --output "$EVIDENCE_PARENT/pilot-1" --case delivery
 ```
 
-The pilot requires only loopback networking and starts two interactive
-Claude Code sessions in private tmux servers with disposable service state.
-The recipient pauses inside unrelated work. The sender posts a revision-pinned
-question, then the recipient resumes its existing turn. The native Stop trace
-must show the first eligible boundary, and the recipient's loopback model
-request must carry the reason. The verifier also checks explicit receipt,
-the attributed answer, a native retry allow, and replay of the sender's
-consumption after restarting the service and discarding the first take output.
+The sandbox makes only the pinned source, selected binaries and runtime
+libraries, a small fixture user database, and the evidence directory
+available. It supplies its own proc and temporary directories and clears
+the environment before launch. The harness and its isolated home cannot
+see the host's Claude managed settings. The stub only listens on loopback.
+The outer limit is 180 seconds including forced cleanup.
 
-The run records the candidate commit, harness version, mode, platform,
-configuration digest and outer budget. The pilot's small composition proves
-the basic route when it passes. The HQ donor composition, production rollback
-and activation, two-host latency, cancellation, and idle-wake qualification
-have their own evidence. An absent first boundary or a later receipt alone
-leaves the first-boundary verdict unknown. Retain bounded, redacted evidence
-and record cleanup time before sizing further runs.
+The `delivery` case starts two interactive Claude Code sessions in private
+tmux servers with disposable service state. The recipient pauses inside
+unrelated work. The sender posts a revision-pinned question, then the
+recipient resumes its existing turn. The verifier ties the first Stop's
+reply to the immediately ensuing model request from the same incarnation
+and its next native retry. It also checks explicit receipt, attributed
+answer and replay of one sender consumption after discarding its first
+output and restarting the service.
+
+Run the remaining cases individually in fresh directories after establishing
+pilot cost and the applicable authorization. `trace-lost` exercises receipt
+with an unobservable first Stop. `competing-guard` leaves the first request
+unreceived under the mandatory denial before it is answered in a later
+ordinary turn. `service-absent`, `service-late`, and `subscriber-overrun` check
+optional abstention and pending persistence. `sender-restart` binds a resumed
+sender to a new process and verifies local recovery of the old requests.
+`recipient-cancel`, `recipient-idle` and `recipient-death` record the
+corresponding no-boundary dispositions.
+
+Each case records candidate identity, harness version, platform, configuration
+digest, outer budget, and the evidence it observed. A failed or interrupted
+run retains a partial verdict and cleanup timing when the child can finalize.
+A sandbox exit before finalization writes a launch-failure record. Keep the
+redacted evidence and use the measured dominant phase including cleanup to
+size the next run. The small pilot composition cannot qualify the installed
+HQ donor composition, a production rollback, two-host latency, or an idle wake.

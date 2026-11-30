@@ -198,7 +198,8 @@ test('the freeze detects when a deployed guard acquires the addressed delivery p
 test('the addressed pilot distinguishes a missed first boundary from an eventual receipt', async () => {
   const { judgeAddressed } = await import('../scripts/hook-qualification/probes/addressed.mjs');
   const id = '00000000-0000-4000-8000-000000000123', revision = 'abc';
-  const sender = { agentId: 'claude-code:sender' }, recipient = { agentId: 'claude-code:recipient' };
+  const sender = { agentId: 'claude-code:sender', process: { pid: 10, start: '1' } };
+  const recipient = { agentId: 'claude-code:recipient', process: { pid: 11, start: '2' } };
   const route = { addressed: { sender, recipient, receivedAt: 19 } };
   const answer = { correlationId: id, body: { artifactRevision: revision }, from: recipient, to: sender };
   const consumed = { id, state: 'consumed', seq: 6, answer, route: { addressed: { ...route.addressed, consumedBy: sender } } };
@@ -206,8 +207,8 @@ test('the addressed pilot distinguishes a missed first boundary from an eventual
     route: { addressed: { sender, recipient } } },
     received: { id, seq: 4, route }, answered: { id, seq: 5, state: 'answered', answer, route },
     consumed, replayed: consumed, stops: [], requests: [] };
-  const first = { session: recipient.agentId, retry: false, started: 14, finished: { reply: { decision: 'block', reason: `get ${id}` }, finished: 15 } };
-  const retry = { session: recipient.agentId, retry: true, started: 21, finished: { reply: { decision: 'allow' }, finished: 22 } };
+  const first = { session: recipient.agentId, handle: recipient.process, event: 'Stop', retry: false, started: 14, finished: { reply: { decision: 'block', reason: `get ${id}` }, finished: 15 } };
+  const retry = { session: recipient.agentId, handle: recipient.process, event: 'Stop', retry: true, started: 21, finished: { reply: { decision: 'allow' }, finished: 22 } };
   assert.equal(judgeAddressed(facts).firstBoundary, 'unknown');
   assert.equal(judgeAddressed({ ...facts, stops: [first, retry] }).firstBoundary, 'unknown');
   const observed = { at: 16, messages: [{ role: 'user', content: first.finished.reply.reason }] };
@@ -218,5 +219,31 @@ test('the addressed pilot distinguishes a missed first boundary from an eventual
     retry,
   ] }).firstBoundary, 'missed');
   assert.equal(judgeAddressed({ ...facts, requests: [{ ...observed, at: 13 }], stops: [first, retry] }).firstBoundary, 'unknown');
+  assert.equal(judgeAddressed({ ...facts, requests: [{ ...observed, at: 20 }], stops: [
+    first, { ...first, started: 16, finished: { ...first.finished, finished: 17 } }, retry,
+  ] }).firstBoundary, 'unknown');
+  assert.equal(judgeAddressed({ ...facts, requests: [observed], stops: [
+    { ...first, handle: { ...recipient.process, start: '3' } }, retry,
+  ] }).firstBoundary, 'unknown');
+  assert.equal(judgeAddressed({ ...facts, requests: [observed], stops: [
+    first, { ...first, event: 'UserPromptSubmit', started: 20 }, retry,
+  ] }).passed, false);
   assert.equal(judgeAddressed({ ...facts, requests: [observed], stops: [first] }).passed, false);
+});
+
+test('negative pilot outcomes never qualify delivery and incomplete evidence never passes', async () => {
+  const { pilotVerdict } = await import('../scripts/hook-qualification/probes/addressed.mjs');
+  const missed = { firstBoundary: 'missed', retryAllowed: false, receipt: false, preserved: false, passed: false };
+  const complete = { failure: null, cleanupFailures: 0, casePassed: true };
+  for (const scenario of ['service-absent', 'service-late', 'subscriber-overrun', 'competing-guard']) {
+    const negative = pilotVerdict(scenario, missed, complete);
+    assert.equal(negative.passed, true);
+    assert.equal(negative.deliveryProof, false);
+    assert.equal(pilotVerdict(scenario, { ...missed, firstBoundary: 'unknown' }, complete).passed, false);
+  }
+  assert.equal(pilotVerdict('trace-lost', { ...missed, preserved: true, firstBoundary: 'unknown' }, complete).passed, true);
+  const delivered = { ...missed, firstBoundary: 'delivered', retryAllowed: true, receipt: true, preserved: true, passed: true };
+  assert.equal(pilotVerdict('delivery', delivered, { ...complete, failure: 'interrupted' }).deliveryProof, false);
+  assert.equal(pilotVerdict('delivery', delivered, { ...complete, cleanupFailures: 1 }).deliveryProof, false);
+  assert.equal(pilotVerdict('delivery', delivered, complete).deliveryProof, true);
 });

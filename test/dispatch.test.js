@@ -870,6 +870,14 @@ test('addressed Stop uses one socket deadline and an earlier denial leaves the a
     state: 'working', updatedAt: Date.now() });
   await writeFile(p.agentsPath, JSON.stringify({ schema: 2, generation: randomUUID(), revision: 1, agents: rows }), { mode: 0o600 });
 
+  const malformed = net.createServer((conn) => conn.on('data', () => conn.end('null\n')));
+  await new Promise((resolve) => malformed.listen(socketPath, resolve));
+  try {
+    const bad = await stop();
+    assert.deepEqual([bad.exitCode, bad.stdout], [0, '']);
+    assert.match(bad.stderr, /ADDRESSED_DELIVERY_FAILED: addressed Stop INVALID_REPLY/);
+  } finally { await new Promise((resolve) => malformed.close(resolve)); }
+
   const connections = new Set();
   let requests = 0;
   const slowServer = net.createServer((conn) => {
@@ -941,10 +949,21 @@ test('a missing optional budget or failed supervisor close cannot override manda
   assert.deepEqual(calls, ['required']);
   assert.deepEqual(JSON.parse(tight.stdout), { decision: 'block', reason: 'mandatory hold' });
 
-  await writeSubscribers(p, [addressedStop], { searchPath });
-  const supervise = async () => ({ recording: true, close: async () => ({ cleanup: 'failed' }),
-    runChild: async () => guardExit({ decision: 'deny', reason: 'addressed candidate' }) });
-  const closing = await hook(p, { nativeEvent: 'Stop', body: normalStop(), deps: { supervise, apply: async () => published } });
+  await writeSubscribers(p, [addressedStop, strip(observer('refresh', 'allow', { kinds: ['turn-end'] }))], { searchPath });
+  const after = [];
+  let supervisors = 0;
+  const supervise = async () => {
+    const instance = ++supervisors;
+    return { recording: true, close: async () => ({ cleanup: instance === 1 ? 'failed' : 'complete' }),
+      runChild: async (_argv, input) => {
+        const { subscriber } = JSON.parse(input);
+        after.push(subscriber);
+        return subscriber === 'addressed' ? guardExit({ decision: 'deny', reason: 'addressed candidate' }) : guardExit({ decision: 'allow' });
+      } };
+  };
+  const closing = await hook(p, { nativeEvent: 'Stop', body: normalStop(), deps: { supervise, apply: async () => { after.push('publication'); return published; } } });
   assert.deepEqual([closing.exitCode, closing.stdout], [0, '']);
   assert.match(closing.stderr, /CONTAINMENT_FAILED/);
+  assert.deepEqual(after, ['addressed', 'publication', 'refresh']);
+  assert.equal(supervisors, 2);
 });

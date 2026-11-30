@@ -185,7 +185,8 @@ A replacement must preserve both bindings.
 
 `agent.watch` replays matching entries and subscribes at the same service
 cursor. Its pushes have `type: "agent.entry"`. Each live push rechecks the
-recipient binding. Loss of that binding closes the watch. An attempt returns at most four
+recipient binding. Loss of that binding closes the watch. The CLI reports
+an interrupted watch with its last emitted sequence for resumption. An attempt returns at most four
 `{id, sender}` pairs after persisting presentation attempts. The service omits
 questions whose sender is confirmed gone or replaced, even after a Claude Code
 `/clear` keeps the process alive. Uncertain evidence stays uncertain.

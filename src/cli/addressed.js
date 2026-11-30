@@ -58,20 +58,25 @@ export async function runAddressed({ action, args, file, revision, since, socket
   const conn = await connectSocket(socketPath);
   try {
     if (action === 'watch') {
+      let lastEmitted = since === undefined ? 0 : Number(since);
       let output = Promise.resolve();
       /** @type {unknown} */
       let outputError;
       const unsubscribe = conn.onPush((event) => {
         if (event.type !== 'agent.entry') return;
-        output = output.then(() => write(event)).catch((error) => { outputError = error; conn.close(); });
+        output = output.then(async () => {
+          if (outputError) return;
+          await write(event);
+          if (Number.isSafeInteger(event.entry.seq)) lastEmitted = Math.max(lastEmitted, /** @type {number} */ (event.entry.seq));
+        }).catch((error) => { outputError = error; conn.close(); });
       });
       try {
-        const ready = await conn.request('agent.watch', { actor, since: since === undefined ? 0 : Number(since) });
+        const ready = await conn.request('agent.watch', { actor, since: lastEmitted });
         if (!ready.ok) throw relayError(ready.error.code, ready.error.message);
         await conn.closed;
         await output;
         if (outputError) throw outputError;
-        return;
+        throw relayError('WATCH_INTERRUPTED', `addressed watch ended after sequence ${lastEmitted}. Resume with --since ${lastEmitted}`);
       } finally { unsubscribe(); }
     }
     /** @type {Record<string,unknown>} */
