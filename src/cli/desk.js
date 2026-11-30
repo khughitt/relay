@@ -5,7 +5,6 @@ import { readFile } from 'node:fs/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { connectSocket } from '../serve/client.js';
 import { validateMessage } from '../interaction/message.js';
-import { presentRows } from './pretty.js';
 
 /** @param {string} message */
 const usage = (message) => relayError('USAGE', message);
@@ -60,8 +59,8 @@ function humanState(entry) {
 const reply = (entry, kind, body, clock, newId) => ({ schema: 1, id: newId(), kind, correlationId: entry.id, from: { kind: 'user' }, to: entry.question.from,
   createdAt: clock(), context: entry.question.context, body });
 
-/** @param {{action: string, args?: string[], decline?: boolean, since?: number, file?: string, surface?: 'cli'|'terminal', reason?: 'user'|'asker', socketPath: string, clock?: () => number, newId?: () => string, width?: number, color?: boolean}} options */
-export async function runInbox({ action, args = [], decline = false, since, file, surface = 'cli', reason = 'user', socketPath, clock = Date.now, newId = randomUUID, width = 100, color = false }) {
+/** @param {{action: string, args?: string[], decline?: boolean, since?: number, file?: string, surface?: 'cli'|'terminal', reason?: 'user'|'asker', socketPath: string, clock?: () => number, newId?: () => string}} options */
+export async function runInbox({ action, args = [], decline = false, since, file, surface = 'cli', reason = 'user', socketPath, clock = Date.now, newId = randomUUID }) {
   /** @type {import('../types.js').QuestionMessage|undefined} */
   let question;
   if (action === 'ask') {
@@ -96,7 +95,7 @@ export async function runInbox({ action, args = [], decline = false, since, file
           { label: 'subject', text: title.replace(/\s+/g, ' ') },
         ];
       });
-      return { json: { seq: r.seq, entries: r.entries }, text: presentRows(records, { width, color }) };
+      return { json: { seq: r.seq, entries: r.entries }, rows: records };
     }
     const [id, ...rest] = args;
     if (!id) throw usage(`inbox ${action} needs an id`);

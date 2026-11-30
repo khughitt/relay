@@ -294,9 +294,12 @@ export async function main(rawArgs, { list = listAgents, whoami = async () => (a
       }
       const r = await (await import('../src/cli/desk.js')).runInbox({ action, args, decline: f['--decline'] === true, since, file: f['--file'],
         surface: /** @type {'cli'|'terminal'|undefined} */ (f['--surface']), reason: /** @type {'user'|'asker'|undefined} */ (f['--reason']),
-        socketPath: await socketPathOf(paths().stateDir),
-        width: stdout.columns || 100, color: mode === 'pretty' && Boolean(stdout.isTTY && !process.env.NO_COLOR) });
-      await emit(stdout, mode === 'json' ? `${JSON.stringify(r.json)}\n` : r.text);
+        socketPath: await socketPathOf(paths().stateDir) });
+      if (mode === 'json') await emit(stdout, `${JSON.stringify(r.json)}\n`);
+      else if (r.rows) {
+        const { presentRows } = await import('../src/cli/pretty.js');
+        await emit(stdout, presentRows(r.rows, { width: stdout.columns || 100, color: Boolean(stdout.isTTY && !process.env.NO_COLOR) }));
+      } else await emit(stdout, r.text);
       return 0;
     }
     if (cmd.path[0] === 'peer') {
