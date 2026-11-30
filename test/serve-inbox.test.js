@@ -645,3 +645,30 @@ test('unsupported recipients remain addressable and expiry keeps the first-bound
   assert.equal(status.entry.state, 'expired');
   assert.equal(status.routeEvidence.disposition, 'expired; first boundary unknown');
 });
+
+test('addressed withdrawal and answer serialize in both orders and the winner survives restart', async (t) => {
+  const { p } = await setup(t);
+  const { sender, recipient } = addressedQuestion();
+  const open = () => openInbox({
+    stateDir: p.stateDir, clock: () => NOW, addressedAdmission: true,
+    readAgents: async () => addressedRegistry(sender, recipient),
+    processOps: { probe: () => ({ status: 'alive' }) },
+  });
+  let { inbox } = await open();
+  const outcomes = [];
+  for (const first of ['withdraw', 'answer']) {
+    const { q } = addressedQuestion();
+    await inbox.addressed.submit(sender, recipient, q);
+    const actions = {
+      withdraw: () => inbox.addressed.withdraw(sender, q.id),
+      answer: () => inbox.addressed.answer(recipient, addressedAnswer(q)),
+    };
+    const second = first === 'withdraw' ? 'answer' : 'withdraw';
+    const [winner, loser] = await Promise.all([actions[first](), actions[second]()]);
+    assert.equal(winner.error, null);
+    assert.equal(loser.error.code, first === 'withdraw' ? 'WITHDRAWN' : 'ANSWERED');
+    outcomes.push(winner.entry);
+  }
+  ({ inbox } = await open());
+  for (const saved of outcomes) assert.deepEqual((await inbox.addressed.status(sender, saved.id)).entry, saved);
+});

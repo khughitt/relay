@@ -194,3 +194,29 @@ test('the freeze detects when a deployed guard acquires the addressed delivery p
   assert.equal(result.status, 1);
   assert.match(result.stderr, /deployed subscriber composition differs/);
 });
+
+test('the addressed pilot distinguishes a missed first boundary from an eventual receipt', async () => {
+  const { judgeAddressed } = await import('../scripts/hook-qualification/probes/addressed.mjs');
+  const id = '00000000-0000-4000-8000-000000000123', revision = 'abc';
+  const sender = { agentId: 'claude-code:sender' }, recipient = { agentId: 'claude-code:recipient' };
+  const route = { addressed: { sender, recipient, receivedAt: 19 } };
+  const answer = { correlationId: id, body: { artifactRevision: revision }, from: recipient, to: sender };
+  const consumed = { id, state: 'consumed', seq: 6, answer, route: { addressed: { ...route.addressed, consumedBy: sender } } };
+  const facts = { pausedAt: 10, submitted: { question: { id, body: { artifact: { revision } } }, updatedAt: 11,
+    route: { addressed: { sender, recipient } } },
+    received: { id, seq: 4, route }, answered: { id, seq: 5, state: 'answered', answer, route },
+    consumed, replayed: consumed, stops: [], requests: [] };
+  const first = { session: recipient.agentId, retry: false, started: 14, finished: { reply: { decision: 'block', reason: `get ${id}` }, finished: 15 } };
+  const retry = { session: recipient.agentId, retry: true, started: 21, finished: { reply: { decision: 'allow' }, finished: 22 } };
+  assert.equal(judgeAddressed(facts).firstBoundary, 'unknown');
+  assert.equal(judgeAddressed({ ...facts, stops: [first, retry] }).firstBoundary, 'unknown');
+  const observed = { at: 16, messages: [{ role: 'user', content: first.finished.reply.reason }] };
+  assert.equal(judgeAddressed({ ...facts, requests: [observed], stops: [first, retry] }).passed, true);
+  assert.equal(judgeAddressed({ ...facts, requests: [observed], stops: [
+    { ...first, finished: { reply: { decision: 'block', reason: 'Mandatory guard' }, finished: 15 } },
+    { ...first, started: 16 },
+    retry,
+  ] }).firstBoundary, 'missed');
+  assert.equal(judgeAddressed({ ...facts, requests: [{ ...observed, at: 13 }], stops: [first, retry] }).firstBoundary, 'unknown');
+  assert.equal(judgeAddressed({ ...facts, requests: [observed], stops: [first] }).passed, false);
+});

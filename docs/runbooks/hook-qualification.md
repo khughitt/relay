@@ -175,3 +175,34 @@ These remain ordinary human-driven interactive sessions under the host-use grant
 3. **Claude task provenance (Claude Code).** Launch from an empty scratch project with no ancestor `.claude` settings and no managed settings: `claude --setting-sources project,local --settings "$SCRATCH_SETTINGS"`, where the scratch settings hold only relay's SessionStart and PostModelSwitch routes (`node <checkout>/bin/relay.js hook --harness claude-code --subscribers <0600 file in a 0700 dir> <EVENT>`, with `RELAY_STATE_DIR` set to a private 0700 directory). Unset `TASKS_AGENT` and `TASKS_MODEL` in the launching shell. `/hooks` lists only user, project, local and plugin hooks, so it shows `0 with hooks` here: that proves no other provenance writer (such as ops `claude-provenance`) is loaded, while the private registry entry for the session proves relay's SessionStart route ran. Then run `printf '%s|%s|%s\n' "$TASKS_AGENT" "$TASKS_MODEL" "$CLAUDE_CODE_SESSION_ID"`, switch with `/model`, and run it again. Passed when the first shows `claude-code/<startup model>`, the second the new model with the same session ID, the session's env file (`~/.claude/session-env/<session>/sessionstart-hook-*.sh`) holds exactly one relay reader stanza and was not rewritten by the switch, and the scratchpad `tasks-model` (mode 0600) holds the new model. `CLAUDE_ENV_FILE` is visible to hooks, not to Bash commands. Observed on Claude Code 2.1.325, Linux, relay `8a46457a`.
 
 Record each probe's outcome on the HookQualification row it proves, citing the transcript or record, and keep the raw transcript out of the repository.
+
+## Addressed delivery pilot
+
+Run the addressed pilot from a clean Relay candidate after obtaining the
+live-contact and host window for an isolated run. Use an existing private
+evidence parent and a fresh output directory inside it.
+
+```sh
+timeout --signal=INT 180s bwrap --ro-bind / / --dev /dev --proc /proc \
+  --tmpfs /tmp --bind "$EVIDENCE_PARENT" "$EVIDENCE_PARENT" \
+  --unshare-net --die-with-parent -- "$NODE" \
+  scripts/hook-qualification/probes/addressed.mjs run \
+  --claude "$CLAUDE" --output "$EVIDENCE_PARENT/pilot-1" --outer-ms 20000
+```
+
+The pilot requires only loopback networking and starts two interactive
+Claude Code sessions in private tmux servers with disposable service state.
+The recipient pauses inside unrelated work. The sender posts a revision-pinned
+question, then the recipient resumes its existing turn. The native Stop trace
+must show the first eligible boundary, and the recipient's loopback model
+request must carry the reason. The verifier also checks explicit receipt,
+the attributed answer, a native retry allow, and replay of the sender's
+consumption after restarting the service and discarding the first take output.
+
+The run records the candidate commit, harness version, mode, platform,
+configuration digest and outer budget. The pilot's small composition proves
+the basic route when it passes. The HQ donor composition, production rollback
+and activation, two-host latency, cancellation, and idle-wake qualification
+have their own evidence. An absent first boundary or a later receipt alone
+leaves the first-boundary verdict unknown. Retain bounded, redacted evidence
+and record cleanup time before sizing further runs.

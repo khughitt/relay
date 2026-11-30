@@ -626,3 +626,26 @@ test('addressed socket watches and mutations stay bound across mixed traffic and
   assert.deepEqual(publicPushes, []);
   assert.deepEqual(privatePushes.map((e) => e.entry.state), ['pending', 'answered', 'consumed']);
 });
+
+test('an addressed watch cannot read new entries after that process changes session ID', async (t) => {
+  const now = Date.now();
+  const { q, sender, recipient } = addressedQuestion({ createdAt: now, body: { expiresAt: now + 60_000 } });
+  let registry = addressedRegistry(sender, recipient);
+  const { client, socketPath, inbox } = await setup(t, { addressedAdmission: true,
+    readAgents: async () => registry, processOps: { probe: () => ({ status: 'alive' }) } });
+  await client.request('agent.submit', { actor: sender, recipient, message: q });
+  const watcher = await connectSocket(socketPath);
+  t.after(() => watcher.close());
+  const pushes = [];
+  watcher.onPush((event) => pushes.push(event));
+  assert.equal((await watcher.request('agent.watch', { actor: recipient, since: 0 })).ok, true);
+  assert.equal(pushes.length, 1);
+  registry = addressedRegistry(sender, { ...recipient, agentId: 'claude-code:new-session' });
+  const closed = Promise.race([watcher.closed.then(() => true), new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(false), 500);
+    t.after(() => clearTimeout(timer));
+  })]);
+  await inbox.addressed.withdraw(sender, q.id);
+  assert.equal(await closed, true);
+  assert.deepEqual(pushes.map((e) => e.entry.state), ['pending']);
+});

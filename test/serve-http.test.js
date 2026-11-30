@@ -493,4 +493,12 @@ test('the phone surface cannot fetch, replay, answer or defer an addressed quest
     assert.ok(!response.text.includes(q.id));
   }
   assert.equal((await inbox.addressed.status(sender, q.id)).entry.state, 'pending');
+  const makeHuman = () => questionMessage({ createdAt: now, body: { expiresAt: now + 60_000, native: null } });
+  const before = await inbox.ask(makeHuman(), { handback: false, waiter: null });
+  const stream = eventStream(t, srv.port, { path: '/v1/events?since=0' });
+  await stream.count(1);
+  await inbox.addressed.receive(recipient, q.id, 'r1');
+  const after = await inbox.ask(makeHuman(), { handback: false, waiter: null });
+  await stream.count(2);
+  assert.deepEqual(stream.events.map(([, id]) => id), [before.entry.id, after.entry.id]);
 });

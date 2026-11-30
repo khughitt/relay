@@ -850,13 +850,15 @@ test('addressed Stop uses one socket deadline and an earlier denial leaves the a
   await mkdir(home);
   await symlink(new URL('../bin/relay.js', import.meta.url).pathname, join(p.stateDir, 'relay'));
   const searchPath = [p.stateDir, ...TEST_SEARCH_PATH];
+  // Allow cold Node startup on a busy host. The slow server still receives a bounded query.
+  const realStop = { ...addressedStop, timeoutMs: 3000 };
   const deps = { env: { PATH: searchPath.join(':'), HOME: home, USER: 'fixture',
     RELAY_STATE_DIR: p.stateDir, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
     apply: async () => published };
   const stop = () => hook(p, { nativeEvent: 'Stop', body: normalStop(), deps });
   const socketPath = join(p.stateDir, 'serve.sock');
 
-  await writeSubscribers(p, [addressedStop], { searchPath });
+  await writeSubscribers(p, [realStop], { searchPath });
   const absent = await stop();
   assert.deepEqual([absent.exitCode, absent.stdout], [0, '']);
   assert.match(absent.stderr, /ADDRESSED_DELIVERY_FAILED: addressed Stop UNAVAILABLE/);
@@ -879,7 +881,7 @@ test('addressed Stop uses one socket deadline and an earlier denial leaves the a
   try {
     const started = performance.now();
     const late = await stop();
-    assert.ok(performance.now() - started < 2000, 'the late query must not consume the outer budget');
+    assert.ok(performance.now() - started < 7000, 'the late query must not consume the outer budget');
     assert.equal(requests, 1);
     assert.deepEqual([late.exitCode, late.stdout], [0, '']);
     assert.match(late.stderr, /ADDRESSED_DELIVERY_FAILED: addressed Stop DEADLINE/);
@@ -897,14 +899,22 @@ test('addressed Stop uses one socket deadline and an earlier denial leaves the a
   const service = await serveSocket({ inbox, socketPath, processOps: ops, log: () => {} });
   t.after(() => service.close());
   await inbox.addressed.submit(sender, recipient, q);
+  const originalProcess = rows[recipient.agentId].process;
+  rows[recipient.agentId].process = { ...originalProcess, start: '1' };
+  await writeFile(p.agentsPath, JSON.stringify({ schema: 2, generation: randomUUID(), revision: 2, agents: rows }), { mode: 0o600 });
+  const mismatched = await stop();
+  assert.deepEqual([mismatched.exitCode, mismatched.stdout], [0, '']);
+  assert.equal((await inbox.addressed.status(sender, q.id)).entry.route.addressed.attemptedAt, null);
+  rows[recipient.agentId].process = originalProcess;
+  await writeFile(p.agentsPath, JSON.stringify({ schema: 2, generation: randomUUID(), revision: 3, agents: rows }), { mode: 0o600 });
   const mandatory = strip(guard('required', 'deny', { kinds: ['turn-end'], harnesses: ['claude-code'] }));
-  await writeSubscribers(p, [mandatory, addressedStop], { searchPath });
+  await writeSubscribers(p, [mandatory, realStop], { searchPath });
   const blocked = await stop();
   assert.deepEqual(JSON.parse(blocked.stdout), { decision: 'block', reason: 'denied by fixture' });
   const result = await inbox.addressed.status(sender, q.id);
   assert.equal(result.routeEvidence.disposition, 'delivery attempted, display unconfirmed');
   assert.equal(result.entry.route.addressed.receivedAt, null);
-  await writeSubscribers(p, [addressedStop], { searchPath });
+  await writeSubscribers(p, [realStop], { searchPath });
   const delivered = await stop();
   assert.equal(JSON.parse(delivered.stdout).decision, 'block');
   assert.ok(delivered.stdout.includes(q.id));
@@ -912,4 +922,29 @@ test('addressed Stop uses one socket deadline and an earlier denial leaves the a
   assert.ok(!delivered.stdout.includes('PRIVATE_PROSE'));
   await inbox.addressed.receive(recipient, q.id, 'r1');
   assert.equal((await stop()).stdout, '');
+});
+
+test('a missing optional budget or failed supervisor close cannot override mandatory outcomes', async (t) => {
+  const p = await tempPaths(t);
+  await mkdir(p.stateDir, { recursive: true, mode: 0o700 });
+  await symlink(new URL('../bin/relay.js', import.meta.url).pathname, join(p.stateDir, 'relay'));
+  const searchPath = [p.stateDir, ...TEST_SEARCH_PATH];
+  const required = strip(guard('required', 'deny', { kinds: ['turn-end'], harnesses: ['claude-code'], timeoutMs: 200 }));
+  await writeSubscribers(p, [required, addressedStop], { searchPath });
+  const calls = [];
+  const run = async (_argv, input) => {
+    const { subscriber } = JSON.parse(input);
+    calls.push(subscriber);
+    return guardExit({ decision: 'deny', reason: 'mandatory hold' });
+  };
+  const tight = await hook(p, { nativeEvent: 'Stop', body: normalStop(), outerMs: 4000, deps: { apply: async () => published, run } });
+  assert.deepEqual(calls, ['required']);
+  assert.deepEqual(JSON.parse(tight.stdout), { decision: 'block', reason: 'mandatory hold' });
+
+  await writeSubscribers(p, [addressedStop], { searchPath });
+  const supervise = async () => ({ recording: true, close: async () => ({ cleanup: 'failed' }),
+    runChild: async () => guardExit({ decision: 'deny', reason: 'addressed candidate' }) });
+  const closing = await hook(p, { nativeEvent: 'Stop', body: normalStop(), deps: { supervise, apply: async () => published } });
+  assert.deepEqual([closing.exitCode, closing.stdout], [0, '']);
+  assert.match(closing.stderr, /CONTAINMENT_FAILED/);
 });

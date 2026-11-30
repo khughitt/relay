@@ -98,12 +98,13 @@ export async function openInbox({ stateDir, clock = Date.now, io = fs, expectAns
     const entry = store.get(id);
     return entry && visible(entry) ? (await commit(L.applyClock(entry, now))).entry : null;
   }
-  /** @param {number} since @param {(event:import('../types.js').InboxEvent)=>void} fn @param {(entry:import('../types.js').Entry|null)=>boolean} visible */
-  function watchEntries(since, fn, visible) {
+  /** @param {number} since @param {(event:import('../types.js').InboxEvent)=>void} fn @param {(entry:import('../types.js').Entry|null)=>boolean} visible
+   * @param {(event:import('../types.js').InboxEvent)=>void} [follow] */
+  function watchEntries(since, fn, visible, follow = fn) {
     if (!isCursor(since)) throw relayError('INVALID_INPUT', 'since must be a nonnegative sequence');
     for (const entry of list({ since }, visible)) if (entry.seq > since) fn({ type: 'entry', entry });
     const listener = (/** @type {import('../types.js').InboxEvent} */ event) => {
-      if (event.type === 'entry' ? visible(event.entry) : visible === publicEntry) fn(event);
+      if (event.type === 'entry' ? visible(event.entry) : visible === publicEntry) follow(event);
     };
     listeners.add(listener);
     return { seq: store.seq(), unsubscribe: () => listeners.delete(listener) };
@@ -231,10 +232,19 @@ export async function openInbox({ stateDir, clock = Date.now, io = fs, expectAns
       await currentBinding(actor);
       return { seq: store.seq(), entries: list(selection, (e) => addressedTo(e, actor)) };
     }),
-    /** @param {Member} actor @param {number} since @param {(event:import('../types.js').InboxEvent)=>void} fn */
-    watch: (actor, since, fn) => serial(async () => {
+    /** @param {Member} actor @param {number} since @param {(event:import('../types.js').InboxEvent)=>void} fn @param {()=>void} lost */
+    watch: (actor, since, fn, lost) => serial(async () => {
       await currentBinding(actor);
-      return watchEntries(since, fn, (e) => addressedTo(e, actor));
+      let active = true, delivery = Promise.resolve();
+      const unsubscribe = () => { active = false; registered.unsubscribe(); };
+      const registered = watchEntries(since, fn, (e) => addressedTo(e, actor), (event) => {
+        delivery = delivery.then(async () => {
+          if (!active) return;
+          await currentBinding(actor);
+          if (active) fn(event);
+        }).catch(() => { if (active) { unsubscribe(); lost(); } });
+      });
+      return { seq: registered.seq, unsubscribe };
     }),
     /** @param {Member} actor @param {number} deadline */
     attempt: (actor, deadline) => serial(async () => {
