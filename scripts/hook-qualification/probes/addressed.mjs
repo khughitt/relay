@@ -117,6 +117,17 @@ export function claudeSessionReady(pane, label, events, agents) {
     && event.handle !== null && isDeepStrictEqual(agents[event.session]?.process, event.handle));
 }
 
+/** @param {string} pane */
+export function claudeManualStartupKey(pane) {
+  if (!pane.includes('Make auto mode your default permission mode?')) return null;
+  const [first, second] = pane.trimEnd().split('\n').slice(-2).map((line) => line.trim());
+  const auto = 'Yes, set auto mode as my default permission mode';
+  const manual = 'No, keep manual mode';
+  if (first === `❯ ${auto}` && second === manual) return 'Down';
+  if (first === auto && second === `❯ ${manual}`) return 'Enter';
+  return null;
+}
+
 const quoteCommand = (/** @type {string[]} */ words) => words.map(shellQuote).join(' ');
 /** @typedef {{tool:'Bash', input:{command:string, description:string}} | {text:string} | {error:number}} StubReply */
 
@@ -299,8 +310,16 @@ fi
     await terminal.start(quoteCommand(['env', '-i', ...Object.entries(env).map(([k, v]) => `${k}=${v}`), executable,
       '--setting-sources', 'user', '--model', 'claude-haiku-5-5', ...(resume === null ? [] : ['--resume', resume]),
       '--debug', 'hooks', '--debug-file', join(dir, 'native-debug.log')]), work);
-    await terminal.waitFor(`${label} composer and published SessionStart`, async () =>
-      claudeSessionReady(await terminal.pane(), label, readStops(), (await registry())?.agents ?? {}), 30000);
+    const startupKeys = new Set();
+    await terminal.waitFor(`${label} composer and published SessionStart`, async () => {
+      const pane = await terminal.pane();
+      const key = claudeManualStartupKey(pane);
+      if (key !== null && !startupKeys.has(key)) {
+        await terminal.keys(key);
+        startupKeys.add(key);
+      }
+      return claudeSessionReady(pane, label, readStops(), (await registry())?.agents ?? {});
+    }, 30000);
     return result;
   }
   const readStops = () => readdirSync(evidence).filter((name) => name.endsWith('.start.json')).map((name) => {

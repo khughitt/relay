@@ -278,3 +278,15 @@ test('the addressed pilot waits for the native SessionStart and exact published 
   assert.equal(claudeSessionReady(pane, 'sender', [event], agents), false);
   assert.equal(claudeSessionReady(pane, 'recipient', [event], agents), true);
 });
+
+test('the addressed pilot confirms only the Manual choice at the Auto-mode startup dialog', async () => {
+  const { claudeManualStartupKey } = await import('../scripts/hook-qualification/probes/addressed.mjs');
+  const heading = '  Make auto mode your default permission mode?';
+  const yes = 'Yes, set auto mode as my default permission mode';
+  const no = 'No, keep manual mode';
+  assert.equal(claudeManualStartupKey(`${heading}\n  ❯ ${yes}\n    ${no}`), 'Down');
+  assert.equal(claudeManualStartupKey(`${heading}\n    ${yes}\n  ❯ ${no}`), 'Enter');
+  assert.equal(claudeManualStartupKey(`  ❯ ${yes}\n    ${no}`), null);
+  assert.equal(claudeManualStartupKey(`${heading}\n    ${yes}\n    ${no}`), null);
+  assert.equal(claudeManualStartupKey(`${heading}\n  ❯ ${yes}\n    Continue`), null);
+});
