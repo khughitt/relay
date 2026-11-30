@@ -15,7 +15,7 @@ Code follows `tools/code-organization.md`.
 
 - Follow the `tasks` skill: `tasks prime`, start before changes, CLI-only task edits, `tasks check` before commits, and completion on the task's branch before it merges.
 - Work in a task worktree under the main checkout's .worktrees directory (`work-link --ensure .worktrees`, `git worktree add`, and `git worktree lock`).
-- Run `just setup` immediately after creating a worktree. It links the .worktrees directory, installs the sole runtime npm dependency (`jsonc-parser`, used only by `relay install`) plus development-only TypeScript and Node 22 types, and sets the Dropbox ignore attribute on `node_modules`.
+- Run `just setup` immediately after creating a worktree. It links the .worktrees directory, installs the sole runtime npm dependency (`jsonc-parser`, used only by `relay install`) plus development-only TypeScript and Node 22 types. For a Linux checkout synced by Dropbox, use `RELAY_DROPBOX_IGNORE=1 just setup` with `attr` installed to mark `node_modules` ignored.
 - Install `git config core.hooksPath .githooks` in a new clone so hooks run through the vendored `ops` front door.
 
 ## Gates

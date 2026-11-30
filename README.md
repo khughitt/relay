@@ -19,15 +19,24 @@ band (private) · [familiar](https://github.com/khughitt/familiar "Agent pets an
 
 ## Install
 
-`relay` requires Node >=22 (ES modules, Node built-ins; `jsonc-parser` is installed by npm with `relay` and used only by `relay install`). It is consumed as a git dependency pinned to an annotated release tag (`git+https://github.com/khughitt/relay.git#v<version>`).
-
-For a local checkout or worktree:
+To install the CLI from [v0.8.0](https://github.com/khughitt/relay/releases/tag/v0.8.0), use Node.js 22 or newer, npm, and Git:
 
 ```sh
-just setup
+npm install --global --prefix "$HOME/.local" 'git+https://github.com/khughitt/relay.git#v0.8.0'
+"$HOME/.local/bin/relay" list --json
 ```
 
-**No live hook or OpenCode plugin is registered by installing this package.** Hook and plugin registration is explicit and evidence-gated (`relay install`).
+With a fresh home and no state-directory overrides, the registry read returns
+`{"snapshot":null,"liveness":{}}`.
+
+Installing the package only installs the CLI and its dependency. Registering live
+hooks or the OpenCode plugin requires a separate, evidence-gated `relay install`
+invocation. The inbox service starts separately with `relay serve`.
+
+For development in a source checkout, install `just` and Python 3.11 or newer in addition to
+the CLI prerequisites, then run `just setup`. For a Linux checkout synced by
+Dropbox, install `attr` and run `RELAY_DROPBOX_IGNORE=1 just setup` to mark
+`node_modules` ignored after npm installs the dependencies.
 
 ## Usage
 

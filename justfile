@@ -42,15 +42,9 @@ ci_suite_refs := "refs/heads/*"
 # checkout or a store. Idempotent; safe to rerun. The worktree convention runs it right
 # after `git worktree add`, so a suite that fails before `just setup` is an unhydrated
 # tree, not a bug. Recorded like the gates, because setup that recurs is a cost.
-# Start with `just work-link` naming the directories this project generates
-# (.venv, target; never node_modules), then install. In a Dropbox checkout,
-# finish each install that creates a directory work-link does not cover
-# (node_modules, caches) with the native ignore command on it, e.g.
-# `npm ci && attr -s com.dropbox.ignored -V 1 node_modules`. Reapply after
-# installation: package managers can replace the directory and lose its
-# attribute. Use explicit, audited paths; never ignore source parents. Linux
-# needs attr installed. Attribute failures must fail setup, not be swallowed.
-setup_cmd := "just work-link .worktrees && npm ci && attr -s com.dropbox.ignored -V 1 node_modules"
+# Reapply the Dropbox ignore attribute after npm ci can replace node_modules.
+# A requested attribute write must succeed, including on hosts missing attr.
+setup_cmd := "just work-link .worktrees && npm ci && if [ \"${RELAY_DROPBOX_IGNORE:-0}\" = 1 ]; then attr -s com.dropbox.ignored -V 1 node_modules; fi"
 
 # Affected-only: the inner loop.
 test-fast:
