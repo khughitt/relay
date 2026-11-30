@@ -10,7 +10,7 @@ import { checkPrivate } from './bus/store.js';
 export const RECONCILE = 'reconcile';
 export const SCHEMA = 3;
 const HARNESSES = ['agy', 'claude-code', 'codex', 'opencode', 'pi'];
-const FIELDS = ['name', 'role', 'kinds', 'harnesses', 'tools', 'nativeEvents', 'argv', 'timeoutMs', 'registry', 'privateFields'];
+const FIELDS = ['name', 'role', 'kinds', 'harnesses', 'tools', 'nativeEvents', 'argv', 'timeoutMs', 'registry', 'privateFields', 'purpose'];
 const CONFIG_FIELDS = ['schema', 'searchPath', 'subscribers'];
 const ROLES = ['guard', 'notice', 'observer'];
 const MAX_TIMEOUT_MS = 60000, MAX_PLANNED_MS = 60000, MIN_OUTER_MS = 500, INPUT_MS = 5000, REGISTRY_MS = 12000;
@@ -85,8 +85,14 @@ function validateSubscriber(v, index) {
   if (!Array.isArray(v.argv) || !v.argv.length || !v.argv.every((arg) => typeof arg === 'string') || !commandName(v.argv[0])) fail(`${where}: argv must be strings starting with a command basename found through searchPath (no slash)`);
   if (!Number.isInteger(v.timeoutMs) || v.timeoutMs < 1 || v.timeoutMs > MAX_TIMEOUT_MS) fail(`${where}: timeoutMs must be an integer from 1 to ${MAX_TIMEOUT_MS}`);
   const selector = { harnesses: admitted(harnesses), kinds: hookKinds, nativeEvents };
+  if (v.purpose !== undefined
+      && (v.purpose !== 'addressed-delivery' || v.role !== 'guard' || v.kinds.length !== 1 || v.kinds[0] !== 'turn-end'
+        || harnesses?.length !== 1 || harnesses[0] !== 'claude-code' || nativeEvents?.length !== 1 || nativeEvents[0] !== 'Stop'
+        || tools !== null || v.argv.length !== 3 || v.argv[0] !== 'relay' || v.argv[1] !== 'addressed' || v.argv[2] !== 'stop')) {
+    fail(`${where}: purpose addressed-delivery requires relay addressed stop as an exact Claude Code Stop guard`);
+  }
   const base = { name: v.name, role: v.role, kinds: [...v.kinds], harnesses: harnesses && [...harnesses], tools: tools && [...tools],
-    nativeEvents: nativeEvents && [...nativeEvents], argv: [...v.argv], timeoutMs: v.timeoutMs };
+    nativeEvents: nativeEvents && [...nativeEvents], argv: [...v.argv], timeoutMs: v.timeoutMs, ...(v.purpose === undefined ? {} : { purpose: v.purpose }) };
   if (!observer) {
     if (Object.hasOwn(v, 'registry')) fail(`${where}: registry applies only to observers`);
     if (Object.hasOwn(v, 'privateFields')) fail(`${where}: privateFields applies only to observers; a ${v.role} already receives its event's private fields`);
@@ -119,6 +125,12 @@ export function validateSubscribers(v) {
   const subscribers = v.subscribers.map(validateSubscriber);
   if (subscribers.length > 0 && searchPath.length === 0) fail('searchPath must list the directories that hold the subscriber commands');
   if (new Set(subscribers.map((subscriber) => subscriber.name)).size !== subscribers.length) fail('subscriber names must be unique');
+  const addressed = subscribers.findIndex((s) => s.purpose === 'addressed-delivery');
+  if (addressed !== -1 && subscribers.slice(addressed + 1).some((s) => s.role === 'guard'
+    && s.kinds.includes('turn-end') && (s.harnesses === null || s.harnesses.includes('claude-code'))
+    && (s.nativeEvents === null || s.nativeEvents.includes('Stop')))) {
+    fail('addressed-delivery must be the only such binding and the last matching Claude Code Stop guard');
+  }
   return { schema: SCHEMA, searchPath, subscribers };
 }
 

@@ -14,8 +14,8 @@ export function cliEnv(p, extra = {}) {
 export const runCli = (p, args, input, extra = {}) => spawnSync(process.execPath, [BIN, ...args], {
   encoding: 'utf8', input, env: cliEnv(p, extra), timeout: 10000, killSignal: 'SIGKILL',
 });
-export async function serveCli(t, p) {
-  const worker = spawnLines(t, BIN, ['serve'], { env: cliEnv(p) });
+export async function serveCli(t, p, extra = {}) {
+  const worker = spawnLines(t, BIN, ['serve'], { env: cliEnv(p, extra) });
   for (let i = 0; i < 100; i++) {
     if (runCli(p, ['presence']).status === 0) return worker;
     if (worker.child.exitCode !== null) throw new Error(`relay serve exited: ${worker.stderr()}`);

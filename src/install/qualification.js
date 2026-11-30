@@ -141,6 +141,8 @@ export function requiredRoutes({ harness, subscribers, bindings }) {
   return bindings.flatMap((binding) => {
     const { kind } = hookEventOf(adapter, binding.event);
     const matching = checkBudget(subscribers, budgetFor({ harness, nativeEvent: binding.event, outerMs: binding.outerMs }), { harness, kind, nativeEvent: binding.event });
+    // An addressed delivery subscriber still needs the Stop guard row. The config digest
+    // pins its purpose and order within that composition.
     const roles = QUALIFICATION_ROLES.filter((role) => matching.some((subscriber) => subscriber.role === role));
     return (roles.length ? roles : ['registry']).map((role) => ({ event: binding.event, role, outerMs: binding.outerMs }));
   });

@@ -148,7 +148,7 @@ async function freeze(options) {
     requireThat(config(manifest.noSubscriber.deployed, 'deployed').subscribers.length === 0
       && config(manifest.noSubscriber.candidate, 'candidate').subscribers.length === 0, 'no-subscriber configs must be empty');
     requireThat(!manifest.noSubscriber.speculative, `the ${event} route has no speculative no-subscriber condition`);
-    const signature = (list) => list.map(({ name, role, registry }) => [name, role, registry]);
+    const signature = (list) => list.map(({ name, role, registry, purpose }) => [name, role, registry, purpose]);
     requireThat(isDeepStrictEqual(signature(liveSubscribers), signature(deployedFixture.subscribers)), `${event} deployed subscriber composition differs from the fixture`);
     for (const [side, fixture] of [['deployed', deployedFixture], ['candidate', candidateFixture]]) {
       requireThat(sides[side].match(fixture, selection).length === fixture.subscribers.length, `fixture subscribers must all select ${event}`);

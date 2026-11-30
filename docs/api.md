@@ -259,6 +259,25 @@ Which routes can qualify today, and what each still lacks, is in [adapters.md](a
 
 or, outside `--json`, `relay: <detail>` on stderr. A CLI usage error (an unknown command, `relay inbox` or `relay peer` alone without a subcommand, or a missing or invalid argument) exits `2` with one line on stderr naming the problem. The CLI exits explicitly once its reply is flushed so a filesystem operation past the deadline is abandoned.
 
+### Addressed questions
+
+| Command | Caller and effect |
+| --- | --- |
+| `relay addressed submit --file PATH` | Send a detached question from the invoking agent to the exact agent ID in the envelope. |
+| `relay addressed status ID` | Inspect route evidence, liveness and lifecycle as the sender. |
+| `relay addressed withdraw ID` | Withdraw the sender's pending request. |
+| `relay addressed take ID` | Collect the sender's durable, attributed answer. |
+| `relay addressed list [--since N]`, `watch [--since N]` | List or stream requests for the invoking recipient. |
+| `relay addressed get ID` | Read the question as the recipient. |
+| `relay addressed receive ID [--revision REV]` | Acknowledge the question using its exact revision when pinned. |
+| `relay addressed answer --file PATH` | Save a correlated answer as the recipient. |
+| `relay addressed recover status\|withdraw\|take ID` | Use an outside local terminal with no native session hint to recover the entry. |
+
+Use `--file -` for standard input. Reuse the full original question or answer
+envelope to replay it. The CLI derives the actor from `relay whoami`, and
+the service binds it to the exact session and process incarnation. A missing
+service reports `SERVE_UNAVAILABLE`. See the [addressed socket protocol](questions.md#addressed-socket-operations).
+
 ### Registry consumers: `relay list --json`
 
 `relay list --json` emits one `Listing`, with `snapshot: null` when no registry

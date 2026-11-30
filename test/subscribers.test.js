@@ -233,3 +233,20 @@ test('agy budget follows the 30 s outer timeout and an explicit outer timeout', 
   assert.equal(b.outerMs, 30000); assert.equal(b.subscribersMs, 11000);
   assert.equal(budgetFor({ harness: 'agy', nativeEvent: 'PreToolUse', outerMs: 60000 }).subscribersMs, 37000);
 });
+
+test('addressed delivery is the dedicated last Claude Code Stop guard', () => {
+  const mandatory = { name: 'claim-guard', role: 'guard', kinds: ['turn-end'], harnesses: ['claude-code'],
+    argv: ['tasks', 'hook', 'claim-guard'], timeoutMs: 500 };
+  const optional = { name: 'addressed', role: 'guard', purpose: 'addressed-delivery', kinds: ['turn-end'],
+    harnesses: ['claude-code'], nativeEvents: ['Stop'], argv: ['relay', 'addressed', 'stop'], timeoutMs: 750 };
+  const config = validateSubscribers(subscriberConfig([mandatory, optional]));
+  assert.equal(config.subscribers[1].purpose, 'addressed-delivery');
+  for (const list of [
+    [optional, mandatory], [optional, { ...optional, name: 'other' }],
+    [{ ...optional, role: 'observer', registry: 'occurrence' }],
+    [{ ...optional, harnesses: ['codex'] }], [{ ...optional, nativeEvents: undefined }],
+    [{ ...optional, argv: ['relay', 'addressed', 'stop', 'extra'] }],
+    [{ ...optional, purpose: 'advisory' }],
+  ]) assert.throws(() => validateSubscribers(subscriberConfig(list)), { code: 'INVALID_CONFIG' });
+  assert.equal(validateSubscribers(subscriberConfig([mandatory])).subscribers[0].purpose, undefined);
+});

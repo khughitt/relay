@@ -38,7 +38,9 @@ export async function runServe({ env = process.env, signal, io = fs, clock = Dat
       const at = inbox.nextDeadline();
       if (at !== null) timer = setTimeout(() => (/** @type {import("../types.js").Inbox} */ (inbox)).sweep().then(arm, report), Math.min(Math.max(0, at - clock()), 2 ** 31 - 1));
     };
-    const opened = await openInbox({ stateDir, io, clock, expectAnswers, onCommit: (entry) => { onCommit(entry); queueMicrotask(arm); } });
+    const opened = await openInbox({ stateDir, io, clock, expectAnswers, processOps, addressedAdmission: config.addressedAdmission,
+      readAgents: async (timing) => (await readSnapshot({ paths: registryPaths, ...timing }))?.agents ?? null,
+      onCommit: (entry) => { onCommit(entry); queueMicrotask(arm); } });
     inbox = opened.inbox;
     for (const r of opened.rejected) log(`INVALID_ENTRY: quarantined ${r.name}: ${r.reason}`);
     /** @type {(() => void)|undefined} */

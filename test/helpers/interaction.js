@@ -50,3 +50,10 @@ export function addressedQuestion(patch = {}) {
 export function addressedAnswer(q, patch = {}) {
   return { ...answerMessage(q, { surface: 'cli', artifactRevision: q.body.artifact.revision, ...patch }), from: q.to };
 }
+
+export function addressedRegistry(...members) {
+  return Object.fromEntries(members.map(({ agentId, process }) => {
+    const [harness, ...session] = agentId.split(':');
+    return [agentId, { id: agentId, harness, sessionId: session.join(':'), scope: 'session', process }];
+  }));
+}

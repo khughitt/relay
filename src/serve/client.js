@@ -4,17 +4,17 @@ import net from 'node:net';
 import { lineReader } from './lines.js';
 import { checkSocketPath } from './socket-path.js';
 // A client of relay serve's local socket: request/response by reqId, everything else a push.
-/** @param {string} socketPath @returns {Promise<ReturnType<typeof wrap>>} */
-export function connectSocket(socketPath) {
+/** @param {string} socketPath @param {{signal?:AbortSignal, maxReplyBytes?:number}} [options] @returns {Promise<ReturnType<typeof wrap>>} */
+export function connectSocket(socketPath, { signal, maxReplyBytes = Infinity } = {}) {
   return new Promise((resolve, reject) => {
     checkSocketPath(socketPath); // a throw here rejects before any connect
-    const socket = net.createConnection(socketPath);
+    const socket = net.createConnection({ path: socketPath, signal });
     socket.once('error', (cause) => reject(relayError('SERVE_UNAVAILABLE', 'relay serve is not running', cause)));
-    socket.once('connect', () => { socket.removeAllListeners('error'); resolve(wrap(socket)); });
+    socket.once('connect', () => { socket.removeAllListeners('error'); resolve(wrap(socket, maxReplyBytes)); });
   });
 }
-/** @param {import("node:net").Socket} socket */
-function wrap(socket) {
+/** @param {import("node:net").Socket} socket @param {number} maxReplyBytes */
+function wrap(socket, maxReplyBytes) {
   let next = 1, closed = false;
   /** @type {Map<number, {resolve: (value: unknown) => void, reject: (error: Error) => void}>} */
   const pending = new Map();
@@ -28,7 +28,7 @@ function wrap(socket) {
     const waiting = message.reqId != null ? pending.get(message.reqId) : undefined;
     if (waiting) { pending.delete(message.reqId); waiting.resolve(message); return; }
     for (const fn of pushes) fn(message);
-  }, Infinity);
+  }, maxReplyBytes);
   /** @type {Promise<void>} */
   const closedPromise = new Promise((resolve) => socket.once('close', () => {
     closed = true;

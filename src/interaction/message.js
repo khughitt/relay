@@ -140,9 +140,9 @@ export function validateMessage(v) {
   if ((v.kind === 'question' || v.kind === 'notice') && v.correlationId !== v.id) fail('a question or notice correlates to itself');
   const message = /** @type {import("../types.js").Message} */ ({ schema: 1, id: v.id, kind: v.kind, correlationId: v.correlationId, from: party(v.from), to: party(v.to),
     createdAt: v.createdAt, context: context(v.context), body: BODY[v.kind](v.body) });
-  if (message.kind === 'question' && message.to.kind === 'agent') {
-    if (message.from.kind !== 'agent') fail('addressed questions require an agent sender');
-    checkAddressedQuestion(message, message.from.agentId, message.to.agentId);
+  if (message.kind === 'question' && message.to.kind === 'agent'
+      && (message.from.kind !== 'agent' || message.body.native !== null || message.body.class === 'authorization')) {
+    fail('agent-addressed questions require an agent sender, no native call, and a non-authorization class');
   }
   return message;
 }

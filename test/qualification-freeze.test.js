@@ -179,3 +179,18 @@ test('a deployed package without the validators is refused', (t) => {
   assert.match(result.stderr, /the deployed relay exports no subscriber validator/);
   assert.equal(existsSync(f.output), false);
 });
+
+test('the freeze detects when a deployed guard acquires the addressed delivery purpose', (t) => {
+  const f = setup(t, 'Stop', 'turn-end', undefined, stop);
+  const installed = join(f.root, 'installed subscribers.json');
+  const config = JSON.parse(readFileSync(installed, 'utf8'));
+  const subscriber = config.subscribers[0];
+  subscriber.role = 'guard';
+  delete subscriber.registry;
+  f.write(join(f.root, f.deployedName), config);
+  subscriber.purpose = 'addressed-delivery';
+  f.write(installed, config);
+  const result = f.freeze();
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /deployed subscriber composition differs/);
+});

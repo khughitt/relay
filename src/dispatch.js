@@ -12,6 +12,7 @@ import { loadSubscribers, loadSubscribersFrom, matchSubscribers, checkBudget, bu
 import { CLEANUP_MS, SUPERVISOR_STARTUP_MS as STARTUP_MS } from './child.js';
 import { resolveExecutable } from './executable.js';
 import { createProcessOps } from './bus/proc.js';
+import { monotonicMs } from './identity/addressed.js';
 import { prepareClaudeProvenance, PROVENANCE_MS } from './provenance.js';
 import { join } from 'node:path';
 import * as fs from 'node:fs/promises';
@@ -123,22 +124,47 @@ export async function runObservers(observers, inputFor, { clock, workDeadline, l
   }
 }
 
-/** @param {import("./types.js").Subscriber[]} guards @param {import("./types.js").HookEvent} event @param {import("./types.js").Capability} capability @param {{clock: () => number, workDeadline: number, launch: Launch}} deps @param {string[]} diagnostics */
-async function runGuards(guards, event, capability, { clock, workDeadline, launch }, diagnostics) {
-  const contexts = []; let denial = null, error = null;
-  /** @type {import('./types.js').Failure[]} Every guard failure, kept for diagnostics even when a denial wins. */
+// Leave the subscriber time to close its socket and write a normal guard reply.
+const ADDRESSED_REPLY_RESERVE_MS = 100;
+/** @param {import("./types.js").Subscriber[]} guards @param {import("./types.js").HookEvent} event @param {import("./types.js").Capability} capability
+ * @param {{clock: () => number, workDeadline: number, optionalDeadline: number, launch: Launch, started: () => boolean, sessionHandle: () => import('./types.js').Handle|null}} deps @param {string[]} diagnostics */
+async function runGuards(guards, event, capability, { clock, workDeadline, optionalDeadline, launch, started, sessionHandle }, diagnostics) {
+  const contexts = []; let denial = null, error = null, optionalDenial = null;
+  /** @type {import('./types.js').Failure[]} Every mandatory guard failure, even when a denial wins. */
   const failures = [];
   for (const guard of guards) {
-    if (clock() >= workDeadline) { error ??= relayError('DEADLINE_EXCEEDED', `guard ${guard.name} did not start before the deadline`); break; }
+    const optional = guard.purpose === 'addressed-delivery';
+    /** @param {import('./types.js').Failure} failure */
+    const recordFailure = (failure) => {
+      if (optional) diagnostics.push(`ADDRESSED_DELIVERY_FAILED: ${guard.name} ${event.nativeEvent} ${failure.code ?? 'GUARD_FAILED'}`);
+      else { failures.push(failure); error ??= failure; }
+    };
+    let deliveryDeadline;
+    if (optional) {
+      const retry = event.facts.stopHookActive;
+      if (event.harness !== 'claude-code' || event.nativeEvent !== 'Stop' || event.kind !== 'turn-end'
+        || event.identity.status !== 'valid' || retry?.status !== 'valid' || retry.value !== false) continue;
+      const startup = started() ? 0 : STARTUP_MS;
+      if (clock() + guard.timeoutMs + CLEANUP_MS + startup > optionalDeadline || guard.timeoutMs <= ADDRESSED_REPLY_RESERVE_MS) {
+        diagnostics.push(`ADDRESSED_DELIVERY_FAILED: ${guard.name} ${event.nativeEvent} DEADLINE_EXCEEDED`);
+        continue;
+      }
+      deliveryDeadline = monotonicMs() + guard.timeoutMs - ADDRESSED_REPLY_RESERVE_MS;
+    } else if (clock() >= workDeadline) {
+      error ??= relayError('DEADLINE_EXCEEDED', `guard ${guard.name} did not start before the deadline`);
+      break;
+    }
     let input, result, selected;
-    try { input = JSON.stringify(projectEnvelope(event, guard, NOT_REQUESTED)); }
-    catch (cause) { error ??= relayError('GUARD_FAILED', `guard ${guard.name} input serialization failed`, cause); continue; }
+    try {
+      const envelope = projectEnvelope(event, guard, NOT_REQUESTED);
+      if (deliveryDeadline === undefined) input = JSON.stringify(envelope);
+      else input = JSON.stringify({ ...envelope, sessionHandle: sessionHandle(), deliveryDeadline });
+    } catch (cause) { recordFailure(relayError('GUARD_FAILED', `guard ${guard.name} input serialization failed`, cause)); continue; }
     try { ({ result, selected } = await launch(guard, input)); }
     catch (caught) {
       const cause = /** @type {import('./types.js').Failure & Partial<Selected>} */ (caught);
-      const failed = cause.code ? relayError(cause.code, `guard ${guard.name} ${event.nativeEvent}: ${cause.message}${where(cause)}`, cause)
-        : relayError('GUARD_FAILED', `guard ${guard.name} invocation failed`, cause);
-      failures.push(failed); error ??= failed;
+      recordFailure(cause.code ? relayError(cause.code, `guard ${guard.name} ${event.nativeEvent}: ${cause.message}${where(cause)}`, cause)
+        : relayError('GUARD_FAILED', `guard ${guard.name} invocation failed`, cause));
       continue;
     }
     try {
@@ -147,17 +173,21 @@ async function runGuards(guards, event, capability, { clock, workDeadline, launc
       if (result.exitCode !== 0) throw relayError('GUARD_FAILED', `guard ${guard.name} exited ${result.exitCode}${where(selected)}`);
       let reply;
       try { reply = parseReply(result.stdout); } catch (caught) { const cause = /** @type {import('./types.js').Failure} */ (caught); throw relayError(cause.code, `guard ${guard.name}: ${cause.message}`, cause); }
-      // A denial is complete with its reason; context on a denial is dropped, so the channel
-      // check applies only to allow replies.
-      if (reply.decision === 'deny') denial ??= /** @type {string} */ (reply.reason);
-      else if (reply.context !== undefined) {
+      if (reply.decision === 'deny') {
+        if (optional) optionalDenial ??= /** @type {string} */ (reply.reason);
+        else denial ??= /** @type {string} */ (reply.reason);
+      } else if (reply.context !== undefined) {
         if (!capability.context) throw relayError('UNSUPPORTED_REPLY', `guard ${guard.name} returned context on an event without a context channel`);
         contexts.push(reply.context);
       }
-    } catch (caught) { const cause = /** @type {import('./types.js').Failure} */ (caught); failures.push(cause); error ??= cause; }
-    // A guard's stdin carries private fields, so its raw stderr is never forwarded.
+      if (optional) {
+        // The optional command's diagnostic is a fixed token, never raw guard stderr.
+        const code = /^ADDRESSED_LOOKUP_FAILED: (UNAVAILABLE|DEADLINE|INVALID_REPLY|UNCONFIRMED)\n$/.exec(result.stderr)?.[1];
+        if (code) diagnostics.push(`ADDRESSED_DELIVERY_FAILED: ${guard.name} ${event.nativeEvent} ${code}`);
+      }
+    } catch (caught) { recordFailure(/** @type {import('./types.js').Failure} */ (caught)); }
   }
-  return { denial, error, contexts, failures };
+  return { denial, optionalDenial, error, contexts, failures };
 }
 
 // Notices run after every guard allowed, before publication: a notice reading the registry sees
@@ -250,7 +280,15 @@ async function dispatchOnce({ harness, nativeEvent, input, outerMs, subscribersP
     const load = subscribersPath === null ? () => loadConfig(/** @type {import("./types.js").Paths} */ (paths)) : () => loadConfigFrom(subscribersPath);
     const config = await bounded(load, { clock, deadline: workDeadline }, 'subscriber configuration did not load before the deadline');
     searchPath = config.searchPath;
-    checkBudget(config, budget, { harness, kind: hookEvent.kind, nativeEvent });
+    const binding = { harness, kind: hookEvent.kind, nativeEvent };
+    const required = config.subscribers.filter((s) => s.purpose !== 'addressed-delivery');
+    checkBudget({ ...config, subscribers: required }, budget, binding);
+    let optionalFits = true;
+    try { checkBudget(config, budget, binding); }
+    catch {
+      optionalFits = false;
+      diagnostics.push(`ADDRESSED_DELIVERY_FAILED: ${nativeEvent} DEADLINE_EXCEEDED`);
+    }
     let raw;
     if (recovery === null) raw = await readInput(input, { clock, deadline: Math.min(workDeadline, start + budget.inputMs) });
     else if (recovery.raw === null) throw relayError(recovery.errorCode ?? 'INVALID_INPUT', 'native input could not be read within the recovery bound');
@@ -263,7 +301,7 @@ async function dispatchOnce({ harness, nativeEvent, input, outerMs, subscribersP
     if (harness === 'agy' && registryEvent !== null) agyAppDataDir = applyOptions.agyAppDataDir === undefined ? appDataDirFromPayload(raw, registryEvent.sessionId) : applyOptions.agyAppDataDir;
     if (registryEvent?.background === null) diagnostics.push('BACKGROUND_UNREADABLE: background_tasks is not a list of {type, status} entries');
     const matching = matchSubscribers(config, event);
-    guards = matching.filter((subscriber) => subscriber.role === 'guard');
+    guards = matching.filter((subscriber) => subscriber.role === 'guard' && (optionalFits || subscriber.purpose === undefined));
     // A guard decides on the tool input it is given; when that input crossed its bound, a matching
     // guard is an infrastructure failure, never a manufactured refusal of an unguarded tool call.
     if (guards.length && hookEvent.kind === 'before-tool' && event.private.toolInput?.status !== 'valid') throw relayError('INVALID_INPUT', 'native tool input exceeds its structural bound for a matching guard');
@@ -288,21 +326,28 @@ async function dispatchOnce({ harness, nativeEvent, input, outerMs, subscribersP
   }
   // The native session is optional evidence: without it, parent-pipe loss and the absolute
   // deadline still bound subscriber lifetime, so its absence never refuses admission.
+  /** @type {import('./types.js').Handle|null|undefined} */
+  let cachedSessionHandle;
   const sessionHandle = () => {
+    if (cachedSessionHandle !== undefined) return cachedSessionHandle;
     let handle = null;
     try { const pid = (applyOptions.resolveSessionPid ?? ((/** @type {import("./types.js").Adapter} */ a) => a.resolveSessionPid()))(adapter);
       if (pid !== null && pid !== undefined) handle = (applyOptions.processOps ?? createProcessOps()).handleOf(pid); } catch {}
     if (handle === null) diagnostics.push('SESSION_HANDLE_UNAVAILABLE: native session ancestry is unavailable; parent-pipe loss and the absolute deadline bound subscriber lifetime');
+    cachedSessionHandle = handle;
     return handle;
   };
   const { launch, close, started } = launcher({ cwd: event.cwd, searchPath, env: launchEnv, clock, workDeadline, supervise, sessionHandle, diagnostics,
     recordDir: () => { try { return join((paths ??= statePaths()).stateDir, 'children'); } catch { return null; } } });
   /** @type {import("./types.js").Output} */
   let outcome;
+  /** @type {string|null} */
+  let optionalReason = null;
   try { outcome = await deliver(); }
   finally {
     const closed = await close();
     if (closed?.cleanup === 'failed') diagnostics.push('CONTAINMENT_FAILED: the dispatch supervisor did not finish cleanup');
+    else if (optionalReason !== null) outcome = failureReply({ adapter, harness, nativeEvent, explicitDenial: optionalReason, diagnostics: [] });
   }
   // deliver() leaves the dispatch's diagnostics out of its stderr; they are appended here, after
   // the supervisor has closed, so a cleanup failure is reported on every path.
@@ -310,12 +355,17 @@ async function dispatchOnce({ harness, nativeEvent, input, outerMs, subscribersP
 
   /** @returns {Promise<import("./types.js").Output>} */
   async function deliver() {
-    const { denial, error, contexts: guardContexts, failures } = await runGuards(guards, event, capability, { clock, workDeadline, launch }, diagnostics);
+    const { denial, optionalDenial, error, contexts: guardContexts, failures } = await runGuards(guards, event, capability,
+      { clock, workDeadline, optionalDeadline: workDeadline - budget.registryMs, launch, started, sessionHandle }, diagnostics);
     if (denial !== null) {
       for (const failure of failures) diagnostics.push(describe(failure));
       return failureReply({ adapter, harness, nativeEvent, explicitDenial: denial, diagnostics: [] });
     }
     if (error) return failureReply({ adapter, harness, nativeEvent, retry: recovery?.retry ?? null, error, diagnostics: [] });
+    if (optionalDenial !== null) {
+      optionalReason = optionalDenial;
+      return adapter.encodeReply(nativeEvent, { decision: 'allow' });
+    }
     const noticeContexts = await runNotices(notices, event, { clock, workDeadline, launch, since: start }, diagnostics);
     let combined;
     try { combined = combineContext(guardContexts, noticeContexts.map((n) => n.context)); }

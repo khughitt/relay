@@ -30,12 +30,13 @@
  * @typedef {'session-start'|'prompt'|'before-tool'|'after-tool'|'tool-error'|'activity'|'idle'|'needs-input'|'needs-approval'|'turn-end'|'turn-error'|'session-end'|'child-start'|'child-stop'|'model-change'|'compact-start'|'compact-end'} HookKind
  * @typedef {{kind: HookKind, registry: boolean}} HookEventEntry
  * @typedef {{nativeEvent: string, fields: string[]}} PrivateSelection
- * @typedef {{name: string, role: 'guard'|'notice'|'observer', kinds: (HookKind|'reconcile')[], harnesses: Harness[]|null, tools: string[]|null, nativeEvents: string[]|null, argv: string[], timeoutMs: number, registry?: 'occurrence'|'snapshot', privateFields?: PrivateSelection[]}} Subscriber
+ * @typedef {{name: string, role: 'guard'|'notice'|'observer', kinds: (HookKind|'reconcile')[], harnesses: Harness[]|null, tools: string[]|null, nativeEvents: string[]|null, argv: string[], timeoutMs: number, purpose?: 'addressed-delivery', registry?: 'occurrence'|'snapshot', privateFields?: PrivateSelection[]}} Subscriber
  * @typedef {{schema: 3, searchPath: string[], subscribers: Subscriber[]}} Subscribers
  * @typedef {{agentId: string, sessionId: string, root?: string}} HookIdentity
  * @typedef {{schema: 2, kind: HookKind, harness: Harness, nativeEvent: string, cwd: string, identity: Fact<HookIdentity>, facts: Record<string, Fact<any>>, tool: null|{name: Fact<string>, id: Fact<string>}, private: Record<string, Fact<any>>}} HookEvent
  * @typedef {{status: 'ready', generation: string, revision: number}|{status: 'unavailable', code: string}|{status: 'not-requested'}} RegistryAccess
  * @typedef {{schema: 2, type: 'event', subscriber: string, event: HookEvent, registry: RegistryAccess}} SubscriberEnvelope
+ * @typedef {SubscriberEnvelope & {sessionHandle: Handle|null, deliveryDeadline: number}} AddressedStopEnvelope
  * @typedef {{schema: 2, type: 'reconcile', subscriber: string, registry: RegistryAccess, reaped: string[]}} ReconcileEnvelope
  * @typedef {{outerMs: number, totalMs: number, inputMs: number, registryMs: number, reserveMs: number, marginMs: number, subscribersMs: number}} Budget
  * @typedef {{status: string, exitCode: number|null, signal: string|null, stdout: string, stderr: string, error?: unknown, cleanup?: 'complete'|'failed', timings?: {runMs: number, cleanupMs: number}}} ChildResult
@@ -81,6 +82,10 @@
  * @typedef {'lead'|'reviewer'} PeerRole
  * @typedef {NoticeEntry & {seq: number}} PeerEntry
  * @typedef {{agentId: string, process: Handle}} PeerMember
+ * @typedef {PeerMember|{kind:'local-user'}} AddressedActor
+ * @typedef {QuestionEntry & {route:AddressedRoute}} AddressedEntry
+ * @typedef {{entry: AddressedEntry, routeEvidence: {disposition: string, manualCoordination: boolean}, bindings: {sender: string, recipient: string}}} AddressedStatus
+ * @typedef {{id:string, sender:string}} AddressedPrompt
  * @typedef {{id: string, taskId: string, lead: PeerMember, reviewer: PeerMember|null, state: 'open'|'closed'|'expired', expiresAt: number, closed: {by: string, reason: string, seq: number}|null, notices: {seq: number, id: string, kind: 'join'|'message', from: string, to: string, text: string, at: number, seen: boolean}[]}} PeerRun
  * @typedef {Omit<QuestionEntry,'route'> & {route:{handback:boolean,waiter:Handle|null}}} PublicQuestionEntry
  * @typedef {PublicQuestionEntry|NoticeEntry} PublicEntry
@@ -125,9 +130,10 @@ export {};
 /**
  * The private socket is JSON on the wire; callers get an operation's response shape.
  * @typedef {PublicQuestionEntry & {answer: AnswerMessage}} AnsweredEntry
- * @typedef {{ask: {entry: PublicQuestionEntry, passthrough?: false}|{passthrough: true, entry?: never}, handed: {entry: AnsweredEntry}, take: {entry: AnsweredEntry}, confirm: {entry: PublicQuestionEntry}, answer: {entry: PublicQuestionEntry}, defer: {entry: PublicQuestionEntry}, withdraw: {entry: PublicQuestionEntry}, notify: {entry: NoticeEntry}, seen: {entry: NoticeEntry}, list: {seq: number, entries: PublicStoredEntry[]}, get: {entry: PublicStoredEntry}, 'presence.get': {presence: {mode: string, updatedAt: number}}, 'presence.set': {presence: {mode: string, updatedAt: number}}, watch: {seq: number}}} SocketResponses
+ * @typedef {{'agent.submit': AddressedStatus, 'agent.get': AddressedStatus, 'agent.status': AddressedStatus, 'agent.receive': AddressedStatus, 'agent.answer': AddressedStatus, 'agent.withdraw': AddressedStatus, 'agent.take': AddressedStatus, 'agent.list': {seq:number, entries:AddressedEntry[]}, 'agent.watch': {seq:number}, 'agent.attempt': {requests:AddressedPrompt[]}}} AddressedResponses
+ * @typedef {AddressedResponses & {ask: {entry: PublicQuestionEntry, passthrough?: false}|{passthrough: true, entry?: never}, handed: {entry: AnsweredEntry}, take: {entry: AnsweredEntry}, confirm: {entry: PublicQuestionEntry}, answer: {entry: PublicQuestionEntry}, defer: {entry: PublicQuestionEntry}, withdraw: {entry: PublicQuestionEntry}, notify: {entry: NoticeEntry}, seen: {entry: NoticeEntry}, list: {seq: number, entries: PublicStoredEntry[]}, get: {entry: PublicStoredEntry}, 'presence.get': {presence: {mode: string, updatedAt: number}}, 'presence.set': {presence: {mode: string, updatedAt: number}}, watch: {seq: number}}} SocketResponses
  * @typedef {{ok: false, error: Refusal & {message: string}, entry?: PublicEntry|null, passthrough?: never}} SocketFailure
- * @typedef {{type: 'state', entry: PublicQuestionEntry}|{type:'entry',entry:PublicEntry}|{type:'presence',presence:{mode:string,updatedAt:number}}} SocketPush
+ * @typedef {{type: 'state', entry: PublicQuestionEntry}|{type:'entry',entry:PublicEntry}|{type:'presence',presence:{mode:string,updatedAt:number}}|{type:'agent.entry',entry:AddressedEntry}} SocketPush
  */
 /**
  * @template T

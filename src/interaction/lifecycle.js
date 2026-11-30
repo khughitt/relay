@@ -43,7 +43,7 @@ export function createEntry(question, { handback, waiter, now }) {
     route: { handback, waiter }, answer: null, handedAt: null, observed: null, withdrawal: null, supersededBy: null,
     messages: [], observations: [], seq: null, updatedAt: now, log: [{ seq: null, at: now, state: 'pending', cause: 'question' }] };
 }
-/** @param {import("../types.js").QuestionMessage} question @param {import("../types.js").PeerMember} sender @param {import("../types.js").PeerMember} recipient @param {number} now */
+/** @param {import("../types.js").QuestionMessage} question @param {import("../types.js").PeerMember} sender @param {import("../types.js").PeerMember} recipient @param {number} now @returns {import("../types.js").AddressedEntry} */
 export function createAddressedEntry(question, sender, recipient, now) {
   checkAddressedQuestion(question, sender.agentId, recipient.agentId);
   const entry = createEntry(question, { handback: false, waiter: null, now });

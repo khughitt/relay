@@ -226,3 +226,52 @@ test('detached command usage fails before connecting', async (t) => {
   }
   assert.match(runCli(p, ['inbox']).stderr, /ask.*take/);
 });
+
+test('addressed CLI derives both parties, and recovery refuses session hints', { timeout: 30000 }, async (t) => {
+  const { main } = await import('../bin/relay.js');
+  const { createProcessOps } = await import('../src/index.js');
+  const { randomUUID } = await import('node:crypto');
+  const { Readable, Writable } = await import('node:stream');
+  const { addressedQuestion, addressedAnswer, addressedRegistry } = await import('./helpers/interaction.js');
+  const p = await tempState(t), service = await serveCli(t, p, { RELAY_ADDRESSED_ADMISSION: '1' });
+  const ops = createProcessOps(), now = Date.now();
+  const { q, sender, recipient } = addressedQuestion({ createdAt: now, body: { expiresAt: now + 60_000 } });
+  const rows = addressedRegistry(
+    { ...sender, process: ops.handleOf(process.pid) },
+    { ...recipient, process: ops.handleOf(service.child.pid) },
+  );
+  for (const row of Object.values(rows)) Object.assign(row, {
+    cwd: '/w', repoRoot: null, remote: null, projectKey: '/w', project: 'w', state: 'working', updatedAt: now,
+  });
+  await writeFile(p.agentsPath, JSON.stringify({ schema: 2, generation: randomUUID(), revision: 1, agents: rows }), { mode: 0o600 });
+  const run = async (who, args, input = '') => {
+    let stdout = '', stderr = '';
+    const sink = (write) => new Writable({ write(buf, _enc, done) { write(String(buf)); done(); } });
+    const previous = process.env.RELAY_STATE_DIR;
+    process.env.RELAY_STATE_DIR = p.stateDir;
+    try {
+      const code = await main(['addressed', ...args, '--json'], {
+        whoami: async () => who, stdin: Readable.from([input]), stdout: sink((s) => { stdout += s; }), stderr: sink((s) => { stderr += s; }),
+      });
+      return { code, stdout, stderr };
+    } finally {
+      if (previous === undefined) delete process.env.RELAY_STATE_DIR;
+      else process.env.RELAY_STATE_DIR = previous;
+    }
+  };
+  const agent = (member) => ({ status: 'resolved', agent: rows[member.agentId] });
+  const start = await run(agent(sender), ['submit', '--file', '-'], JSON.stringify(q));
+  assert.equal(start.code, 0, start.stderr);
+  assert.equal(JSON.parse(start.stdout).entry.question.to.agentId, recipient.agentId);
+  assert.equal((await run(agent(recipient), ['get', q.id])).code, 0);
+  assert.equal((await run(agent(recipient), ['receive', q.id, '--revision', 'r1'])).code, 0);
+  assert.equal((await run(agent(recipient), ['answer', '--file', '-'], JSON.stringify(addressedAnswer(q)))).code, 0);
+  assert.equal((await run(agent(sender), ['recover', 'take', q.id])).code, 1);
+  assert.equal((await run({ status: 'outside', nativeSession: true }, ['recover', 'take', q.id])).code, 1);
+  const taken = await run({ status: 'outside', nativeSession: false }, ['recover', 'take', q.id]);
+  assert.equal(taken.code, 0, taken.stderr);
+  const result = JSON.parse(taken.stdout);
+  assert.deepEqual(result.entry.route.addressed.consumedBy, { kind: 'user' });
+  assert.deepEqual(result.entry.answer.to, q.from);
+  assert.deepEqual(result.entry.answer.from, q.to);
+});

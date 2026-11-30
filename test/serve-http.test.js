@@ -13,7 +13,7 @@ import { serveHttp } from '../src/serve/http.js';
 import { classify } from '../src/serve/guard.js';
 import { serveConfig } from '../src/serve/config.js';
 import { expectAnswers } from '../src/routes/index.js';
-import { questionMessage, answerMessage, withdrawalMessage, HANDLE, uuid } from './helpers/interaction.js';
+import { questionMessage, answerMessage, withdrawalMessage, HANDLE, uuid, addressedQuestion, addressedRegistry } from './helpers/interaction.js';
 import { until, nextCall, settledYet, turn } from './helpers/wait.js';
 
 const LOGIN = 'me@example.com', HOST = 'desk.tail1234.ts.net';
@@ -468,4 +468,29 @@ test('addressed admission is off by default and requires an explicit service set
   assert.equal(serveConfig({ RELAY_ADDRESSED_ADMISSION: '0' }).addressedAdmission, false);
   assert.equal(serveConfig({ RELAY_ADDRESSED_ADMISSION: '1' }).addressedAdmission, true);
   assert.throws(() => serveConfig({ RELAY_ADDRESSED_ADMISSION: 'true' }), { code: 'INVALID_CONFIG' });
+});
+
+test('the phone surface cannot fetch, replay, answer or defer an addressed question', async (t) => {
+  const p = await tempState(t), now = Date.now();
+  const { q, sender, recipient } = addressedQuestion({ createdAt: now, body: { expiresAt: now + 60_000 } });
+  const { inbox } = await openInbox({
+    stateDir: p.stateDir, expectAnswers, addressedAdmission: true,
+    readAgents: async () => addressedRegistry(sender, recipient),
+    processOps: { probe: () => ({ status: 'alive' }) },
+  });
+  const srv = await serveHttp({ inbox, http: { port: 0, serveHost: HOST, serveLogin: LOGIN }, clock: Date.now, log: () => {} });
+  t.after(() => srv.close());
+  await inbox.addressed.submit(sender, recipient, q);
+  const base = `/v1/inbox/${q.id}`;
+  const index = await call(srv.port, { path: '/v1/inbox?since=0', headers: phone });
+  assert.deepEqual(index.json.entries, []);
+  const get = await call(srv.port, { path: base, headers: phone });
+  assert.equal(get.status, 404);
+  for (const op of ['answer', 'defer']) {
+    const response = await call(srv.port, { method: 'POST', path: `${base}/${op}`,
+      headers: { ...phone, origin: `https://${HOST}` }, body: answerBody() });
+    assert.equal(response.status, 404);
+    assert.ok(!response.text.includes(q.id));
+  }
+  assert.equal((await inbox.addressed.status(sender, q.id)).entry.state, 'pending');
 });

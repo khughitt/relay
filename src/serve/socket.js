@@ -1,5 +1,6 @@
 // @ts-check
 import { ensurePrivateDir, relayError } from '../interaction/support.js';
+import { validateMember } from '../identity/addressed.js';
 import { validateHandle } from '../index.js';
 import net from 'node:net';
 import * as fs from 'node:fs/promises';
@@ -14,10 +15,20 @@ import { checkSocketPath } from './socket-path.js';
 // relay serve's local socket (docs/questions.md, "Local socket protocol"). A connection that asked a question is that
 // question's waiter: it receives a state line on every transition, and its close is the asker's
 // death unless the service itself is closing.
-/** @param {import("node:net").Socket} socket @param {unknown} value */
-const send = (socket, value) => { if (!socket.destroyed) socket.write(`${JSON.stringify(publicView(value))}\n`); };
+/** @param {import("node:net").Socket} socket @param {unknown} value @param {boolean} [addressed] */
+const send = (socket, value, addressed = false) => {
+  if (!socket.destroyed) socket.write(`${JSON.stringify(addressed ? value : publicView(value))}\n`);
+};
 /** @template {import("../types.js").Message["kind"]} K @param {import("../types.js").Message} message @param {K} expected @returns {Extract<import("../types.js").Message, {kind: K}>} */
 const kind = (message, expected) => { if (message.kind !== expected) throw relayError('INVALID_MESSAGE', `expected a ${expected} message`); return /** @type {Extract<import("../types.js").Message, {kind: K}>} */ (message); };
+/** @param {unknown} id @returns {string} */
+function addressedId(id) {
+  if (typeof id !== 'string' || !isUuid(id)) throw relayError('INVALID_INPUT', 'addressed operation needs a question UUID');
+  return id;
+}
+/** @param {unknown} value @returns {import('../types.js').AddressedActor} */
+const recoverableActor = (value) => isDeepStrictEqual(value, { kind: 'local-user' })
+  ? { kind: 'local-user' } : validateMember(value);
 /** @param {{inbox: import("../types.js").Inbox, socketPath: string, processOps: import("../types.js").ProcessOps, reattachMs?: number, log: (line: string) => void}} options */
 export async function serveSocket({ inbox, socketPath, processOps, reattachMs = 10000, log }) {
   checkSocketPath(socketPath);
@@ -64,6 +75,17 @@ export async function serveSocket({ inbox, socketPath, processOps, reattachMs = 
     const owner = acceptedOwner(event.entry.id) ?? waiters.get(event.entry.id);
     if (owner) send(owner.socket, { type: 'state', entry: event.entry });
   });
+  /** @param {ServiceSocket} socket @param {() => Promise<{seq:number, unsubscribe:()=>void}>} watch */
+  async function registerWatch(socket, watch) {
+    if (socket.watching) throw relayError('INVALID_REQUEST', 'this connection already watches');
+    socket.watching = true;
+    try {
+      const { seq, unsubscribe } = await watch();
+      if (socket.destroyed) unsubscribe();
+      else socket.unwatch = unsubscribe;
+      return { seq };
+    } catch (error) { socket.watching = false; throw error; }
+  }
   /** @type {Record<string, (req: Record<string, any>, socket: ServiceSocket) => unknown>} */
   const handlers = {
     async ask(req, socket) {
@@ -127,16 +149,25 @@ export async function serveSocket({ inbox, socketPath, processOps, reattachMs = 
     // Replayed entries arrive as pushes before this response; then live changes follow.
     // Ownership is reserved before the queued registration; a socket that closed while it
     // waited is unsubscribed as soon as registration resolves, so no listener outlives it.
-    watch: async (req, socket) => {
-      if (socket.watching) throw relayError('INVALID_REQUEST', 'this connection already watches');
-      socket.watching = true;
-      let registration;
-      try { registration = await inbox.watch(req.since === undefined ? 0 : req.since, (event) => send(socket, event)); }
-      catch (caught) { const error = /** @type {import('../types.js').Failure} */ (caught); socket.watching = false; throw error; }
-      const { seq, unsubscribe } = registration;
-      if (socket.destroyed) { unsubscribe(); return { seq }; }
-      socket.unwatch = unsubscribe;
-      return { seq };
+    watch: (req, socket) => registerWatch(socket,
+      () => inbox.watch(req.since === undefined ? 0 : req.since, (event) => send(socket, event))),
+    'agent.submit': (req) => inbox.addressed.submit(validateMember(req.actor), validateMember(req.recipient), kind(validateMessage(req.message), 'question')),
+    'agent.get': (req) => inbox.addressed.get(validateMember(req.actor), addressedId(req.id)),
+    'agent.status': (req) => inbox.addressed.status(recoverableActor(req.actor), addressedId(req.id)),
+    'agent.take': (req) => inbox.addressed.take(recoverableActor(req.actor), addressedId(req.id)),
+    'agent.withdraw': (req) => inbox.addressed.withdraw(recoverableActor(req.actor), addressedId(req.id)),
+    'agent.receive': (req) => {
+      if (req.revision !== null && typeof req.revision !== 'string') throw relayError('INVALID_INPUT', 'receipt needs the pinned revision or null');
+      return inbox.addressed.receive(validateMember(req.actor), addressedId(req.id), req.revision);
+    },
+    'agent.answer': (req) => inbox.addressed.answer(validateMember(req.actor), kind(validateMessage(req.message), 'answer')),
+    'agent.list': (req) => inbox.addressed.list(validateMember(req.actor), { since: req.since, states: req.states }),
+    'agent.watch': (req, socket) => registerWatch(socket,
+      () => inbox.addressed.watch(validateMember(req.actor), req.since === undefined ? 0 : req.since,
+        (event) => { if (event.type === 'entry') send(socket, { type: 'agent.entry', entry: event.entry }, true); })),
+    'agent.attempt': (req) => {
+      if (!Number.isSafeInteger(req.deadline) || req.deadline <= 0) throw relayError('INVALID_INPUT', 'attempt needs a monotonic deadline');
+      return inbox.addressed.attempt(validateMember(req.actor), req.deadline);
     },
   };
   /** @param {ServiceSocket} socket @param {string} line */
@@ -147,9 +178,10 @@ export async function serveSocket({ inbox, socketPath, processOps, reattachMs = 
     if (!handler) return send(socket, { reqId, ok: false, error: { code: 'UNKNOWN_OP', message: `unknown op ${JSON.stringify(req?.op)}` } });
     try {
       const { error, ...result } = /** @type {{error?: import("../types.js").Refusal, entry?: import("../types.js").Entry|null} & Record<string, unknown>} */ (await handler(req, socket));
-      if (!error) return send(socket, { reqId, ok: true, ...result });
+      const addressed = req.op.startsWith('agent.');
+      if (!error) return send(socket, { reqId, ok: true, ...result }, addressed);
       const { code, message, ...detail } = error;
-      return send(socket, { reqId, ok: false, error: { code, message: message ?? code }, entry: result.entry ?? null, ...detail });
+      return send(socket, { reqId, ok: false, error: { code, message: message ?? code }, entry: result.entry ?? null, ...detail }, addressed);
     } catch (caught) { const error = /** @type {import('../types.js').Failure} */ (caught);
       if (!error.code) report(error);
       return send(socket, { reqId, ok: false, error: { code: error.code ?? 'INTERNAL', message: error.code ? error.message : 'internal error' } });

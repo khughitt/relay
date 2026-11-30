@@ -7,7 +7,7 @@ import { RETENTION_MS } from '../src/interaction/store.js';
 import { tempState } from './helpers/fixture.js';
 import { openInbox } from '../src/serve/inbox.js';
 import { CONFIRM_WINDOW_MS } from '../src/interaction/lifecycle.js';
-import { questionMessage, answerMessage, deferMessage, noticeMessage, withdrawalMessage, HANDLE, NOW } from './helpers/interaction.js';
+import { questionMessage, answerMessage, deferMessage, noticeMessage, withdrawalMessage, HANDLE, NOW, addressedQuestion, addressedAnswer, addressedRegistry } from './helpers/interaction.js';
 import { EXPIRY_MS } from '../src/routes/claude-code.js';
 
 async function setup(t, { mode = 'away' } = {}) {
@@ -530,4 +530,118 @@ test('stale refusal persists before error publication and fails closed on IO', a
   assert.equal(seen.length, 2); assert.equal((await inbox.halted).code, 'STORE_FAILED');
   await assert.rejects(inbox.snapshot(), { code: 'STORE_FAILED' });
   assert.deepEqual((await open()).inbox.get(q.id), saved); watch.unsubscribe();
+});
+
+test('addressed admission, actor visibility and attribution survive disabled admission after restart', async (t) => {
+  const { p } = await setup(t);
+  const { q, sender, recipient } = addressedQuestion();
+  const third = { agentId: 'claude-code:third', process: { ...HANDLE, pid: 4444 } };
+  const actor = { kind: 'local-user' };
+  const open = (addressedAdmission) => openInbox({
+    stateDir: p.stateDir, clock: () => NOW, addressedAdmission,
+    readAgents: async () => addressedRegistry(sender, recipient, third),
+    processOps: { probe: () => ({ status: 'alive' }) },
+  });
+  let { inbox } = await open(false);
+  await assert.rejects(() => inbox.addressed.submit(sender, recipient, q), { code: 'ADMISSION_DISABLED' });
+  assert.equal(inbox.seq(), 0);
+  ({ inbox } = await open(true));
+  const saved = await inbox.addressed.submit(sender, recipient, q);
+  assert.equal(saved.routeEvidence.disposition, 'route unconfirmed');
+  assert.equal((await inbox.addressed.submit(sender, recipient, q)).entry.seq, saved.entry.seq);
+  assert.equal((await inbox.addressed.submit(sender, recipient, { ...q, createdAt: q.createdAt + 1 })).error.code, 'ID_CONFLICT');
+  assert.equal((await inbox.addressed.list(recipient, {})).entries[0].id, q.id);
+  assert.deepEqual((await inbox.addressed.list(third, {})).entries, []);
+  assert.equal((await inbox.addressed.get(sender, q.id)).error.code, 'NOT_FOUND');
+  assert.equal((await inbox.addressed.receive(third, q.id, 'r1')).error.code, 'NOT_FOUND');
+  assert.equal((await inbox.addressed.answer(sender, addressedAnswer(q))).error.code, 'NOT_FOUND');
+  assert.equal((await inbox.addressed.take(recipient, q.id)).error.code, 'NOT_FOUND');
+  assert.equal((await inbox.addressed.receive(recipient, q.id, 'old')).error.code, 'STALE');
+  const receipt = await inbox.addressed.receive(recipient, q.id, 'r1');
+  assert.equal(receipt.entry.route.addressed.receivedAt, NOW);
+  assert.equal((await inbox.addressed.receive(recipient, q.id, 'r1')).entry.seq, receipt.entry.seq);
+  const answer = addressedAnswer(q);
+  const [winner, loser] = await Promise.all([
+    inbox.addressed.answer(recipient, answer),
+    inbox.addressed.answer(recipient, addressedAnswer(q)),
+  ]);
+  assert.equal(winner.error, null);
+  assert.equal(loser.error.code, 'ALREADY_ANSWERED');
+
+  ({ inbox } = await open(false));
+  assert.deepEqual((await inbox.addressed.status(actor, q.id)).entry.answer, answer);
+  const taken = await inbox.addressed.take(actor, q.id);
+  assert.deepEqual(taken.entry.route.addressed.consumedBy, { kind: 'user' });
+  assert.deepEqual((await inbox.addressed.take(sender, q.id)).entry, taken.entry);
+  assert.equal((await inbox.addressed.answer(recipient, answer)).entry.seq, taken.entry.seq);
+  assert.deepEqual(await inbox.snapshot({ since: 0 }), { seq: taken.entry.seq, entries: [] });
+  await assert.rejects(() => inbox.addressed.submit(sender, recipient, addressedQuestion({
+    body: { supersedes: q.id },
+  }).q), { code: 'ADMISSION_DISABLED' });
+});
+
+test('confirmed sender loss or replacement suppresses prompts and leaves local recovery', async (t) => {
+  const { p } = await setup(t);
+  const { q, sender, recipient } = addressedQuestion();
+  const otherId = { ...sender, agentId: 'claude-code:new-after-clear' };
+  const resumed = { ...sender, process: { ...sender.process, start: '200' } };
+  let rows = addressedRegistry(sender, recipient);
+  let oldProbe = 'alive';
+  const { inbox } = await openInbox({
+    stateDir: p.stateDir, clock: () => NOW, addressedAdmission: true, readAgents: async () => rows,
+    processOps: { probe: (handle) => ({ status: handle.start === '100' && handle.pid === sender.process.pid ? oldProbe : 'alive' }) },
+  });
+  await inbox.addressed.submit(sender, recipient, q);
+  const answered = addressedQuestion().q;
+  const answer = addressedAnswer(answered);
+  await inbox.addressed.submit(sender, recipient, answered);
+  await inbox.addressed.answer(recipient, answer);
+  const attempt = () => inbox.addressed.attempt(recipient, Number(process.hrtime.bigint() / 1000000n) + 5000);
+  rows = addressedRegistry(otherId, recipient);
+  for (let i = 0; i < 3; i++) assert.deepEqual(await attempt(), { requests: [] });
+  assert.equal((await inbox.addressed.status(otherId, q.id)).error.code, 'NOT_FOUND');
+  const recovery = { kind: 'local-user' };
+  assert.equal((await inbox.addressed.status(recovery, q.id)).bindings.sender, 'sender replaced');
+  const saved = await inbox.addressed.take(recovery, answered.id);
+  assert.deepEqual(saved.entry.answer, answer);
+  assert.deepEqual(saved.entry.route.addressed.consumedBy, { kind: 'user' });
+  rows = addressedRegistry(sender, recipient, otherId);
+  assert.deepEqual(await attempt(), { requests: [{ id: q.id, sender: sender.agentId }] });
+  assert.equal((await inbox.addressed.status(recovery, q.id)).bindings.sender, 'ambiguous');
+  oldProbe = 'dead';
+  rows = addressedRegistry(resumed, recipient);
+  assert.deepEqual(await attempt(), { requests: [] });
+  assert.equal((await inbox.addressed.status(recovery, q.id)).bindings.sender, 'sender replaced');
+  assert.equal((await inbox.addressed.take(resumed, q.id)).error.code, 'NOT_FOUND');
+  rows = addressedRegistry(recipient);
+  assert.deepEqual(await attempt(), { requests: [] });
+  assert.equal((await inbox.addressed.status(recovery, q.id)).bindings.sender, 'sender gone');
+  oldProbe = 'unknown';
+  assert.deepEqual(await attempt(), { requests: [{ id: q.id, sender: sender.agentId }] });
+  assert.equal((await inbox.addressed.status(recovery, q.id)).entry.route.addressed.receivedAt, null);
+  assert.equal((await inbox.addressed.withdraw(recovery, q.id)).entry.messages.at(-1).message.from.kind, 'user');
+  assert.deepEqual(await attempt(), { requests: [] });
+});
+
+test('unsupported recipients remain addressable and expiry keeps the first-boundary verdict unknown', async (t) => {
+  const { p } = await setup(t);
+  let time = NOW;
+  const opencode = { agentId: 'opencode:s2', process: { ...HANDLE, pid: 4444 } };
+  const { q, sender } = addressedQuestion({ to: { kind: 'agent', agentId: opencode.agentId } });
+  const open = () => openInbox({
+    stateDir: p.stateDir, clock: () => time, addressedAdmission: true,
+    readAgents: async () => addressedRegistry(sender, opencode),
+    processOps: { probe: () => ({ status: 'alive' }) },
+  });
+  let { inbox } = await open();
+  assert.deepEqual((await inbox.addressed.submit(sender, opencode, q)).routeEvidence, {
+    disposition: 'unsupported', manualCoordination: true,
+  });
+  assert.deepEqual(await inbox.addressed.attempt(opencode, Number(process.hrtime.bigint() / 1000000n) + 5000), { requests: [] });
+  assert.equal((await inbox.addressed.get(opencode, q.id)).entry.id, q.id);
+  time = q.body.expiresAt + 1;
+  ({ inbox } = await open());
+  const status = await inbox.addressed.status(sender, q.id);
+  assert.equal(status.entry.state, 'expired');
+  assert.equal(status.routeEvidence.disposition, 'expired; first boundary unknown');
 });

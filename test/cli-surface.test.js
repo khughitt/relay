@@ -190,11 +190,13 @@ test('protocol rows ignore RELAY_FORMAT', async (t) => {
   const cases = {
     hook: [['hook', '--harness', 'claude-code', '--subscribers', subscribers, 'PreToolUse'], pre],
     ask: [['ask', '--harness', 'claude-code', '--handback', 'PreToolUse'], ask],
+    'addressed stop': [['addressed', 'stop'], '{}'],
+    'addressed watch': [['addressed', 'watch'], undefined, 1],
   };
   assert.deepEqual(COMMANDS.filter((cmd) => cmd.protocol).map((cmd) => cmd.path.join(' ')).sort(), Object.keys(cases).sort());
-  for (const [name, [args, input]] of Object.entries(cases)) {
+  for (const [name, [args, input, expected = 0]] of Object.entries(cases)) {
     const plain = run(args, {}, input), odd = run(args, { RELAY_FORMAT: 'yaml' }, input);
-    assert.equal(plain.status, 0, `${name}: ${plain.stderr}`);
+    assert.equal(plain.status, expected, `${name}: ${plain.stderr}`);
     assert.deepEqual([odd.status, odd.stdout], [plain.status, plain.stdout], `${name}: ${odd.stderr}`);
     assert.doesNotMatch(odd.stderr, /RELAY_FORMAT/, name);
   }

@@ -400,6 +400,13 @@ relay keeps Node `>=22`. Only the agy path dynamically imports `node:sqlite`; Co
 - `privateFields` (observers only) lists `{ nativeEvent, fields }` entries: each native event at most once and one this subscriber selects, each field an exact private key applicable to that event. There is no wildcard. An ordinary observer receives `private: {}`.
 - `argv[0]` is a command basename (no `/`, not `.` or `..`) found through `searchPath` ([api.md](api.md#subscriber-commands)); later arguments are passed literally, without a shell. `timeoutMs` is an integer in `1..60000`. There is no detach option.
 
+`purpose: "addressed-delivery"` identifies one optional Claude Code Stop guard.
+It selects exactly `harnesses: ["claude-code"]`, `kinds: ["turn-end"]` and
+`nativeEvents: ["Stop"]`, with `role: "guard"` and
+`argv: ["relay", "addressed", "stop"]`. Place it after every matching mandatory
+guard. The same search-path and executable rules apply. A qualified
+configuration pins all of these fields.
+
 ### Budget
 
 `relay hook --harness NAME [--outer-ms H] [--subscribers FILE] EVENT` derives one budget profile from effective `H` (clamped at 60 s, rejecting `H < 500`, `H > 3000` on Codex `SessionEnd`, and `H > 60000` on Claude Code `SessionEnd`):
@@ -415,6 +422,14 @@ relay keeps Node `>=22`. Only the agy path dynamically imports `node:sqlite`; Co
 
 A dispatch admitting any subscriber needs `250` (supervisor startup) `+ Σ (timeoutMs + 500)` (each subscriber's cleanup reserve) to fit `subscribers`, ignoring tool filters; a dispatch admitting none reserves nothing. At run time an observer starts only with its timeout and cleanup reserve still left, plus startup if it would be the first subscriber; otherwise it is `SUBSCRIBER_SKIPPED`, never deferred. Consequences at native caps: Claude Code `SessionEnd` at its 1.5 s default admits no subscriber, Codex `SessionEnd` at its 3 s maximum admits one observer of up to 50 ms, and OpenCode and pi at their fixed 5 s lifetime one of up to 584 ms; their registry-only bindings still publish.
 
+The installer includes addressed delivery in its normal composition budget.
+At dispatch, optional delivery uses remaining budget only. It reserves the
+registry slice, possible supervisor startup, subscriber cleanup and 100 ms
+inside the subscriber allowance to write its reply. The lookup uses one
+host-monotonic deadline for connect, registry lookup, service attempt and
+socket close. Delayed writes can leave a durable attempt with display
+unconfirmed.
+
 ### Notice protocol
 
 A notice runs only after every guard allowed, before registry publication, and in configuration order: a notice that reads `$STATE/agents.json` sees this event's pre-publication state, and slow notices delay publication. It receives the same `SubscriberEnvelope` as a guard and writes exactly `{}` or `{"context":"<nonempty text>"}`; it cannot deny. Malformed output, a nonzero exit, a timeout, output overflow or a containment failure contributes nothing and is a `NOTICE_FAILED: <name> <event> <code> after <ms> ms` diagnostic; the reply fails open with the remaining context. Guard context, then notice context, joins with newlines under the 10,000-character ceiling (JavaScript string length): guard overflow is a guard failure, and a notice that no longer fits is dropped whole (`NOTICE_DROPPED`), never clipped, so configuration order decides which notices fit. agy's own injection limit is unmeasured and its route unqualified. Context is returned with exit `0` even when publication failed, because harnesses read a reply's context only on exit `0`.
@@ -422,6 +437,16 @@ A notice runs only after every guard allowed, before registry publication, and i
 ### Guard protocol
 
 Each matching guard receives a `SubscriberEnvelope` on stdin with `registry: {"status":"not-requested"}` (guards run before publication) and every applicable private field, and writes one JSON object `{"decision":"allow"|"deny","reason"?,"context"?}` on stdout with exit code `0`. `deny` requires `reason`. Present `reason` and `context` strings and combined `allow` context across guards are each capped at `CONTEXT_LIMIT` (`10000` characters); oversize output is `INVALID_REPLY` (a refusal on refusal-capable events). All matching guards run in configuration order even after a denial; the first denial's `reason` wins and drops any `context`. Any guard error or timeout produces a refusal with reason `relay refused: <CODE>: <message>`.
+
+The addressed Stop binding alone receives top-level `sessionHandle: Handle |
+null` and `deliveryDeadline` in its schema-2 event envelope. The handle comes
+from the same session resolution used for supervision. The deadline is a
+host-monotonic timestamp in integer milliseconds. Other subscribers keep
+their existing envelope. The guard considers a completed Claude Code Stop
+with validated `stop_hook_active: false` and matching registry identity.
+An interrupted turn supplies no completed Stop. The native continuation
+reason lists only request IDs and encoded sender identities. A recipient reads
+and acknowledges a question separately, as described in the [addressed socket protocol](questions.md#addressed-socket-operations).
 
 ### Observer and reconciliation protocol
 
@@ -466,6 +491,12 @@ Each cutover pins a binary/config pair: every relay dispatch entry names its nod
 
 A row's `latency` check passes only on transport latency evidence from at least two hosts, each on Node 22 and a development runtime, against that host's own deployed composition for an event the deployment already relays or its native-only path for a newly transported one, meeting every bound of the frozen table: warm serial (p95 +100, p99 +150, max +250 ms over the baseline; absolute max 1000 ms), fresh-process cold (p99 +200, max +300 ms; absolute 1500 ms), missing first command (the role's own failure, no fallback, max 1000 ms), timeout with a grandchild (within the subscriber timeout +750 ms, nothing surviving), concurrent batches of four (p99 +250, max +500 ms; absolute 2000 ms; no lost occurrence) and the supervisor alone (combined p99 150 ms, max 250 ms). The outer budget is 20 s or the harness's native cap, whichever is smaller, except Claude Code SessionStart (startup|resume), whose six-subscriber donor composition does not admit at 20 s and is measured at 30 s on both paths (plan amendment 2). The evidence is synthetic, so a migrated policy's own cost is replayed by its owner before that policy's cutover. Because the measurement launches no harness, each host's installed harness version and the manifest's session mode are recorded, not exercised, and one result's two hosts may record different versions. A passed two-host result supports the `latency` check of a row at version V and session mode M (same platform, event and role, outer budget no smaller than measured) only when, for each host separately and established at V and M, the row's relay commit is the measured commit, the host's live hook lines, deployed relay artifact and subscriber config are unchanged from its frozen manifest, the harness selects exactly the native entries and timeouts of the frozen settings (baseline) and of the candidate settings for every matcher case (each replayed branch accounted for through the manifest's fixture mapping), the row's composition normalizes to the measured candidate config, the hook scheduling is the kind measured, and relay decodes the timed inputs to the recorded expected event while live payloads at V and M carry no decoded field or entry shape the timed input lacks. Payload size and list lengths are benchmark parameters: a pass qualifies the binding's transport cost as timed, and install enforces no payload limit. The row's per-host support lines do not use the `host=` token, which marks a measured result line. Support never chains, and a condition that fails or cannot be established for either host leaves latency `unknown` until both hosts are remeasured. The rule covers only `latency`: a check that needs a live probe still needs one at the exact version and mode.
 
+Addressed delivery stays keyed as a guard route. Adding its purpose and
+ordering changes the configuration digest, so a donor-2 result is ineligible
+for the new composition. Qualification for this candidate requires independent
+evidence of the first eligible Stop, the actual reason seen in the recipient
+harness, and explicit receipt and attributed answer at that binding.
+
 ### Route status
 
 Claude Code 2.1.331 SessionStart and Stop, interactive and print, for hq's donor-2 composition at relay v0.5.0 are the only qualified routes; qualification is not activation, which needs its own grant. The current rows, per harness version and session mode with each check's status and open owner, are recorded in the repository at `docs/evidence/hook-transport/route-status.json`:
@@ -481,6 +512,11 @@ Claude Code 2.1.331 SessionStart and Stop, interactive and print, for hq's donor
 | agy 1.5.7, interactive | generated outside relay | Unqualified; live facts open. |
 
 Claude Code `PostToolUse` and `PostToolUseFailure` and Codex `PostToolUse` stay native hooks: relay keeps their decoders, but their native-only latency delta exceeded the warm bound. Claude Code `SubagentStart`, `SubagentStop`, `PreCompact`, `PostCompact` and `PostModelSwitch` have decoders and no installer binding. Native hook lines stay in place until their route qualifies and their policy owner's equivalence replay passes.
+
+The addressed-delivery composition is an unqualified Claude Code interactive
+Stop candidate. Print, other harnesses and idle wakes have independent evidence
+requirements. Use manual coordination for an idle session until a wake of
+that same binding is qualified.
 
 ## Failure modes
 
@@ -498,6 +534,15 @@ Infrastructure failures (configuration load or schema, budget, input, normalizat
 | Claude Code / Codex `Stop`, Codex `SubagentStop` | refusal on the first attempt; nonblocking on a validated `stop_hook_active: true` retry | refusal, retry or not |
 | agy `Stop` | empty stdout, exit 0 (never `continue`) | `{"decision":"continue","reason"}` |
 | `SessionStart` and other events | diagnostic | not available (no refusal channel) |
+
+A failure in the dedicated addressed-delivery guard abstains. An explicit
+mandatory denial keeps its reason, then mandatory infrastructure failure uses
+the native event's failure rule. The optional reason can continue the turn
+only after the mandatory guards allow and containment succeeds. An absent or
+late service, bad reply, unresolved binding, exhausted optional budget, launch
+failure or supervisor failure emits only bounded diagnostic metadata for that
+binding. The request remains pending until a recipient acts, it expires, or
+the sender withdraws it.
 
 For `Stop`/`SubagentStop` relay reads stdin first, once, with a fixed 250 ms / 4 MiB bound that does not depend on the configuration or budget, and takes the retry flag only from an exact boolean `stop_hook_active` in a parsed JSON object: a string, a number, malformed or oversized input is never `true`. A CLI option error on a hook line that still names a Claude Code or Codex `Stop`/`SubagentStop` answers by the same rule. An unreadable outer input or a relay process killed by the harness is the harness's own outer failure, qualified separately; a lasting refusal is recovered outside the harness with the rollback runbook.
 

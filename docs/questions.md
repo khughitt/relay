@@ -164,6 +164,46 @@ Detached questions (`native: null`, `from: { kind: 'agent', ... }`, `to: { kind:
 
 Restart grants recorded waiters 10 s to reattach before confirmed-dead waiter sweeps withdraw pending questions or mark saved answers `undeliverable`. Detached `ask` messages validate party direction, route, and `createdAt <= serviceNow + 1000` (`INVALID_MESSAGE` otherwise) before replay lookup.
 
+### Addressed socket operations
+
+Each `agent.*` request supplies `actor: {agentId, process}`, with a full
+registry handle. `agent.submit` also takes `recipient: {agentId, process}`
+and a question `message`. The service confirms both bindings against its
+registry and process evidence. Identical submissions replay the stored entry.
+An ID collision returns a conflict without exposing the occupying entry.
+A replacement must preserve both bindings.
+
+| Operation | Inputs beyond `actor` | Caller |
+| --- | --- | --- |
+| `agent.status`, `agent.withdraw`, `agent.take` | `id` | Bound sender or local recovery |
+| `agent.get` | `id` | Bound recipient |
+| `agent.receive` | `id`, `revision` (exact artifact revision or null) | Bound recipient |
+| `agent.answer` | Correlated answer `message` | Bound recipient |
+| `agent.list` | Optional `since` and `states` | Bound recipient |
+| `agent.watch` | Optional `since` (defaults to zero) | Bound recipient |
+| `agent.attempt` | Absolute host-monotonic `deadline` in milliseconds | Dedicated recipient Stop guard |
+
+`agent.watch` replays matching entries and subscribes at the same service
+cursor. Its pushes have `type: "agent.entry"`. An attempt returns at most four
+`{id, sender}` pairs after persisting presentation attempts. The service omits
+questions whose sender is confirmed gone or replaced, even after a Claude Code
+`/clear` keeps the process alive. Uncertain evidence stays uncertain.
+
+Point operations return the addressed `entry`, `bindings` with current
+liveness, and `routeEvidence` with disposition and manual coordination advice.
+Claude Code is a candidate with `route unconfirmed` until an attempt is
+recorded. An attempt establishes `delivery attempted, display unconfirmed`.
+Other harnesses report `unsupported`. Expiry without harness evidence
+reports `expired; first boundary unknown`. The read and attribution fields
+in the entry show explicit receipt, answer and consumption. A session name
+or observed attempt supplies no evidence of installed qualification.
+
+The local CLI can send `actor: {kind: "local-user"}` for the three recovery
+operations. It requires an outside invocation with no native session hint.
+The private socket trusts same-UID clients to apply that local identity
+check. Human inbox, native connector, joined-pair notice and HTTP routes
+exclude addressed entries, including point lookups and replay.
+
 ## Peer runs
 
 A peer run joins two agent sessions on one task. It is a fold of notices in creation order, each entry's first log sequence (`src/peer/index.js`), with no store of its own. An entry's own `seq` moves when it is marked seen and orders nothing here. A run's notices carry `context.taskId` and the title `peer/1 <run uuid> <kind>`; all share the run's `expiresAt`, 7 days after it opens.

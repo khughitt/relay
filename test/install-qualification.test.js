@@ -222,3 +222,20 @@ test('rollback by the retained prior binary restores the exact prior pair after 
   assert.equal(await readFile(hooks, 'utf8'), drifted);
 
 });
+
+test('addressed Stop remains a guard and cannot borrow an older composition or mode qualification', () => {
+  const required = subscriber({ kinds: ['turn-end'], harnesses: ['claude-code'], nativeEvents: ['Stop'] });
+  const addressed = { ...required, name: 'addressed', purpose: 'addressed-delivery', argv: ['relay', 'addressed', 'stop'] };
+  const config = subscribers(required, addressed);
+  const oldConfig = subscribers(required);
+  const shaConfig = (value) => sha256(JSON.stringify(value));
+  const bindings = selectBindings('claude-code', ['Stop']);
+  const routes = bindings.map(({ event, outerMs }) => ({ event, outerMs, role: 'guard' }));
+  const install = (qualification, forTarget) => qualifyInstall({ harness: 'claude-code', subscribers: config, bindings, qualification, target: forTarget });
+  const candidate = target({ configDigest: shaConfig(config) });
+  const old = parseQualification(JSON.stringify(doc(routes, { configDigest: shaConfig(oldConfig) })));
+  assert.throws(() => install(old, candidate), { code: 'UNQUALIFIED_ROUTE', message: /configDigest/ });
+  const exact = parseQualification(JSON.stringify(doc(routes, { configDigest: shaConfig(config) })));
+  assert.deepEqual(install(exact, candidate).routes.map(({ role }) => role), ['guard']);
+  assert.throws(() => install(exact, { ...candidate, mode: 'print' }), { code: 'UNQUALIFIED_ROUTE', message: /sessionMode/ });
+});

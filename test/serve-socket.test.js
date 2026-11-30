@@ -10,14 +10,14 @@ import { openInbox } from '../src/serve/inbox.js';
 import { serveSocket } from '../src/serve/socket.js';
 import { connectSocket } from '../src/serve/client.js';
 import { expectAnswers } from '../src/routes/index.js';
-import { questionMessage, answerMessage, deferMessage, withdrawalMessage, noticeMessage, HANDLE, OTHER_HANDLE } from './helpers/interaction.js';
+import { questionMessage, answerMessage, deferMessage, withdrawalMessage, noticeMessage, HANDLE, OTHER_HANDLE, addressedQuestion, addressedAnswer, addressedRegistry } from './helpers/interaction.js';
 import { EXPIRY_MS } from '../src/routes/claude-code.js';
 import { until, nextCall, settledYet, turn } from './helpers/wait.js';
 
 const waiterFile = new URL('./fixtures/socket-waiter.js', import.meta.url).pathname;
-async function setup(t, { io } = {}) {
+async function setup(t, { io, ...addressedOptions } = {}) {
   const p = await tempState(t), socketPath = join(p.stateDir, 'serve.sock');
-  const { inbox } = await openInbox({ stateDir: p.stateDir, expectAnswers, ...(io ? { io } : {}) });
+  const { inbox } = await openInbox({ stateDir: p.stateDir, expectAnswers, ...addressedOptions, ...(io ? { io } : {}) });
   await inbox.setPresence('away');
   const server = await serveSocket({ inbox, socketPath, processOps: createProcessOps(), reattachMs: 60000, log: () => {} });
   t.after(() => server.close());
@@ -575,4 +575,54 @@ test('socket take validates ids and route states and publishes consumption', asy
     if (state === 'withdrawn') await client.request('withdraw', { message: withdrawalMessage(closed) });
     assert.equal((await client.request('take', { id: closed.id })).error.code, code);
   }
+});
+
+test('addressed socket watches and mutations stay bound across mixed traffic and collisions', async (t) => {
+  const now = Date.now();
+  const { q, sender, recipient } = addressedQuestion({ createdAt: now, body: { expiresAt: now + 60_000 } });
+  const third = { agentId: 'claude-code:third', process: { ...HANDLE, pid: 4444 } };
+  const { client, socketPath } = await setup(t, {
+    addressedAdmission: true, readAgents: async () => addressedRegistry(sender, recipient, third),
+    processOps: { probe: () => ({ status: 'alive' }) },
+  });
+  const ordinary = await connectSocket(socketPath), addressed = await connectSocket(socketPath);
+  t.after(() => { ordinary.close(); addressed.close(); });
+  const publicPushes = [], privatePushes = [];
+  ordinary.onPush((e) => publicPushes.push(e));
+  addressed.onPush((e) => privatePushes.push(e));
+  assert.equal((await ordinary.request('watch', { since: 0 })).ok, true);
+  assert.equal((await client.request('agent.submit', { actor: sender, recipient, message: q })).ok, true);
+  assert.equal((await addressed.request('agent.watch', { actor: recipient, since: 0 })).ok, true);
+  assert.deepEqual(privatePushes.map((e) => [e.type, e.entry.id]), [['agent.entry', q.id]]);
+
+  const m = addressedAnswer(q);
+  const hidden = [
+    ['get', { id: q.id }], ['seen', { id: q.id }], ['handed', { id: q.id, waiter: HANDLE }],
+    ['take', { id: q.id }], ['answer', { message: { ...m, body: { ...m.body, artifactRevision: 'stale' } } }],
+    ['defer', { message: deferMessage(q) }], ['withdraw', { message: withdrawalMessage(q) }],
+  ];
+  for (const [op, fields] of hidden) {
+    const response = await client.request(op, fields);
+    assert.deepEqual([response.ok, response.error.code, response.entry], [false, 'NOT_FOUND', null], op);
+    assert.ok(!Object.hasOwn(response, 'answer') && !Object.hasOwn(response, 'revision'), op);
+  }
+  const native = questionMessage({ id: q.id, createdAt: now, body: { expiresAt: now + 60_000 } });
+  const notice = { ...noticeMessage(), id: q.id, correlationId: q.id };
+  for (const [op, fields] of [
+    ['ask', { message: native, waiter: HANDLE, handback: false }], ['notify', { message: notice }],
+  ]) {
+    const reply = await client.request(op, fields);
+    assert.deepEqual([reply.ok, reply.error.code, reply.entry], [false, 'ID_CONFLICT', null], op);
+  }
+  const replacement = questionMessage({ createdAt: now, body: { expiresAt: now + 60_000, supersedes: q.id } });
+  const supersede = await client.request('ask', { message: replacement, waiter: HANDLE, handback: false });
+  assert.deepEqual([supersede.error.code, supersede.entry], ['NOT_SUPERSEDABLE', null]);
+  assert.deepEqual((await client.request('list', { since: 0 })).entries, []);
+  assert.equal((await client.request('agent.get', { actor: third, id: q.id })).error.code, 'NOT_FOUND');
+  assert.equal((await client.request('agent.receive', { actor: { kind: 'local-user' }, id: q.id, revision: 'r1' })).error.code, 'INVALID_INPUT');
+  assert.equal((await client.request('agent.answer', { actor: recipient, message: m })).entry.state, 'answered');
+  assert.equal((await client.request('agent.take', { actor: sender, id: q.id })).entry.state, 'consumed');
+  await Promise.all([ordinary.request('presence.get'), addressed.request('presence.get')]);
+  assert.deepEqual(publicPushes, []);
+  assert.deepEqual(privatePushes.map((e) => e.entry.state), ['pending', 'answered', 'consumed']);
 });

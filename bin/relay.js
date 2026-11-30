@@ -177,6 +177,7 @@ export async function main(rawArgs, { list = listAgents, whoami = async () => (a
     const { cmd, rest } = routed;
     cmdName = cmd.path.join('-');
     if (cmdName === 'inbox' && !(rest.length === 1 && hasHelp(rest))) throw usage('inbox requires one of list, ask, take, show, answer, defer, withdraw');
+    if (cmdName === 'addressed' && !(rest.length === 1 && hasHelp(rest))) throw usage('addressed needs a subcommand');
     if (cmdName === 'peer' && !(rest.length === 1 && hasHelp(rest))) throw usage('peer requires one of open, join, send, wait, show, close');
     if (hasHelp(rest)) { await emit(stdout, helpText(cmd)); return 0; }
 
@@ -289,6 +290,25 @@ export async function main(rawArgs, { list = listAgents, whoami = async () => (a
         surface: /** @type {'cli'|'terminal'|undefined} */ (f['--surface']), reason: /** @type {'user'|'asker'|undefined} */ (f['--reason']),
         socketPath: await socketPathOf(paths().stateDir) });
       await emit(stdout, mode === 'json' ? `${JSON.stringify(r.json)}\n` : r.text);
+      return 0;
+    }
+    if (cmdName === 'addressed-stop') {
+      if (rest.length !== 0) throw usage('addressed stop takes no arguments');
+      const { runAddressedStop } = await import('../src/cli/addressed-stop.js');
+      const result = await runAddressedStop(stdin);
+      await emit(stdout, `${JSON.stringify(result.reply)}\n`);
+      if (result.diagnostic) await emit(stderr, `ADDRESSED_LOOKUP_FAILED: ${result.diagnostic}\n`);
+      return 0;
+    }
+    if (cmd.path[0] === 'addressed') {
+      const args = /** @type {string[]} */ ([]), f = flags(rest, cmd, args);
+      const { runAddressed } = await import('../src/cli/addressed.js');
+      const { createProcessOps } = await import('../src/bus/proc.js'), { readSnapshot } = await import('../src/bus/transaction.js');
+      const registry = paths();
+      await runAddressed({ action: cmd.path[1], args, file: f['--file'], revision: f['--revision'], since: f['--since'],
+        socketPath: await socketPathOf(registry.stateDir), whoami, processOps: createProcessOps(), stdin,
+        readAgents: async () => (await readSnapshot({ paths: registry }))?.agents ?? null,
+        write: (value) => emit(stdout, `${JSON.stringify(value, null, mode === 'pretty' && cmd.path[1] !== 'watch' ? 2 : 0)}\n`) });
       return 0;
     }
     if (cmd.path[0] === 'peer') {
