@@ -256,3 +256,11 @@ test('the addressed pilot recognizes the empty Claude Code composer without a sh
   assert.equal(claudePromptReady('❯ 1. Accept the trust dialog'), false);
   assert.equal(claudePromptReady('Loading. Press ? for shortcuts.'), false);
 });
+
+test('the addressed pilot uses Manual mode and approves only its recorded fixture commands', async () => {
+  const { claudeFixturePermissions } = await import('../scripts/hook-qualification/probes/addressed.mjs');
+  const command = '/bin/sh /evidence/run/work/hold.sh';
+  const replies = [{ tool: 'Bash', input: { command, description: 'Hold unrelated work' } },
+    { text: 'Unrelated work complete' }, { error: 400 }];
+  assert.deepEqual(claudeFixturePermissions(replies), { defaultMode: 'default', allow: [`Bash(${command})`] });
+});

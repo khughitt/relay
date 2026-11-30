@@ -22,6 +22,7 @@ const self = fileURLToPath(import.meta.url);
 const checkout = resolve(dirname(self), '../../..');
 const relay = join(checkout, 'bin', 'relay.js');
 const node = process.execPath;
+const permissionMode = 'default';
 const empty = { schema: 3, searchPath: [], subscribers: [] };
 const optional = { name: 'addressed-delivery', purpose: 'addressed-delivery', role: 'guard', kinds: ['turn-end'],
   harnesses: ['claude-code'], nativeEvents: ['Stop'], argv: ['relay', 'addressed', 'stop'], timeoutMs: 750 };
@@ -106,7 +107,19 @@ export function claudePromptReady(pane) {
 }
 
 const quoteCommand = (/** @type {string[]} */ words) => words.map(shellQuote).join(' ');
-const bash = (/** @type {string} */ script, /** @type {string} */ description) => ({ tool: 'Bash', input: { command: quoteCommand(['/bin/sh', script]), description } });
+/** @typedef {{tool:'Bash', input:{command:string, description:string}} | {text:string} | {error:number}} StubReply */
+
+/** @param {string} script @param {string} description @returns {StubReply} */
+function bash(script, description) {
+  need(/^\/[A-Za-z0-9/_-]+\.sh$/u.test(script), 'expected a shell-safe fixture script path');
+  return { tool: 'Bash', input: { command: `/bin/sh ${script}`, description } };
+}
+
+/** @param {StubReply[]} replies */
+export function claudeFixturePermissions(replies) {
+  const allow = replies.flatMap((reply) => 'tool' in reply ? [`Bash(${reply.input.command})`] : []);
+  return { defaultMode: permissionMode, allow };
+}
 
 async function preflight() {
   const visible = interfaces();
@@ -250,7 +263,7 @@ fi
 
   /** @type {Awaited<ReturnType<typeof session>>[]} */
   const sessions = [];
-  async function session(/** @type {string} */ label, /** @type {unknown[]} */ replies, /** @type {string|null} */ resume = null) {
+  async function session(/** @type {string} */ label, /** @type {StubReply[]} */ replies, /** @type {string|null} */ resume = null) {
     const dir = join(root, label), home = resume === null ? join(dir, 'home') : join(root, 'sender', 'home');
     const requests = join(dir, 'requests');
     mkdirSync(dir, { mode: 0o700 });
@@ -259,7 +272,7 @@ fi
       const command = quoteCommand([node, self, 'trace', event === 'Stop' ? config : emptyConfig, evidence, String(outerMs), event]);
       return [event, [{ hooks: [{ type: 'command', command, timeout: Math.ceil(outerMs / 1000) }] }]];
     }));
-    write(join(home, '.claude/settings.json'), { hooks, permissions: { allow: ['Bash'] } });
+    write(join(home, '.claude/settings.json'), { hooks, permissions: claudeFixturePermissions(replies) });
     const stub = await startStubModel({ runDir: dir, replies });
     const release = owner.onAbort(() => { void stub.stop(); });
     const terminal = privateTmux({ root: dir, label, owner, log });
@@ -310,7 +323,7 @@ fi
     const version = await owner.run(executable, ['--version'], { cwd: work, env: { PATH: '/usr/bin:/bin', HOME: root }, timeout: 10000 });
     need(version.code === 0 && version.stdout.trim().length > 0, 'could not identify Claude Code');
     write(join(root, 'candidate.json'), { source, platform: process.platform, harness: 'claude-code', version: version.stdout.trim(),
-      mode: 'interactive', configSha256: digest(readFileSync(config)), launcherSha256: digest(readFileSync(relayPath)),
+      mode: 'interactive', permissionMode, configSha256: digest(readFileSync(config)), launcherSha256: digest(readFileSync(relayPath)),
       nodeVersion: process.version, outerMs, scenario });
     const answerTool = bash(receiverScript, 'Read and answer the addressed question');
     const subsequent = scenario === 'competing-guard' ? [{ text: 'Mandatory stop handled' }, { text: 'Later turn complete' }, answerTool,

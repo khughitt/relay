@@ -196,7 +196,11 @@ libraries, a small fixture user database, and the evidence directory
 available. It supplies its own proc and temporary directories and clears
 the environment before launch. The harness and its isolated home cannot
 see the host's Claude managed settings. The stub only listens on loopback.
-The outer limit is 180 seconds including forced cleanup.
+The private Claude settings start in Manual permission mode and approve
+the exact Bash commands scripted for that session's fixture. The loopback
+stub has no server-side action reviewer for Auto mode. Results apply to
+the recorded permission mode. The outer limit is 180 seconds including
+forced cleanup.
 
 The `delivery` case starts two interactive Claude Code sessions in private
 tmux servers with disposable service state. The recipient pauses inside
