@@ -264,3 +264,17 @@ test('the addressed pilot uses Manual mode and approves only its recorded fixtur
     { text: 'Unrelated work complete' }, { error: 400 }];
   assert.deepEqual(claudeFixturePermissions(replies), { defaultMode: 'default', allow: [`Bash(${command})`] });
 });
+
+test('the addressed pilot waits for the native SessionStart and exact published process', async () => {
+  const { claudeSessionReady } = await import('../scripts/hook-qualification/probes/addressed.mjs');
+  const pane = '────────────────────────\n❯\u00a0\n────────────────────────';
+  const process = { platform: 'linux', host: 'fixture', bootId: 'boot', pid: 36, start: '123' };
+  const event = { label: 'recipient', session: 'claude-code:fixture', event: 'SessionStart',
+    handle: process, finished: { status: 0 } };
+  const agents = { [event.session]: { process } };
+  assert.equal(claudeSessionReady(pane, 'recipient', [{ ...event, finished: null }], agents), false);
+  assert.equal(claudeSessionReady(pane, 'recipient', [event], {}), false);
+  assert.equal(claudeSessionReady(pane, 'recipient', [event], { [event.session]: { process: { ...process, start: '124' } } }), false);
+  assert.equal(claudeSessionReady(pane, 'sender', [event], agents), false);
+  assert.equal(claudeSessionReady(pane, 'recipient', [event], agents), true);
+});

@@ -77,7 +77,7 @@ export function judgeAddressed({ pausedAt, submitted, stops, requests, received,
 }
 
 /** A wrapper run by the native harness. Its input observation precedes relay processing. */
-function trace(/** @type {string} */ config, /** @type {string} */ evidence, /** @type {string} */ outerMs, /** @type {string} */ event) {
+function trace(/** @type {string} */ config, /** @type {string} */ evidence, /** @type {string} */ outerMs, /** @type {string} */ event, /** @type {string} */ label) {
   const raw = readFileSync(0, 'utf8'), payload = JSON.parse(raw), key = join(evidence, randomUUID());
   const pid = adapterFor('claude-code').resolveSessionPid();
   let handle = null;
@@ -85,7 +85,7 @@ function trace(/** @type {string} */ config, /** @type {string} */ evidence, /**
     try { handle = createProcessOps().handleOf(pid); } catch { /* The trace records the missing binding below. */ }
   }
   const recorded = process.env.RELAY_PILOT_HIDE_STOP !== '1' || event !== 'Stop';
-  if (recorded) write(`${key}.start.json`, { event, session: `claude-code:${payload.session_id}`, handle,
+  if (recorded) write(`${key}.start.json`, { event, label, session: `claude-code:${payload.session_id}`, handle,
     retry: payload.stop_hook_active ?? null, started: Date.now() });
   const env = { PATH: process.env.PATH, HOME: process.env.HOME, USER: process.env.USER,
     CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
@@ -104,6 +104,17 @@ function trace(/** @type {string} */ config, /** @type {string} */ evidence, /**
 /** @param {string} pane */
 export function claudePromptReady(pane) {
   return /^─{8,}[ \t]*\r?\n❯[^\S\r\n]*\r?\n─{8,}[ \t]*$/mu.test(pane);
+}
+
+/**
+ * @param {string} pane @param {string} label
+ * @param {{event:string, label:string, session:string, handle:import('../../../src/types.js').Handle|null, finished:{status:number|null}|null}[]} events
+ * @param {Record<string, {process:import('../../../src/types.js').Handle|null}>} agents
+ */
+export function claudeSessionReady(pane, label, events, agents) {
+  return claudePromptReady(pane) && events.some((event) =>
+    event.label === label && event.event === 'SessionStart' && event.finished?.status === 0
+    && event.handle !== null && isDeepStrictEqual(agents[event.session]?.process, event.handle));
 }
 
 const quoteCommand = (/** @type {string[]} */ words) => words.map(shellQuote).join(' ');
@@ -269,7 +280,7 @@ fi
     mkdirSync(dir, { mode: 0o700 });
     if (resume === null) seedClaudeHome(home, work);
     const hooks = Object.fromEntries(['SessionStart', 'UserPromptSubmit', 'Stop', 'SessionEnd'].map((event) => {
-      const command = quoteCommand([node, self, 'trace', event === 'Stop' ? config : emptyConfig, evidence, String(outerMs), event]);
+      const command = quoteCommand([node, self, 'trace', event === 'Stop' ? config : emptyConfig, evidence, String(outerMs), event, label]);
       return [event, [{ hooks: [{ type: 'command', command, timeout: Math.ceil(outerMs / 1000) }] }]];
     }));
     write(join(home, '.claude/settings.json'), { hooks, permissions: claudeFixturePermissions(replies) });
@@ -288,7 +299,8 @@ fi
     await terminal.start(quoteCommand(['env', '-i', ...Object.entries(env).map(([k, v]) => `${k}=${v}`), executable,
       '--setting-sources', 'user', '--model', 'claude-haiku-5-5', ...(resume === null ? [] : ['--resume', resume]),
       '--debug', 'hooks', '--debug-file', join(dir, 'native-debug.log')]), work);
-    await terminal.waitFor(`${label} prompt ready`, async () => claudePromptReady(await terminal.pane()), 30000);
+    await terminal.waitFor(`${label} composer and published SessionStart`, async () =>
+      claudeSessionReady(await terminal.pane(), label, readStops(), (await registry())?.agents ?? {}), 30000);
     return result;
   }
   const readStops = () => readdirSync(evidence).filter((name) => name.endsWith('.start.json')).map((name) => {
@@ -515,7 +527,7 @@ grep -q NOT_FOUND ${path}`;
 
 if (process.argv[1] && realpathSync(process.argv[1]) === self) {
   const [mode, ...args] = process.argv.slice(2);
-  if (mode === 'trace') trace(args[0], args[1], args[2], args[3]);
+  if (mode === 'trace') trace(args[0], args[1], args[2], args[3], args[4]);
   else if (mode === 'preflight') {
     try { process.stdout.write(`${JSON.stringify(await preflight())}\n`); }
     catch (error) { process.stderr.write(`${error instanceof Error ? error.message : error}\n`); process.exitCode = 1; }
