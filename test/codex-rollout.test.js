@@ -105,3 +105,13 @@ test('turnFields validates the model, effort and timestamp', () => {
   assert.throws(() => parse(record('turn_context', { model: 'm', effort: 3 })), { code: 'INVALID_ROLLOUT' });
   assert.throws(() => parse(turnContext('m', '2026-10-17T10:00:00+02:00')), { code: 'INVALID_ROLLOUT' });
 });
+
+import {exceptionBytes, exceptionCases} from './helpers/hq-exceptions.js';
+for (const c of exceptionCases('codex-model')) test(c.id + ' rollout', t => {
+  const store = tempStore(t);
+  const file = store.day(dayOf(c.input.thread, 'UTC'), c.input.thread,
+    exceptionBytes(c).toString().trimEnd().split('\n'));
+  assert.equal(firstRecord(file).payload.id, c.input.thread);
+  const {model, effort, at} = turnFields(lastTurnContext(file).record);
+  assert.deepEqual({model, effort, at}, {model: c.expected.recordModel, effort: c.expected.recordEffort, at: c.expected.at});
+});

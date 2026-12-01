@@ -331,3 +331,12 @@ test('classifyConversation propagates DEADLINE_EXCEEDED before stat, importSqlit
     importSqlite: async () => ({ DatabaseSync: class { constructor() { throw new Error('unexpected open'); } } }),
   }), { code: 'DEADLINE_EXCEEDED' });
 });
+
+import {exceptionBytes, exceptionCases} from './helpers/hq-exceptions.js';
+for (const c of exceptionCases('agy-classification')) test(c.id, async t => {
+  const {conversation} = c.input;
+  const {database} = agyStore(t, {conversation});
+  fs.writeFileSync(database, exceptionBytes(c));
+  const result = await classifyConversation(database, {conversation});
+  assert.deepEqual({kind: result.kind, rootConversationId: result.rootConversationId ?? null}, c.expected);
+});

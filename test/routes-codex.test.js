@@ -18,3 +18,16 @@ test('Codex translation refuses unsupported forms and public bounds without part
 test('multiple questions use stable IDs even when prompts are equal',()=>{
  const p={...params,questions:[params.questions[0],{...params.questions[0],id:'second'}]},q=translated(p),items=[...owner.items,{relayId:'q2',nativeId:'second'}];assert.deepEqual(q.body.items.map(i=>i.id),['q1','q2']);assert.deepEqual(mod.nativeAnswers(q,answerMessage(q,{values:{q1:{type:'choice',optionIds:['o1']},q2:{type:'choice',optionIds:['o2']}}}).body,items),{answers:{'color-id':{answers:['Blue']},second:{answers:['Red']}}});
 });
+
+import {exceptionBytes, exceptionCases} from './helpers/hq-exceptions.js';
+for (const c of exceptionCases('codex-route')) test(c.id, () => {
+  const request = JSON.parse(exceptionBytes(c))[c.input.index];
+  if (!c.expected.accepted) {
+    assert.throws(() => translated(request), {code: 'UNSUPPORTED_FORM'});
+    return;
+  }
+  const q = translated(request), item = q.body.items[0];
+  const answer = answerMessage(q, {values: {[item.id]: {type: 'choice', optionIds: [item.options[c.input.option].id]}}});
+  const mapping = [{relayId: item.id, nativeId: request.questions[0].id}];
+  assert.deepEqual({accepted: true, callId: q.body.native.callId, answer: mod.nativeAnswers(q, answer.body, mapping)}, c.expected);
+});

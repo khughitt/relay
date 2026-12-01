@@ -21,3 +21,11 @@ test('evidence refuses wrong version, altered pins, malformed/symlink files and 
 test('pinned evidence admits only the accepted active-waiting detected residual',{skip:!process.env.RELAY_CODEX_TEST_BIN},async()=>{
  assert.equal(typeof mod.validateEvidence,'function');assert.deepEqual(await mod.validateEvidence({...cfg,evidence:resolve('docs/evidence/codex-question-0.166.0.json'),bin:process.env.RELAY_CODEX_TEST_BIN}),{version:'0.166.0',blockingBuiltinImpliesPlan:true,gate7Passed:false});
 });
+
+import {exceptionBytes, exceptionCases} from './helpers/hq-exceptions.js';
+for (const c of exceptionCases('codex-initialize')) test(c.id, () => {
+  const response = JSON.parse(exceptionBytes(c))[c.input.index];
+  const initialize = () => mod.validateInitialize(response, {...cfg, home: c.input.home});
+  if (c.expected.accepted) assert.doesNotThrow(initialize);
+  else assert.throws(initialize, /CODEX_/);
+});
