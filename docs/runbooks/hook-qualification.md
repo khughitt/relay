@@ -323,7 +323,10 @@ Familiar must also have recorded
 the recipient as an owned Claude Code session in its private state, and
 harness-state-refresh must have left its `local/harness-state.lock` record in the
 case's hq clone. In `donor-delivery` the recipient's retry Stop finishes before
-the service restarts, so its addressed guard never meets a stopped service. A native run
+the service restarts, so its addressed guard never meets a stopped service.
+Every donor competing case ends its sessions only after the recipient's retry
+Stop that follows the later delivery has finished, so cleanup never interrupts
+an owner command mid-hook. A native run
 needs the applicable host-use grant. The refresh policy and the claim guard's
 own decisions keep their owner replay evidence: hq's donor policy equivalence
 and the Tasks hook replay.

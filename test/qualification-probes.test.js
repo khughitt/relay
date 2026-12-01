@@ -418,6 +418,23 @@ test('a Stop trace keeps relay diagnostics and drops only the refusal reason rel
   assert.equal(relayDiagnostics(`${'x'.repeat(900)}\n`.repeat(30), { decision: 'allow' }, 0).length, 20, 'bounded');
 });
 
+test('a judged competing case ends only after the recipient retry Stop that follows the later delivery finishes', async () => {
+  const { laterRetryFinished, waitsForLaterRetry } = await load('addressed.mjs');
+  assert.equal(waitsForLaterRetry(true, undefined), true, 'plain donor-competing judges every recipient Stop');
+  assert.equal(waitsForLaterRetry(true, 'service-late'), true);
+  assert.equal(waitsForLaterRetry(false, 'service-late'), true);
+  assert.equal(waitsForLaterRetry(false, undefined), false, 'the one-guard competing case is unchanged');
+  const r = 'claude-code:recipient';
+  const stop = (/** @type {number} */ started, /** @type {boolean} */ retry, /** @type {number|null} */ finished, session = r) =>
+    ({ session, event: 'Stop', retry, started, finished: finished === null ? null : { finished } });
+  const denied = stop(10, false, 11), retried = stop(12, true, 13), delivered = stop(20, false, 21);
+  assert.equal(laterRetryFinished([denied, retried, delivered], r, 0), false, 'no retry after the delivery yet');
+  assert.equal(laterRetryFinished([denied, retried, delivered, stop(22, true, null)], r, 0), false, 'a running retry is not finished');
+  assert.equal(laterRetryFinished([denied, retried, delivered, stop(22, true, 23)], r, 0), true);
+  assert.equal(laterRetryFinished([denied, retried, delivered, stop(22, true, 23, 'claude-code:sender')], r, 0), false, 'another session');
+  assert.equal(laterRetryFinished([denied, retried], r, 0), false, 'no later Stop');
+});
+
 test('only the wired Stop carries the run binding; the other native events keep the pilot budget', async () => {
   const { hookOuterMs } = await load('addressed.mjs');
   assert.equal(hookOuterMs('Stop', 600000), 600000, 'the donor Stop carries the deployed binding');

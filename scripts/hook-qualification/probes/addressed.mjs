@@ -237,6 +237,25 @@ const donorFlows = /** @type {Record<string, string>} */ ({
 export const donorCases = Object.keys(donorFlows);
 
 /**
+ * Whether a competing case judges every recipient Stop, and so must not end its sessions before
+ * the retry Stop after the later delivery finishes: every donor case and every addressed fault.
+ * @param {boolean} donor @param {string|undefined} fault
+ */
+export const waitsForLaterRetry = (donor, fault) => donor || fault !== undefined;
+
+/**
+ * True once the session's second ordinary Stop since `since` has finished and a retry Stop that
+ * started after it has finished too.
+ * @param {any[]} stops @param {string|null} session @param {number} since
+ */
+export function laterRetryFinished(stops, session, since) {
+  const own = stops.filter((stop) => stop.session === session && stop.event === 'Stop');
+  const later = own.filter((stop) => stop.retry === false && stop.finished && stop.started >= since)
+    .sort((x, y) => x.started - y.started)[1];
+  return !!later && own.some((stop) => stop.retry === true && stop.finished && stop.started >= later.finished.finished);
+}
+
+/**
  * The outer budget each wired native event gets. Stop carries the run's binding (the deployed
  * 600 s for a donor case); the other events keep the pilot's own 20 s, inside relay's SessionEnd limit.
  * @param {string} event @param {number} stopOuterMs
@@ -718,11 +737,9 @@ grep -q NOT_FOUND ${path}`;
         write(file('local-recovery.json'), { pending: pending.entry.id, taken: replay.entry.id, seq: replay.entry.seq });
         casePassed = true;
       } else if (flow === 'competing-guard') {
-        if (competingFault !== undefined) await r.terminal.waitFor('later recipient Stop and retry recorded', () => {
-          const later = natural(rId, saved.updatedAt)[1];
-          return later && readStops().some((stop) => stop.session === rId && stop.event === 'Stop' && stop.retry === true
-            && stop.started >= later.finished.finished && stop.finished);
-        }, 30000);
+        // The donor's retry Stop runs three owner commands: cleanup must not end it mid-hook.
+        if (waitsForLaterRetry(donor !== null, competingFault)) await r.terminal.waitFor('later recipient Stop and retry recorded',
+          () => laterRetryFinished(readStops(), rId, saved.updatedAt), 30000);
         casePassed = !!entry('received.json') && !!entry('answered.json');
       } else {
         await sender.terminal.waitFor('first take persisted with output discarded', () => existsSync(file('output-dropped')), 30000);
