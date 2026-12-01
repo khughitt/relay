@@ -8,6 +8,10 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveExecutable } from '../src/executable.js';
 import { CANDIDATE_HOOK_PATH, renderCandidate, selectPrograms } from '../scripts/hook-qualification/candidate-config.mjs';
+import { ADDRESSED_MARKER, ADDRESSED_WORK_SHA256 } from '../scripts/hook-qualification/fixture-programs.mjs';
+import { judge } from '../scripts/hook-qualification/judge.mjs';
+
+const workload = JSON.parse(readFileSync(new URL('../scripts/hook-qualification/workload.json', import.meta.url), 'utf8'));
 
 const runner = fileURLToPath(new URL('../scripts/hook-qualification/run.mjs', import.meta.url));
 const subscriber = (name, command, over = {}) => ({ name, role: 'observer', registry: 'occurrence', kinds: ['session-start'], argv: [command], timeoutMs: 1000, ...over });
@@ -141,4 +145,116 @@ await import(${JSON.stringify(new URL('../bin/relay.js', import.meta.url).href)}
   const paths = readFileSync(log, 'utf8').trim().split('\n');
   assert.equal(paths.length, 4 + conditions.concurrent.candidate.length + 4);
   assert.deepEqual([...new Set(paths)], [CANDIDATE_HOOK_PATH]);
+});
+
+test('the addressed stand-in is selected as relay from the fixture, and a substitute relay is refused', async (t) => {
+  const f = prepared(t);
+  const addressed = { name: 'addressed-delivery', role: 'guard', kinds: ['turn-end'], harnesses: ['claude-code'], nativeEvents: ['Stop'], argv: ['relay', 'addressed', 'stop'], timeoutMs: 750, purpose: 'addressed-delivery' };
+  assert.deepEqual(await f.select(f.config(addressed)), { 'addressed-delivery': { path: join(f.fixtureBin, 'relay'), sha256: f.programs.relay.sha256, work: ADDRESSED_WORK_SHA256 } });
+  const decoys = join(f.root, 'decoys');
+  mkdirSync(decoys); writeFileSync(join(decoys, 'relay'), readFileSync(join(f.fixtureBin, 'relay')), { mode: 0o755 });
+  await assert.rejects(f.select({ ...f.config(addressed), searchPath: [decoys, ...f.searchPath] }), { message: `candidate subscriber addressed-delivery selects ${join(decoys, 'relay')}, not the prepared program` });
+  writeFileSync(join(f.workBin, 'relay'), readFileSync(join(f.fixtureBin, 'relay')), { mode: 0o755 });
+  await assert.rejects(f.select(f.config(addressed)), { message: /selects .*work\/bin\/relay, not the prepared program/ });
+});
+
+test('the addressed stand-in runs only as relay addressed stop and marks its one note', onLinux, (t) => {
+  const f = prepared(t), notes = join(f.root, 'notes');
+  const run = (...args) => spawnSync(join(f.fixtureBin, 'relay'), args, { input: '{}', encoding: 'utf8', env: { PATH: '/usr/bin:/bin', RELAY_PILOT_PPID_FILE: notes } });
+  for (const bad of [[], ['addressed'], ['addressed', 'stop', 'x'], ['stop', 'addressed']]) assert.equal(run(...bad).status, 64, bad.join(' '));
+  assert.equal(existsSync(notes), false, 'a refused invocation notes nothing');
+  const r = run('addressed', 'stop');
+  assert.deepEqual([r.status, r.stdout], [0, '{"decision":"allow"}']);
+  const lines = readFileSync(notes, 'utf8').trim().split('\n');
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], new RegExp(`^${ADDRESSED_MARKER} \\d+ `));
+});
+
+// A relayed Claude Code Stop route against a test-owned stand-in for the deployed relay, which runs
+// its schema-2 subscribers by name from PATH, as the deployed relay does.
+const DEPLOYED_RELAY = `import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+const input = readFileSync(0);
+const config = JSON.parse(readFileSync(process.argv[process.argv.indexOf('--subscribers') + 1], 'utf8'));
+if (config.schema !== 2) { process.stderr.write('deployed stand-in reads schema 2\\n'); process.exit(2); }
+for (const s of config.subscribers) if (spawnSync(s.argv[0], s.argv.slice(1), { input, stdio: ['pipe', 'ignore', 'inherit'] }).status !== 0) process.exit(1);
+`;
+const stopSubscriber = (name, command, over = {}) => ({ name, role: 'observer', registry: 'snapshot', harnesses: ['claude-code'], kinds: ['turn-end'], argv: [command], timeoutMs: 1000, ...over });
+const addressedGuard = { name: 'addressed-delivery', role: 'guard', harnesses: ['claude-code'], kinds: ['turn-end'], nativeEvents: ['Stop'], argv: ['relay', 'addressed', 'stop'], timeoutMs: 750, purpose: 'addressed-delivery' };
+const donorStandIns = [stopSubscriber('familiar', 'relay-fixture-observer'), stopSubscriber('tasks-claim-guard', 'relay-fixture-guard', { role: 'guard', registry: undefined }),
+  stopSubscriber('harness-state-refresh', 'relay-fixture-observer', { registry: 'occurrence' })];
+function stopRoute(f, { subscribers = [...donorStandIns, addressedGuard], declare = true, deployedSchema = 2 } = {}) {
+  const config = join(f.root, 'fixture', 'config'), out = join(f.root, 'out'), deployed = join(f.root, 'deployed');
+  const write = (file, value) => { writeFileSync(file, `${JSON.stringify(value)}\n`, { mode: 0o600 }); return createHash('sha256').update(readFileSync(file)).digest('hex'); };
+  for (const dir of ['bin', 'src']) mkdirSync(join(deployed, dir), { recursive: true });
+  writeFileSync(join(deployed, 'package.json'), '{"type":"module","version":"0.0.0-stand-in"}\n');
+  writeFileSync(join(deployed, 'bin', 'relay.js'), DEPLOYED_RELAY);
+  writeFileSync(join(deployed, 'src', 'index.js'), 'export {};\n');
+  const fileList = ['package.json', 'bin/relay.js', 'src/index.js'].map((p) => `${createHash('sha256').update(readFileSync(join(deployed, p))).digest('hex')}  ${p}\n`).join('');
+  writeFileSync(join(f.root, 'deployed-files.sha256'), fileList);
+  const deployedConfig = { schema: deployedSchema, ...(deployedSchema === 3 ? { searchPath: ['/usr/bin'] } : {}), subscribers: [stopSubscriber('familiar', 'relay-fixture-observer')] };
+  const configSha256 = write(join(config, 'deployed-stop.json'), deployedConfig);
+  write(join(config, 'deployed-empty.json'), { schema: 2, subscribers: [] });
+  write(join(config, 'candidate-empty.json'), { schema: 3, searchPath: [], subscribers: [] });
+  const candidateSha256 = write(join(config, 'candidate-stop.json'), template({ subscribers }));
+  const native = (name, migrates = true) => ({ name, role: 'native', migrates, fixture: 'relay-fixture-native',
+    argv: ['/bin/sh', '-c', `${migrates ? '' : 'RELAY_PILOT_PPID_FILE=/dev/null '}'@FIXTURE@/bin/relay-fixture-native'`] });
+  write(join(f.root, 'set.json'), { schema: 1, host: 'h', manifests: [{ schema: 1, host: 'h', harness: 'claude-code', version: '0.0.0', mode: 'interactive', event: 'Stop',
+    baselineKind: 'deployed-relay-plus-native', settings: { commit: 'synthetic', path: 'synthetic', blob: 'synthetic' }, inventory: { relayedEvents: ['Stop'] },
+    schedule: { kind: 'parallel', evidence: 'synthetic' }, fixture: 'fixture',
+    deployed: { version: '0.0.0-stand-in', relayEntry: join(deployed, 'bin', 'relay.js'), packageSha256: createHash('sha256').update(fileList).digest('hex'), configSha256,
+      config: 'deployed-stop.json', fileList: 'deployed-files.sha256', outerMs: 600000 },
+    candidate: { config: 'candidate-stop.json', configSha256: candidateSha256 }, ...(declare ? { candidateOnly: 'candidate:addressed-delivery' } : {}),
+    branches: [native('claim-guard'), native('harness-state-refresh'), { name: 'deployed-relay', role: 'deployed-relay',
+      argv: ['/bin/sh', '-c', "'@NODE@' '@DEPLOYED@' hook --harness claude-code --outer-ms 600000 --subscribers '@CONFIG@/deployed-stop.json' Stop"] }, native('turn-pause', false)],
+    replacementMap: [{ invocation: 'familiar', baseline: 'deployed-relay:familiar', candidate: 'candidate:familiar' },
+      { invocation: 'claim-guard', baseline: 'claim-guard', candidate: 'candidate:tasks-claim-guard' },
+      { invocation: 'harness-state-refresh', baseline: 'harness-state-refresh', candidate: 'candidate:harness-state-refresh' }],
+    payload: { session_id: 'qualification-Stop', hook_event_name: 'Stop', stop_hook_active: false }, noSubscriber: { deployed: 'deployed-empty.json', candidate: 'candidate-empty.json' } }] });
+  const r = spawnSync(process.execPath, [runner, '--candidate', fileURLToPath(new URL('..', import.meta.url)), '--baseline-manifest', join(f.root, 'set.json'),
+    '--workload', fileURLToPath(new URL('../scripts/hook-qualification/workload.json', import.meta.url)), '--output', out, '--pilot'],
+  { encoding: 'utf8', env: { PATH: '/usr/bin:/bin', HOME: f.root, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
+  return { r, result: join(out, 'claude-code-Stop', `${process.version}-pilot.json`), state: join(out, 'claude-code-Stop', `${process.version}-pilot`, 'state') };
+}
+
+test('a declared addressed guard runs once in every timed candidate sample and never in the baseline', onLinux, (t) => {
+  const f = prepared(t);
+  const { r, result } = stopRoute(f);
+  assert.equal(existsSync(result), true, r.stdout + r.stderr);
+  const value = JSON.parse(readFileSync(result, 'utf8'));
+  assert.match(r.stdout, /pilot: every condition ran once and cleaned up/, r.stdout);
+  for (const name of ['warm', 'cold', 'concurrent']) {
+    for (const s of value.conditions[name].candidate) assert.deepEqual([s.ok, s.invocations, s.addressedInvocations], [true, 4, 1], `${name} candidate`);
+    for (const s of value.conditions[name].baseline) assert.deepEqual([s.ok, s.invocations, s.addressedInvocations], [true, 3, 0], `${name} baseline`);
+  }
+  assert.deepEqual(value.addition, { invocation: 'candidate:addressed-delivery', subscriber: 'addressed-delivery', program: join(f.fixtureBin, 'relay'), sha256: f.programs.relay.sha256, work: ADDRESSED_WORK_SHA256 });
+  assert.equal(value.fixtures.candidate['candidate:addressed-delivery'], ADDRESSED_WORK_SHA256);
+  assert.equal(value.manifest.candidateOnly, 'candidate:addressed-delivery');
+  // The failure probes keep replacing a retained subscriber.
+  assert.deepEqual(value.conditions.missing.map((s) => [s.ok, s.observed, s.fallback]), [[true, 'allow', false]]);
+  assert.deepEqual(value.conditions.timeout.map((s) => s.cleanup), ['complete']);
+  // One host's pilot never qualifies; its judge names the missing results, not the addition.
+  const verdict = judge([value], workload);
+  assert.equal(verdict.passed, false);
+  assert.match(verdict.failures.join('\n'), /two hosts/);
+  assert.doesNotMatch(verdict.failures.join('\n'), /addition|addressed|fixture work/);
+});
+
+test('the runner refuses an addition it cannot account for before any condition runs', onLinux, async (t) => {
+  const cases = [
+    [{ declare: false }, /unmapped candidate:addressed-delivery/],
+    [{ subscribers: donorStandIns }, /the candidate config has no subscriber addressed-delivery/],
+    [{ subscribers: [{ ...addressedGuard, timeoutMs: 750 }, donorStandIns[0], { ...donorStandIns[1], role: 'observer', registry: 'snapshot' }, donorStandIns[2]] }, /failure probes would replace the addressed guard/],
+    [{ deployedSchema: 3 }, /deployed subscriber config of schema 3/],
+  ];
+  for (const [options, pattern] of cases) {
+    await t.test(String(pattern), (tt) => {
+      const f = prepared(tt);
+      const { r, result, state } = stopRoute(f, options);
+      assert.equal(r.status, 1, r.stdout + r.stderr);
+      assert.match(r.stderr, pattern);
+      assert.equal(existsSync(result), false);
+      assert.equal(existsSync(state), false, 'no condition ran');
+    });
+  }
 });

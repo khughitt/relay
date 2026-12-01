@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { judge, qualifiedRows } from '../scripts/hook-qualification/judge.mjs';
+import { ADDRESSED_WORK_SHA256 } from '../scripts/hook-qualification/fixture-programs.mjs';
 import { parseQualification } from '../src/install/qualification.js';
 import { COMMIT, DIGEST, qualificationFor } from './helpers/qualification.js';
 
@@ -120,6 +121,67 @@ test('the judge refuses incomplete, mismatched or unsound evidence', () => {
     assert.equal(verdict.passed, false, name);
     assert.match(verdict.failures.join('\n'), message, name);
   }
+});
+
+// The relayed Stop route with the addressed guard declared as candidate-only work: three paired
+// invocations, the addition's own work on the candidate, and its per-sample observations.
+const ADDITION = 'candidate:addressed-delivery', ADDRESSED_PROGRAM = 'd'.repeat(64);
+function stopResult(host, runtime) {
+  const r = result(host, runtime);
+  r.route = { ...r.route, event: 'Stop' };
+  r.manifest = { ...r.manifest, event: 'Stop', candidateOnly: ADDITION, replacementMap: [
+    { invocation: 'familiar', baseline: 'deployed-relay:familiar', candidate: 'candidate:familiar' },
+    { invocation: 'claim-guard', baseline: 'claim-guard', candidate: 'candidate:tasks-claim-guard' },
+    { invocation: 'harness-state-refresh', baseline: 'turn-pause', candidate: 'candidate:harness-state-refresh' }] };
+  r.workLists = { baseline: ['deployed-relay:familiar', 'claim-guard', 'turn-pause'],
+    candidate: ['candidate:familiar', 'candidate:tasks-claim-guard', 'candidate:harness-state-refresh', ADDITION] };
+  r.fixtures = { baseline: { 'deployed-relay:familiar': SCRIPT, 'claim-guard': SCRIPT, 'turn-pause': SCRIPT },
+    candidate: { 'candidate:familiar': SCRIPT, 'candidate:tasks-claim-guard': SCRIPT, 'candidate:harness-state-refresh': SCRIPT, [ADDITION]: ADDRESSED_WORK_SHA256 } };
+  r.addition = { invocation: ADDITION, subscriber: 'addressed-delivery', program: '/f/fixture/bin/relay', sha256: ADDRESSED_PROGRAM, work: ADDRESSED_WORK_SHA256 };
+  for (const name of ['warm', 'cold', 'concurrent']) {
+    for (const s of r.conditions[name].baseline) s.addressedInvocations = 0;
+    for (const s of r.conditions[name].candidate) Object.assign(s, { invocations: 4, addressedInvocations: 1 });
+  }
+  return r;
+}
+const stopPair = () => ['host-a', 'host-b'].flatMap((host) => ['v22.23.2', 'v26.5.0'].map((runtime) => stopResult(host, runtime)));
+const stopFailing = (mutate) => { const samples = stopPair(); mutate(samples); return judge(samples, workload); };
+
+test('a declared addition passes when its own work and one run per candidate sample are in the evidence', () => {
+  const verdict = judge(stopPair(), workload);
+  assert.deepEqual(verdict.failures, []);
+  assert.equal(verdict.passed, true);
+  // The control: the unchanged equal-work comparison still passes beside it.
+  assert.equal(judge(completePair(), workload).passed, true);
+});
+
+test('the judge refuses addition evidence that is absent, doubled, mismatched or on the baseline', () => {
+  const cases = [
+    [(s) => { delete s[1].addition; }, /candidate-only .* evidence/],
+    [(s) => { s[2].addition.work = SCRIPT; }, /candidate-only .* not the addressed stand-in/],
+    [(s) => { s[0].fixtures.candidate[ADDITION] = SCRIPT; }, /candidate-only .* not the addressed stand-in/],
+    [(s) => { delete s[0].fixtures.candidate[ADDITION]; }, /candidate-only .* not the addressed stand-in/],
+    [(s) => { s[3].addition.sha256 = 'e'.repeat(64); }, /addition metadata differs/],
+    [(s) => { delete s[3].manifest.candidateOnly; s[3].workLists.candidate.pop(); delete s[3].addition; }, /addition metadata differs/],
+    [(s) => { delete s[0].conditions.warm.candidate[4].addressedInvocations; }, /warm candidate sample .* addressed guard 0|warm candidate .*addressed/],
+    [(s) => { s[1].conditions.cold.candidate[3].addressedInvocations = 0; }, /cold candidate .*addressed/],
+    [(s) => { s[1].conditions.concurrent.candidate[9].addressedInvocations = 2; }, /concurrent candidate .*addressed/],
+    [(s) => { s[2].conditions.warm.baseline[0].addressedInvocations = 1; }, /warm baseline .*addressed/],
+    [(s) => { delete s[2].conditions.cold.baseline[0].addressedInvocations; }, /cold baseline .*addressed/],
+    [(s) => { s[0].fixtures.candidate['candidate:tasks-claim-guard'] = 'e'.repeat(64); }, /claim-guard runs different fixture work/],
+    [(s) => { s[0].workLists.candidate.push(ADDITION); }, /candidate work does not match/],
+  ];
+  for (const [mutate, pattern] of cases) {
+    const verdict = stopFailing(mutate);
+    assert.equal(verdict.passed, false, String(pattern));
+    assert.match(verdict.failures.join('\n'), pattern);
+  }
+  // The extra guard's overhead is charged to the candidate against the unchanged gates.
+  const slow = stopFailing((s) => { for (const x of s[0].conditions.warm.candidate) x.elapsedMs = 100 + q.conditions.warm.bounds.p95DeltaMs + 1; });
+  assert.match(slow.failures.join('\n'), /warm p95 delta 101\.0 > 100 ms/);
+  const incomplete = stopFailing((s) => { s.pop(); });
+  assert.equal(incomplete.complete, false);
+  assert.match(incomplete.failures.join('\n'), /host-b needs a Node 22 and a development runtime run/);
 });
 
 test('the native-only comparator for a newly transported route needs no deployed relay', () => {

@@ -10,6 +10,7 @@ import { appendFileSync, mkdirSync, readFileSync, readdirSync, realpathSync, wri
 import { basename, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
+import { candidateAddition } from './baseline.mjs';
 import { commandWords } from './hook-settings.mjs';
 
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
@@ -217,6 +218,8 @@ const same = (left, right) => JSON.stringify([...left].sort()) === JSON.stringif
 export function mapSelection({ manifest, baselineRun, candidateRun, event }) {
   const set = readJson(manifest), route = (set.manifests ?? [set]).find((item) => item.event === event);
   requireThat(route, `${manifest}: no ${event} manifest`);
+  // A declared addition runs inside the candidate relay's own entry, so it adds no settings entry.
+  const candidateOnly = candidateAddition(route);
   const entries = (run) => (readJson(join(run, 'expected-entries.json'))[event] ?? []).map((item) => ({
     name: entryName(item), timeout: item.timeout ?? null, matcher: item.matcher ?? null, command: item.command }));
   const baseline = entries(baselineRun), candidate = entries(candidateRun);
@@ -236,7 +239,7 @@ export function mapSelection({ manifest, baselineRun, candidateRun, event }) {
       && ['command', 'matcher', 'timeout'].every((key) => isDeepStrictEqual(before[0][key], after[0][key]));
   });
   const candidateGood = same(candidate.map((entry) => entry.name), ['relay', ...retained]) && retainedGood;
-  return { ok: baselineGood && candidateGood,
+  return { ok: baselineGood && candidateGood, candidateOnly,
     baseline: { entries: baseline, mapping, ok: baselineGood },
     candidate: { entries: candidate, expected: ['relay', ...retained], ok: candidateGood } };
 }
@@ -277,6 +280,7 @@ async function main() {
     const mapping = Object.entries(report.baseline.mapping).map(([name, branches]) => `${name}=${branches.join(',')}`).join(' ');
     process.stdout.write(`${event} baseline: entries ${JSON.stringify(report.baseline.entries)} -> branches ${mapping} ${report.baseline.ok ? 'PASS' : 'FAIL'}\n`);
     process.stdout.write(`${event} candidate: entries ${JSON.stringify(report.candidate.entries)} -> candidate relay + retained ${JSON.stringify(report.candidate.expected)} ${report.candidate.ok ? 'PASS' : 'FAIL'}\n`);
+    if (report.candidateOnly !== null) process.stdout.write(`${event} candidate-only: ${report.candidateOnly} inside the candidate relay\n`);
     return report.ok ? 0 : 1;
   }
   throw new Error('expected prepare, run, verdict, map or record');

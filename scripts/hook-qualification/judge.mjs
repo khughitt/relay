@@ -14,6 +14,7 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { statistics } from './statistics.mjs';
 import { validateManifest, checkRetainedWork } from './baseline.mjs';
+import { ADDRESSED_WORK_SHA256 } from './fixture-programs.mjs';
 import { qualificationRows, qualifyBinding } from '../../src/install/qualification.js';
 
 /** @param {string} runtime */
@@ -55,6 +56,10 @@ export function judge(samples, workload) {
     const majors = samples.filter((r) => r.host === host).map((r) => major(r.runtime));
     if (!majors.includes(q.runtimes.floorMajor) || !majors.some((m) => Number.isFinite(m) && m !== q.runtimes.floorMajor)) incomplete(`${host} needs a Node 22 and a development runtime run`);
   }
+  // A declared candidate-only invocation is one fact about the route: every result names the same
+  // declaration and the same selected program.
+  const additions = new Set(samples.map((r) => JSON.stringify([r.manifest?.candidateOnly ?? null, r.addition?.invocation ?? null, r.addition?.sha256 ?? null, r.addition?.work ?? null])));
+  if (additions.size !== 1) failures.push('the candidate-only addition metadata differs across results');
   const schedule = q.schedules[route.harness];
   if (!schedule) failures.push(`${route.harness} has no verified scheduling evidence; its routes stay unmeasured`);
   for (const r of samples) {
@@ -75,6 +80,7 @@ export function judge(samples, workload) {
       const base = r.fixtures?.baseline?.[entry.baseline], cand = r.fixtures?.candidate?.[entry.candidate];
       if (!base || base !== cand) failures.push(`${where}: ${entry.invocation} runs different fixture work on the two sides`);
     }
+    if (manifest.candidateOnly !== undefined) judgeAddition(r, where, manifest.candidateOnly, failures);
     judgeConditions(r, where, manifest, c, failures, incomplete, rows);
     const warm = r.conditions?.warm;
     if (warm?.baseline?.length && warm?.candidate?.length) {
@@ -153,6 +159,24 @@ function judgeConditions(r, where, manifest, c, failures, incomplete, rows) {
     if (none.speculative) {
       row('no-subscriber speculative', none.speculative);
       if (none.starts?.speculative !== true) incomplete(`${where}: the speculative supervisor start was not observed`);
+    }
+  }
+}
+
+/**
+ * The candidate-only invocation's own evidence: the addressed stand-in's work, selected and run once
+ * in every timed candidate sample and never in a baseline sample, so its cost is inside the candidate
+ * durations the unchanged gates judge.
+ * @param {any} r @param {string} where @param {string} addition @param {string[]} failures
+ */
+function judgeAddition(r, where, addition, failures) {
+  const a = r.addition;
+  if (!a || a.invocation !== addition || !/^[0-9a-f]{64}$/.test(a.sha256 ?? '')) { failures.push(`${where}: the candidate-only ${addition} has no selected program evidence`); return; }
+  if (a.work !== ADDRESSED_WORK_SHA256 || r.fixtures?.candidate?.[addition] !== ADDRESSED_WORK_SHA256) failures.push(`${where}: the candidate-only ${addition} ran work that is not the addressed stand-in's`);
+  for (const name of ['warm', 'cold', 'concurrent']) {
+    for (const [side, runs] of /** @type {[string, number][]} */ ([['candidate', 1], ['baseline', 0]])) {
+      const off = (r.conditions?.[name]?.[side] ?? []).filter((/** @type {any} */ s) => s.addressedInvocations !== runs);
+      if (off.length) failures.push(`${where}: ${off.length} ${name} ${side} sample(s) did not run the addressed guard ${runs === 1 ? 'exactly once' : 'zero times'} (observed ${[...new Set(off.map((/** @type {any} */ s) => s.addressedInvocations ?? 'none'))].join(', ')})`);
     }
   }
 }

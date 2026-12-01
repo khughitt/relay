@@ -290,3 +290,48 @@ test('the addressed pilot confirms only the Manual choice at the Auto-mode start
   assert.equal(claudeManualStartupKey(`${heading}\n    ${yes}\n    ${no}`), null);
   assert.equal(claudeManualStartupKey(`${heading}\n  ❯ ${yes}\n    Continue`), null);
 });
+
+// The donor Stop template with the addressed guard declared as the candidate's one addition.
+const ADDRESSED = { name: 'addressed-delivery', role: 'guard', kinds: ['turn-end'], harnesses: ['claude-code'], nativeEvents: ['Stop'], argv: ['relay', 'addressed', 'stop'], timeoutMs: 750, purpose: 'addressed-delivery' };
+function declareAddition(f, subscribers = (list) => [...list, ADDRESSED]) {
+  const templateFile = join(f.root, 'template.json'), candidateFile = join(f.root, 'candidate.json');
+  const template = JSON.parse(readFileSync(templateFile, 'utf8')), candidate = JSON.parse(readFileSync(candidateFile, 'utf8'));
+  candidate.subscribers = subscribers(candidate.subscribers);
+  template.manifests[0].candidate.configSha256 = f.write(candidateFile, candidate);
+  template.manifests[0].candidateOnly = 'candidate:addressed-delivery';
+  f.write(templateFile, template);
+}
+
+test('a Stop template may declare the addressed guard as candidate-only work', (t) => {
+  const f = setup(t, 'Stop', 'turn-end', undefined, stop);
+  declareAddition(f);
+  const result = f.freeze();
+  assert.equal(result.status, 0, result.stderr);
+  const [manifest] = JSON.parse(readFileSync(join(f.output, 'stop-manifest.json'), 'utf8')).manifests;
+  assert.equal(validateManifest(manifest, { harness: 'claude-code', event: 'Stop' }).candidateOnly, 'candidate:addressed-delivery');
+});
+
+test('the freeze refuses a declared addition the configurations do not bear out', async (t) => {
+  const deployedGuard = { name: 'addressed', role: 'guard', kinds: ['turn-end'], argv: ['relay', 'addressed', 'stop'], timeoutMs: 1000 };
+  const cases = [
+    ['absent from the candidate', (f) => declareAddition(f, (list) => list), /the candidate config has no subscriber addressed-delivery/],
+    ['followed by a Stop guard', (f) => declareAddition(f, (list) => [...list, ADDRESSED, { ...ADDRESSED, name: 'late', purpose: undefined, nativeEvents: undefined, argv: ['relay-fixture-guard'] }]), /last matching Claude Code Stop guard/],
+    ['not the exact guard', (f) => declareAddition(f, (list) => [...list, { ...ADDRESSED, timeoutMs: 750, argv: ['relay', 'addressed', 'stop', 'now'] }]), /exact Claude Code Stop guard/],
+    ['already deployed', (f) => {
+      declareAddition(f);
+      for (const file of [join(f.root, 'installed subscribers.json'), join(f.root, f.deployedName)]) {
+        const config = JSON.parse(readFileSync(file, 'utf8')); config.subscribers.push(deployedGuard); f.write(file, config);
+      }
+    }, /deployed side already runs the addressed guard as addressed/],
+  ];
+  for (const [name, change, pattern] of cases) {
+    await t.test(name, (tt) => {
+      const f = setup(tt, 'Stop', 'turn-end', undefined, stop);
+      change(f);
+      const result = f.freeze();
+      assert.equal(result.status, 1, result.stdout);
+      assert.match(result.stderr, pattern);
+      assert.equal(existsSync(f.output), false);
+    });
+  }
+});

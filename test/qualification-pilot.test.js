@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { statistics } from '../scripts/hook-qualification/statistics.mjs';
-import { validateManifest, checkRetainedWork, runBaseline, workLists } from '../scripts/hook-qualification/baseline.mjs';
+import { validateManifest, checkAddition, checkRetainedWork, runBaseline, workLists } from '../scripts/hook-qualification/baseline.mjs';
 import { judgePilot } from '../scripts/hook-qualification/pilot.mjs';
 
 const workload = JSON.parse(readFileSync(new URL('../scripts/hook-qualification/workload.json', import.meta.url), 'utf8'));
@@ -103,6 +103,77 @@ test('retained subscriber work must be accounted exactly once on both sides', ()
   assert.throws(() => checkRetainedWork(m, { baseline: ['deployed-relay:ops-guard', 'deployed-relay:familiar', 'turn-pause'], candidate: ['candidate:turn-pause'] }), { code: 'BASELINE_INVALID' }, 'existing work dropped from the candidate');
   assert.throws(() => checkRetainedWork(m, { baseline: ['turn-pause'], candidate: ['candidate:ops-guard', 'candidate:turn-pause', 'candidate:familiar'] }), { code: 'BASELINE_INVALID' }, 'existing work credited only to the candidate');
   assert.throws(() => checkRetainedWork({ ...m, replacementMap: [...m.replacementMap, m.replacementMap[0]] }, { baseline: ['deployed-relay:ops-guard', 'deployed-relay:familiar', 'turn-pause'], candidate: ['candidate:ops-guard', 'candidate:turn-pause', 'candidate:familiar'] }), { code: 'BASELINE_INVALID' });
+});
+
+// The deployed Donor-2 Stop route: three retained invocations, and the candidate's addressed guard
+// declared as its one candidate-only addition.
+const ADDITION = 'candidate:addressed-delivery';
+const stopManifest = (over = {}) => manifest({ event: 'Stop', candidateOnly: ADDITION, replacementMap: [
+  { invocation: 'familiar', baseline: 'deployed-relay:familiar', candidate: 'candidate:familiar' },
+  { invocation: 'claim-guard', baseline: 'claim-guard', candidate: 'candidate:tasks-claim-guard' },
+  { invocation: 'harness-state-refresh', baseline: 'harness-state-refresh', candidate: 'candidate:harness-state-refresh' },
+], ...over });
+const stopTarget = { harness: 'claude-code', event: 'Stop' };
+const stopBaseline = ['deployed-relay:familiar', 'claim-guard', 'harness-state-refresh'];
+const stopCandidate = ['candidate:familiar', 'candidate:tasks-claim-guard', 'candidate:harness-state-refresh'];
+
+test('only an already-relayed Claude Code Stop may declare the addressed guard as candidate-only work', () => {
+  assert.equal(validateManifest(stopManifest(), stopTarget).candidateOnly, ADDITION);
+  const refused = (over, pattern, target = stopTarget) => assert.throws(() => validateManifest(stopManifest(over), target), { code: 'BASELINE_INVALID', message: pattern }, JSON.stringify(over));
+  refused({ candidateOnly: 'candidate:familiar' }, /candidateOnly/);
+  refused({ candidateOnly: 'addressed-delivery' }, /candidateOnly/);
+  refused({ candidateOnly: [ADDITION] }, /candidateOnly/);
+  refused({ candidateOnly: null }, /candidateOnly/);
+  refused({ event: 'PreToolUse' }, /Claude Code Stop/, { harness: 'claude-code', event: 'PreToolUse' });
+  refused({ harness: 'codex' }, /Claude Code Stop/, { harness: 'codex', event: 'Stop' });
+  refused({ baselineKind: 'native-only', deployed: undefined, branches: [manifest().branches[1]] }, /already-relayed/);
+  refused({ replacementMap: [...stopManifest().replacementMap, { invocation: 'addressed', baseline: 'claim-guard', candidate: ADDITION }] }, /credits the candidate-only/);
+  // Without a declaration the manifest is what it was.
+  const plain = stopManifest(); delete plain.candidateOnly;
+  assert.equal(Object.hasOwn(validateManifest(plain, stopTarget), 'candidateOnly'), false);
+});
+
+test('the declared addition is the one candidate invocation the replacement map does not pair', () => {
+  const m = stopManifest();
+  checkRetainedWork(m, { baseline: stopBaseline, candidate: [...stopCandidate, ADDITION] });
+  checkRetainedWork(m, { baseline: [...stopBaseline].reverse(), candidate: [ADDITION, ...stopCandidate].reverse() });
+  const refused = (sides, pattern, why) => assert.throws(() => checkRetainedWork(m, sides), { code: 'BASELINE_INVALID', message: pattern }, why);
+  refused({ baseline: stopBaseline, candidate: stopCandidate }, /does not run its declared candidate-only/, 'a claimed addition absent from the candidate');
+  refused({ baseline: stopBaseline, candidate: [...stopCandidate, ADDITION, ADDITION] }, /candidate work/, 'the addition run twice');
+  refused({ baseline: stopBaseline, candidate: [...stopCandidate, ADDITION, 'candidate:other'] }, /unmapped candidate:other/, 'a second extra candidate');
+  refused({ baseline: [...stopBaseline, 'turn-pause'], candidate: [...stopCandidate, ADDITION] }, /unmapped turn-pause/, 'an extra baseline invocation');
+  refused({ baseline: stopBaseline, candidate: [...stopCandidate.slice(1), ADDITION] }, /missing candidate:familiar/, 'existing work omitted from the candidate');
+  refused({ baseline: stopBaseline.slice(1), candidate: [...stopCandidate, ADDITION] }, /missing deployed-relay:familiar/, 'existing work omitted from the baseline');
+  // Undeclared, the same extra guard is unmapped work, as before.
+  const plain = stopManifest(); delete plain.candidateOnly;
+  assert.throws(() => checkRetainedWork(plain, { baseline: stopBaseline, candidate: [...stopCandidate, ADDITION] }), { code: 'BASELINE_INVALID', message: /unmapped candidate:addressed-delivery/ });
+  checkRetainedWork(plain, { baseline: stopBaseline, candidate: stopCandidate });
+});
+
+test('the declared addition is the exact last addressed Stop guard, and the deployed side has none', () => {
+  const observer = (name) => ({ name, role: 'observer', registry: 'snapshot', kinds: ['turn-end'], harnesses: ['claude-code'], argv: ['relay-fixture-observer'], timeoutMs: 1000 });
+  const guard = (name, over = {}) => ({ name, role: 'guard', kinds: ['turn-end'], harnesses: ['claude-code'], argv: ['relay-fixture-guard'], timeoutMs: 1000, ...over });
+  const addressed = (over = {}) => guard('addressed-delivery', { nativeEvents: ['Stop'], argv: ['relay', 'addressed', 'stop'], timeoutMs: 750, purpose: 'addressed-delivery', ...over });
+  const candidate = (subscribers = [observer('familiar'), guard('tasks-claim-guard'), observer('harness-state-refresh'), addressed()]) => ({ schema: 3, searchPath: ['/w/bin', '/f/bin'], subscribers });
+  const deployed = { schema: 2, subscribers: [observer('familiar')] };
+  assert.equal(checkAddition(stopManifest(), { candidate: candidate(), deployed: [deployed] }), 'addressed-delivery');
+  const plain = stopManifest(); delete plain.candidateOnly;
+  assert.equal(checkAddition(plain, { candidate: candidate(), deployed: [deployed] }), null, 'nothing is required of a manifest without an addition');
+  const refused = (sides, pattern, why) => assert.throws(() => checkAddition(stopManifest(), { candidate: candidate(), deployed: [deployed], ...sides }), { code: 'BASELINE_INVALID', message: pattern }, why);
+  const [familiar, claim, refresh] = candidate().subscribers;
+  refused({ candidate: candidate([familiar, claim, refresh]) }, /no subscriber addressed-delivery/, 'the addition is absent');
+  refused({ candidate: candidate([familiar, claim, refresh, addressed({ purpose: undefined })]) }, /exact addressed Stop guard/, 'no addressed purpose');
+  refused({ candidate: candidate([familiar, claim, refresh, addressed({ argv: ['relay', 'addressed', 'stop', '--now'] })]) }, /exact addressed Stop guard/, 'other argv');
+  refused({ candidate: candidate([familiar, claim, refresh, addressed({ argv: ['relay-fixture-guard'] })]) }, /exact addressed Stop guard/, 'a substitute command');
+  refused({ candidate: candidate([familiar, claim, refresh, addressed({ role: 'observer' })]) }, /exact addressed Stop guard/, 'not a guard');
+  refused({ candidate: candidate([familiar, claim, refresh, addressed({ nativeEvents: undefined })]) }, /exact addressed Stop guard/, 'not one native event');
+  refused({ candidate: { ...candidate(), schema: 2 } }, /schema 3/, 'an older candidate schema');
+  refused({ candidate: candidate([familiar, addressed(), claim, refresh]) }, /guard tasks-claim-guard after/, 'a matching guard after the addressed guard');
+  refused({ candidate: candidate([familiar, claim, refresh, addressed(), { ...addressed(), name: 'second' }]) }, /guard second after|more than one/, 'a second addressed binding');
+  refused({ deployed: [deployed, { schema: 2, subscribers: [observer('familiar'), addressed({ name: 'x' })] }] }, /deployed side already runs/, 'the deployed side has the guard');
+  refused({ deployed: [{ schema: 2, subscribers: [guard('g', { argv: ['relay', 'addressed', 'stop'] })] }] }, /deployed side already runs/, 'the deployed side runs the command under another purpose');
+  // A guard for another event after the addressed guard is not a competing Stop guard.
+  checkAddition(stopManifest(), { candidate: candidate([familiar, claim, refresh, addressed(), guard('tool', { kinds: ['pre-tool'] })]), deployed: [deployed] });
 });
 
 test('retained work lists come from the configurations and native branches actually run', () => {

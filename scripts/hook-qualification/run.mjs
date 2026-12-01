@@ -20,9 +20,10 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { cpus } from 'node:os';
 import { statistics } from './statistics.mjs';
-import { validateManifest, checkRetainedWork, runBaseline, workLists } from './baseline.mjs';
+import { validateManifest, checkAddition, checkRetainedWork, runBaseline, workLists } from './baseline.mjs';
 import { judge } from './judge.mjs';
 import { CANDIDATE_HOOK_PATH, renderCandidate, selectPrograms } from './candidate-config.mjs';
+import { ADDRESSED_MARKER, digestOf, fixturePrograms, programText } from './fixture-programs.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const HARNESS_COMMANDS = /** @type {Record<string, string>} */ ({ 'claude-code': 'claude', codex: 'codex' });
@@ -63,18 +64,6 @@ export function assertHarnessAncestor(resolved, pid = process.pid) {
 
 // ---- fixture ----
 
-/** Every fixture program does the same work (read stdin, note its parent's pid and command line)
- * and differs from the others only in the reply encoding its side's protocol needs. */
-const WORK = 'cat >/dev/null\nIFS= read -r parent < /proc/$PPID/cmdline\necho "$PPID $parent" >> "$RELAY_PILOT_PPID_FILE"\n';
-/** @param {number} contextChars @returns {Record<string, {work: string, reply: string}>} */
-const fixturePrograms = (contextChars) => ({
-  'relay-fixture-guard': { work: WORK, reply: `printf '{"decision":"allow"}'\n` },
-  'relay-fixture-notice': { work: WORK, reply: `printf '{"context":"${'n'.repeat(contextChars)}"}'\n` },
-  'relay-fixture-observer': { work: WORK, reply: '' },
-  'relay-fixture-native': { work: WORK, reply: '' },
-  // The timeout condition: a grandchild in the subscriber's own group, its pid noted for the survivor check.
-  'relay-fixture-hang': { work: 'cat >/dev/null\nsleep 30 &\necho $! >> "$RELAY_QUAL_GRANDCHILD_FILE"\n', reply: 'sleep 30\n' },
-});
 // Notes every child_process.spawn a hook makes in $RELAY_SPAWN_LOG (start probes only).
 const SPAWN_RECORDER = `const cp = require('node:child_process');
 const { appendFileSync } = require('node:fs');
@@ -87,10 +76,6 @@ cp.spawn = function (command, args, options) {
 };
 syncBuiltinESMExports();
 `;
-/** @param {{work: string, reply: string}} program */
-const programText = ({ work, reply }) => `#!/bin/sh\n${work}${reply}`;
-/** @param {string} text */
-const digestOf = (text) => createHash('sha256').update(text).digest('hex');
 
 /** @param {string} out @param {any} workload */
 function prepare(out, workload) {
@@ -227,11 +212,14 @@ async function runRoute(options) {
     const r = await runBaseline(single(name, hook(join(candidate, 'bin/relay.js'), config, outerMs, recorder)), { event, input: payload, ...withCandidate(e), cwd, capture: true });
     return { ok: r.statuses.every((x) => x === 'exited 0') && r.survivors.length === 0, statuses: r.statuses, started: lines(log).some((line) => line.includes('supervisor-process.js')) };
   };
+  // The compositions the runner launches are run plans, not accounting: the declared addition is
+  // checked against the frozen manifest and the configurations, never re-declared on a plan.
+  const { candidateOnly: _addition, ...plan } = manifest;
   /** A composition of the candidate relay with the native branches the cutover keeps. @param {string} config */
-  const candidateOf = (config) => ({ ...manifest, baselineKind: 'native-only', deployed: null,
+  const candidateOf = (config) => ({ ...plan, baselineKind: 'native-only', deployed: null,
     branches: [{ name: 'candidate-relay', role: 'native', argv: ['/bin/sh', '-c', hook(join(candidate, 'bin/relay.js'), config, outerMs)] },
       ...baselineBranches.filter((/** @type {any} */ b) => b.role === 'native' && b.migrates === false)] });
-  const single = (/** @type {string} */ name, /** @type {string} */ command) => ({ ...manifest, baselineKind: 'native-only', deployed: null, branches: [{ name, role: 'native', argv: ['/bin/sh', '-c', command] }] });
+  const single = (/** @type {string} */ name, /** @type {string} */ command) => ({ ...plan, baselineKind: 'native-only', deployed: null, branches: [{ name, role: 'native', argv: ['/bin/sh', '-c', command] }] });
   const baselineEvent = { ...manifest, branches: baselineBranches };
   // Work each side runs, from the configurations themselves, and the fixture body each invocation runs.
   const configOf = (/** @type {string} */ file) => JSON.parse(readFileSync(file, 'utf8'));
@@ -248,8 +236,12 @@ async function runRoute(options) {
   const emptyCandidate = await measured(join(fixtureConfig, manifest.noSubscriber?.candidate ?? 'candidate-empty.json'));
   const speculative = manifest.noSubscriber?.speculative ? await measured(join(fixtureConfig, manifest.noSubscriber.speculative)) : null;
   const deployedSubscribers = deployedConfig ? configOf(deployedConfig) : null, candidateSubscribers = configOf(candidateConfig);
+  // The runner binds only the candidate's resolver: a deployed schema-3 file could select another
+  // program than the fixture's while the fixture's work is credited, so it is refused, not measured.
+  if (deployedSubscribers?.schema === 3) refuse(`${options.one}: the deployed subscriber config of schema 3 selects programs through a resolver this runner does not bind`);
   const migrating = baselineBranches.filter((/** @type {any} */ b) => b.role === 'native' && b.migrates !== false);
   const lists = workLists({ deployed: deployedSubscribers, candidate: candidateSubscribers, native: migrating.map((/** @type {any} */ b) => b.name) });
+  const addition = checkAddition(manifest, { candidate: candidateSubscribers, deployed: deployedSubscribers ? [deployedSubscribers] : [] });
   checkRetainedWork(manifest, lists);
   // Each baseline invocation is identified by the work its fixture program does; a program that is
   // not the prepared one, or changed since, identifies nothing.
@@ -259,6 +251,7 @@ async function runRoute(options) {
   // The failure conditions' configs: the candidate's with its first subscriber's program replaced.
   const first = candidateSubscribers.subscribers[0];
   if (!first) refuse(`${options.one}: the candidate config has no subscriber for the failure conditions`);
+  if (first.name === addition) refuse(`${options.one}: the failure probes would replace the addressed guard ${addition}; they replace a retained subscriber`);
   const derived = (/** @type {string} */ name, /** @type {any} */ change) => {
     const value = structuredClone(candidateSubscribers);
     value.subscribers[0] = { ...value.subscribers[0], ...change };
@@ -278,14 +271,20 @@ async function runRoute(options) {
     candidate: Object.fromEntries(Object.entries(selected).map(([name, program]) => [`candidate:${name}`, program.work])),
   };
   const expected = { baseline: lists.baseline.length, candidate: lists.candidate.length };
+  // With a declared addition, each timed sample also counts the addressed stand-in's own notes:
+  // one per healthy candidate occurrence, none on the baseline.
+  const additionNotes = { baseline: 0, candidate: 1 };
   // A native payload of the declared size for this event, built once for the runner and decoder replay.
   const { cwd, input: payload } = buildTimedInput(manifest, { fixture, payloadBytes: q.payloadBytes });
   /** @param {any} m @param {string} state @param {'baseline'|'candidate'} side */
   const sample = async (m, state, side) => {
     const e = env(state), r = await runBaseline(m, { event, input: payload, ...withCandidate(e), cwd, capture: true });
     const seen = lines(e.RELAY_PILOT_PPID_FILE), relay = r.branches.find((b) => b.name === 'candidate-relay');
-    return { elapsedMs: r.elapsedMs, ok: r.statuses.every((s) => s === 'exited 0') && r.survivors.length === 0 && seen.length === expected[side],
-      statuses: r.statuses, survivors: r.survivors, invocations: seen.length, stderr: side === 'candidate' ? relay?.stderr ?? '' : '', stateDir: state,
+    const addressed = addition === null ? null : seen.filter((line) => line.startsWith(`${ADDRESSED_MARKER} `)).length;
+    return { elapsedMs: r.elapsedMs, ok: r.statuses.every((s) => s === 'exited 0') && r.survivors.length === 0 && seen.length === expected[side]
+      && (addressed === null || addressed === additionNotes[side]),
+      statuses: r.statuses, survivors: r.survivors, invocations: seen.length, ...(addressed === null ? {} : { addressedInvocations: addressed }),
+      stderr: side === 'candidate' ? relay?.stderr ?? '' : '', stateDir: state,
       branches: r.branches.map(({ name, startedMs, elapsedMs }) => ({ name, startedMs, elapsedMs })) };
   };
   const loadLog = /** @type {Record<string, string>} */ ({ start: load() });
@@ -416,6 +415,7 @@ async function runRoute(options) {
     candidate: { path: candidate, commit: git(candidate, ['rev-parse', 'HEAD']), dirty: git(candidate, ['status', '--porcelain', '--untracked-files=no']).length > 0,
       entry: join(candidate, 'bin/relay.js'), configSha256: manifest.candidate.configSha256, measuredConfigSha256: sha(candidateConfig), selected },
     manifest, manifestSetSha256: sha(setFile), workloadSha256: sha(workloadFile), deployedDigest, workLists: lists, fixtures,
+    ...(addition === null ? {} : { addition: { invocation: manifest.candidateOnly, subscriber: addition, program: selected[addition].path, sha256: selected[addition].sha256, work: selected[addition].work } }),
     derivedConfigs: { missing: sha(missingConfig), timeout: sha(hangConfig) }, payloadBytes: Buffer.byteLength(payload), conditions,
     label: 'synthetic transport evidence: fixture bodies stand in for policy commands, whose own cost is replayed before each policy cutover',
   };

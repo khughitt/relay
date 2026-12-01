@@ -336,3 +336,30 @@ test('the manifest mapping accounts for split baseline branches and candidate re
   assert.equal(invoke(dirname(baseStop), ['map', stopManifest, baseStop, candStop, 'Stop']).status, 1,
     'a retained hook must retain its original timeout as well as its basename');
 });
+
+test('the mapping reports a declared candidate-only guard inside the candidate relay and refuses an invalid one', (t) => {
+  // The addressed guard runs inside the candidate relay's own entry: the settings entries map as before.
+  const relay = "'/usr/bin/node' '/opt/relay/bin/relay.js' hook --harness claude-code --outer-ms 600000 --subscribers '/tmp/c.json' Stop";
+  const baseline = mappingRun(t, 'base-stop', [entry(0, '~/ops/claim-guard'), entry(1, '~/.local/bin/harness-state-refresh'), entry(2, relay, 600), entry(3, '~/hq/turn-pause', 5)]);
+  const candidate = mappingRun(t, 'cand-stop', [entry(0, relay, 600), entry(1, '~/hq/turn-pause', 5)]);
+  const manifest = join(dirname(baseline), 'stop.json');
+  const route = { harness: 'claude-code', event: 'Stop', baselineKind: 'deployed-relay-plus-native', candidateOnly: 'candidate:addressed-delivery', branches: [
+    { name: 'claim-guard', role: 'native', migrates: true }, { name: 'harness-state-refresh', role: 'native', migrates: true },
+    { name: 'deployed-relay', role: 'deployed-relay' }, { name: 'turn-pause', role: 'native', migrates: false },
+  ], replacementMap: [
+    { invocation: 'familiar', baseline: 'deployed-relay:familiar', candidate: 'candidate:familiar' },
+    { invocation: 'claim-guard', baseline: 'claim-guard', candidate: 'candidate:tasks-claim-guard' },
+    { invocation: 'harness-state-refresh', baseline: 'harness-state-refresh', candidate: 'candidate:harness-state-refresh' }] };
+  writeJson(manifest, { manifests: [route] });
+  const args = ['map', manifest, baseline, candidate, 'Stop'];
+  const passed = invoke(dirname(baseline), args);
+  assert.equal(passed.status, 0, passed.stderr || passed.stdout);
+  assert.match(passed.stdout, /Stop candidate-only: candidate:addressed-delivery inside the candidate relay/);
+  for (const bad of [{ candidateOnly: 'candidate:familiar' }, { baselineKind: 'native-only' },
+    { replacementMap: [...route.replacementMap, { invocation: 'addressed', baseline: 'turn-pause', candidate: 'candidate:addressed-delivery' }] }]) {
+    writeJson(manifest, { manifests: [{ ...route, ...bad }] });
+    const refused = invoke(dirname(baseline), args);
+    assert.equal(refused.status, 2, JSON.stringify(bad));
+    assert.match(refused.stderr, /candidateOnly|candidate-only/);
+  }
+});

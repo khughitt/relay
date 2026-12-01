@@ -7,7 +7,7 @@ import { basename, dirname, isAbsolute, join, normalize, relative, resolve } fro
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { matchSubscribers, validateSubscribers } from '../../src/subscribers.js';
-import { checkRetainedWork, validateManifest, workLists } from './baseline.mjs';
+import { checkAddition, checkRetainedWork, validateManifest, workLists } from './baseline.mjs';
 import { renderCandidate } from './candidate-config.mjs';
 import { packageFiles, packageListing } from './deployment.mjs';
 import { commandWords } from './hook-settings.mjs';
@@ -134,7 +134,8 @@ async function freeze(options) {
     const sides = { deployed: { ...await deployedValidators(artifact), read: JSON.parse },
       candidate: { validate: validateSubscribers, match: matchSubscribers, read: (bytes) => JSON.parse(renderCandidate(bytes, { work: '/work', fixture: '/fixture' })) } };
     const selection = { kind: route.kind, nativeEvent: event, harness };
-    const liveSubscribers = sides.deployed.match(sides.deployed.validate(JSON.parse(rawConfig)), selection);
+    const liveConfig = sides.deployed.validate(JSON.parse(rawConfig));
+    const liveSubscribers = sides.deployed.match(liveConfig, selection);
     const slug = event.toLowerCase(), deployedName = `deployed-${slug}.json`;
     const configs = new Map();
     const config = (name, side) => {
@@ -163,6 +164,8 @@ async function freeze(options) {
       && ordered.every((name) => branches.get(name)?.role === (name === 'deployed-relay' ? name : 'native')), 'template branches do not match the route map');
     manifest.branches = ordered.map((name) => name === 'deployed-relay' ? { ...branches.get(name), argv: relayArgv } : branches.get(name));
     const native = manifest.branches.filter((b) => b.role === 'native' && b.migrates !== false).map((b) => b.name);
+    // A declared addition is the candidate's exact addressed guard and runs nowhere on the observed deployment.
+    checkAddition(manifest, { candidate: candidateFixture, deployed: [liveConfig, deployedFixture] });
     checkRetainedWork(manifest, workLists({ deployed: deployedFixture, candidate: candidateFixture, native }));
 
     const configSha256 = sha(rawConfig);
