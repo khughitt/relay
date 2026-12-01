@@ -40,7 +40,7 @@ node scripts/hook-qualification/freeze.mjs \
 
 Use `stop-manifest.json` or `sessionstart-manifest.json` in the new bundle as the pilot's manifest set. The freezer prints its SHA-256 and keeps the deployed package, raw config and package hash list beside it. The deployed configuration and the deployed fixture configs are validated and matched by that captured package's own exports, the candidate's, rendered with stand-in directories, by this checkout's, so the two sides may read different subscriber schemas. The candidate files in the bundle are the templates, byte for byte. The bundle is local to the capture host, with fixture configs written as 0600 in a 0700 directory. Use a new bundle directory for each capture.
 
-The route map uses the observed handler order and refuses a changed matcher, command shape or composition. For SessionStart, one `claude-sessionstart` handler maps to the halt, stale-lore and index-repair fixture branches in that order. They run in parallel under the existing qualification schedule, preserving the conservative baseline from the SessionStart timing proof. Extend the map and supply a matching template and configs when adding a route or changing its native composition. The manual manifest format above also supports routes outside this map.
+The route map uses the observed handler order and refuses a changed matcher, command shape or composition. Stop maps hq's Donor-2 composition: one deployed relay entry, which runs familiar, the Tasks claim guard and harness-state-refresh, beside the native `turn-pause` entry. For SessionStart, one `claude-sessionstart` handler maps to the halt, stale-lore and index-repair fixture branches in that order. They run in parallel under the existing qualification schedule, preserving the conservative baseline from the SessionStart timing proof. Extend the map and supply a matching template and configs when adding a route or changing its native composition. The manual manifest format above also supports routes outside this map.
 
 ### Candidate-only addressed guard
 
@@ -301,8 +301,12 @@ must stay pending and unreceived. The recipient then parks the task, and
 delivery follows on a later ordinary turn. Beyond the flow's own proof, a
 donor case passes only when every recipient Stop finished with no relay
 diagnostic: no failed or uncontained subscriber, no forwarded observer
-stderr and no failed publication. Familiar must also have recorded the
-recipient as an owned Claude Code session in its private state. A native run
+stderr and no failed publication. The trace drops only the refusal reason that
+relay also writes to stderr on a blocked Stop. Familiar must also have recorded
+the recipient as an owned Claude Code session in its private state, and
+harness-state-refresh must have left its `local/harness-state.lock` record in the
+case's hq clone. In `donor-delivery` the recipient's retry Stop finishes before
+the service restarts, so its addressed guard never meets a stopped service. A native run
 needs the applicable host-use grant. The refresh policy and the claim guard's
 own decisions keep their owner replay evidence: hq's donor policy equivalence
 and the Tasks hook replay.

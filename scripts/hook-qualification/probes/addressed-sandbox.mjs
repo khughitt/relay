@@ -60,9 +60,9 @@ else {
       if (mode === 'run' && !donorCases.includes(values.case)) throw new Refused(`--donor runs only ${donorCases.join(' or ')}`);
       let manifest;
       try { manifest = checkDonorBundle(values.donor); } catch (error) { throw new Refused(/** @type {Error} */ (error).message); }
-      if (mode === 'run' && manifest.identity.candidate.commit !== identity.commit) throw new Refused(`the bundle pins candidate ${manifest.identity.candidate.commit}, not this checkout's ${identity.commit}`);
-      if (mode === 'run' && manifest.identity.claude.path !== realpathSync(/** @type {string} */ (values.claude))) throw new Refused('the bundle pins another Claude Code binary');
+      if (mode === 'run' && (!values.claude || !existsSync(values.claude) || manifest.identity.claude.path !== realpathSync(values.claude))) throw new Refused('the bundle pins another Claude Code binary than --claude names');
       if (mode === 'run' && manifest.identity.node.path !== realpathSync(process.execPath)) throw new Refused('the bundle pins another Node runtime for the driver');
+      if (mode === 'run' && manifest.identity.candidate.commit !== identity.commit) throw new Refused(`the bundle pins candidate ${manifest.identity.candidate.commit}, not this checkout's ${identity.commit}`);
       return { bundle: resolve(values.donor), manifest };
     })();
     if (mode === 'run' && donor === null && donorCases.includes(values.case)) throw new Refused(`${values.case} needs --donor BUNDLE`);

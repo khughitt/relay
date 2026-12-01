@@ -3,7 +3,7 @@
 // one disposable store, and one independently recorded recipient turn boundary.
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createConnection, createServer } from 'node:net';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -76,6 +76,18 @@ export function judgeAddressed({ pausedAt, submitted, stops, requests, received,
   return { firstBoundary, retryAllowed, receipt, preserved: !!preserved, passed: firstBoundary === 'delivered' && retryAllowed && !!preserved };
 }
 
+/**
+ * Relay's own diagnostic lines from a hook's stderr, bounded. A refusal writes its reason to
+ * stderr as well as stdout (exit 2), so exactly that reason text is not a diagnostic.
+ * @param {string} stderr @param {any} reply @param {number|null} status @returns {string[]}
+ */
+export function relayDiagnostics(stderr, reply, status) {
+  let rest = stderr ?? '';
+  const reason = status === 2 && reply?.decision === 'block' && typeof reply.reason === 'string' ? `${reply.reason}\n` : null;
+  if (reason !== null && rest.includes(reason)) rest = rest.replace(reason, '');
+  return rest.split('\n').filter(Boolean).slice(0, 20).map((line) => line.slice(0, 400));
+}
+
 /** A wrapper run by the native harness. Its input observation precedes relay processing. */
 function trace(/** @type {string} */ config, /** @type {string} */ evidence, /** @type {string} */ outerMs, /** @type {string} */ event, /** @type {string} */ label) {
   const raw = readFileSync(0, 'utf8'), payload = JSON.parse(raw), key = join(evidence, randomUUID());
@@ -94,9 +106,8 @@ function trace(/** @type {string} */ config, /** @type {string} */ evidence, /**
     { env, input: raw, encoding: 'utf8', timeout: Number(outerMs), maxBuffer: 128 * 1024 });
   let reply = null;
   try { reply = result.stdout?.trim() ? JSON.parse(result.stdout) : result.status === 0 ? { decision: 'allow' } : null; } catch {}
-  const lines = (result.stderr ?? '').split('\n').filter(Boolean);
-  const diagnostic = lines.find((line) => /^ADDRESSED_DELIVERY_FAILED: /.test(line)) ?? null;
-  const diagnostics = lines.slice(0, 20).map((line) => line.slice(0, 400));
+  const diagnostics = relayDiagnostics(result.stderr ?? '', reply, result.status);
+  const diagnostic = diagnostics.find((line) => /^ADDRESSED_DELIVERY_FAILED: /.test(line)) ?? null;
   if (recorded) write(`${key}.finish.json`, { status: result.status, reply, diagnostic, diagnostics, finished: Date.now() });
   process.stdout.write(result.stdout ?? '');
   process.stderr.write(result.stderr ?? '');
@@ -163,8 +174,8 @@ function donorPreflight(pins) {
   need(refused(() => appendFileSync(`${owners}/.cargo/bin/tasks`, '')) && refused(() => writeFileSync(`${owners}/.local/bin/shadow`, ''))
     && refused(() => appendFileSync(`${owners}/d/familiar/package.json`, '')), 'donor owner home is writable');
   need(refused(() => appendFileSync(`${fixture}/stop.json`, '')), 'donor config is writable');
-  const probeFile = `${fixture}/hq/.relay-preflight`;
-  writeFileSync(probeFile, ''); renameSync(probeFile, `${probeFile}.done`);
+  const probeFile = `${fixture}/.relay-preflight`;
+  writeFileSync(probeFile, ''); rmSync(probeFile);
   need(!existsSync(pins.hostFamiliar), 'the host familiar checkout is visible');
   return { owners: 'read-only', config: 'read-only', refresh, fixture: 'writable', host: 'hidden' };
 }
@@ -212,11 +223,13 @@ const donorFlows = /** @type {Record<string, string>} */ ({ 'donor-delivery': 'd
  * The donor composition's own evidence: every recipient Stop ran its owners with no relay
  * diagnostic (no failed or uncontained subscriber, no forwarded observer stderr, no failed
  * publication), familiar recorded the recipient as an owned session through the real harness
- * binding, and in the competing case the real claim guard's denial named the held task.
+ * binding, harness-state-refresh left its own lock record in the case's hq clone (its policy
+ * effect is hq's owner replay), and in the competing case the real claim guard's denial named the
+ * held task.
  * @param {{scenario: string, stops: {session:string, event:string, retry:boolean|null, finished:{reply:any, diagnostics?:string[]}|null}[], recipient: string|null,
- *   familiar: any, taskId: string|null}} facts
+ *   familiar: any, taskId: string|null, refreshRan: boolean}} facts
  */
-export function judgeDonor({ scenario, stops, recipient, familiar, taskId }) {
+export function judgeDonor({ scenario, stops, recipient, familiar, taskId, refreshRan }) {
   const own = stops.filter((stop) => stop.session === recipient && stop.event === 'Stop');
   const finished = own.filter((stop) => stop.finished !== null);
   const composition = finished.length > 0 && finished.length === own.length
@@ -227,7 +240,7 @@ export function judgeDonor({ scenario, stops, recipient, familiar, taskId }) {
   const first = finished.find((stop) => stop.retry === false);
   const mandatory = scenario !== 'donor-competing' ? null
     : !!taskId && first?.finished?.reply?.decision === 'block' && String(first.finished.reply.reason ?? '').includes(taskId);
-  return { composition, familiarOwned, mandatory, passed: composition && familiarOwned && mandatory !== false };
+  return { composition, familiarOwned, refreshRan, mandatory, passed: composition && familiarOwned && refreshRan && mandatory !== false };
 }
 const unavailable = ['service-absent', 'service-late', 'subscriber-overrun'];
 
@@ -600,6 +613,10 @@ grep -q NOT_FOUND ${path}`;
         casePassed = !!entry('received.json') && !!entry('answered.json');
       } else {
         await sender.terminal.waitFor('first take persisted with output discarded', () => existsSync(file('output-dropped')), 30000);
+        // The donor's retry Stop runs three owner commands: let it finish before the service restarts,
+        // so its addressed guard never meets a stopped service.
+        if (donor !== null) await r.terminal.waitFor('recipient retry Stop recorded before the restart', () =>
+          readStops().some((stop) => stop.session === rId && stop.event === 'Stop' && stop.retry === true && stop.finished), 30000);
         await service();
         service = await startService();
         marker('service-restarted');
@@ -637,6 +654,7 @@ grep -q NOT_FOUND ${path}`;
       replayed: entry('replayed.json') });
     const familiarState = join(root, 'recipient', 'home', '.local', 'state', 'familiar', 'sessions.json');
     const donorFacts = donor === null ? null : judgeDonor({ scenario, stops: readStops(), recipient: recipientId, taskId,
+      refreshRan: existsSync('/evidence/donor/hq/local/harness-state.lock'),
       familiar: existsSync(familiarState) ? (() => { try { return read(familiarState); } catch { return null; } })() : null });
     const outcome = pilotVerdict(scenario, verdict, { failure, cleanupFailures, casePassed, donor: donorFacts });
     write(join(root, 'verdict.json'), { ...outcome, scenario, failure, cleanupMs, cleanupFailures, unreadableRequests, pausedAt,

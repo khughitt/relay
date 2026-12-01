@@ -325,6 +325,7 @@ test('a donor run refuses before launch and leaves a durable verdict', async (t)
     ['a changed owner', (f) => program(f.inputs.tasks, '[ "$1" = --version ] && echo "tasks 9.9.10"'), /pinned input changed: owners\.tasks-claim-guard/],
     ['another candidate', () => {}, /bundle pins candidate .*, not this checkout/],
     ['no wall limit', () => {}, /--wall/, ['--wall']],
+    ['a --claude path that does not exist', (f) => { f.claudeArg = join(f.base, 'no-such-claude'); }, /Claude Code binary/],
   ];
   for (const [name, change, pattern, drop = []] of cases) {
     await t.test(name, (tt) => {
@@ -332,7 +333,7 @@ test('a donor run refuses before launch and leaves a durable verdict', async (t)
       prepareDonorBundle(f.inputs, f.output);
       change(f);
       const out = join(f.base, 'evidence');
-      const args = ['run', '--revision', 'f'.repeat(40), '--claude', f.inputs.claude, '--output', out, '--case', 'donor-delivery', '--donor', f.output, '--wall', '300']
+      const args = ['run', '--revision', 'f'.repeat(40), '--claude', f.claudeArg ?? f.inputs.claude, '--output', out, '--case', 'donor-delivery', '--donor', f.output, '--wall', '300']
         .filter((arg, i, all) => !drop.includes(arg) && !drop.includes(all[i - 1]));
       const r = sandboxed(args);
       assert.equal(r.status, 1, r.stdout);
@@ -351,8 +352,9 @@ test('the donor verdict needs a clean composition on every recipient Stop, famil
   const stop = (retry, reply, diagnostics = []) => ({ session: recipient, event: 'Stop', retry, finished: { reply, diagnostics } });
   const familiar = { schema: 1, sessions: { [sessionId]: { sessionId, agentId: recipient, harness: 'claude-code' } } };
   const delivered = [stop(false, { decision: 'block', reason: 'get q' }), stop(true, { decision: 'allow' })];
-  const facts = (over = {}) => ({ scenario: 'donor-delivery', stops: delivered, recipient, familiar, taskId: 'fx-abc123', ...over });
-  assert.deepEqual(judgeDonor(facts()), { composition: true, familiarOwned: true, mandatory: null, passed: true });
+  const facts = (over = {}) => ({ scenario: 'donor-delivery', stops: delivered, recipient, familiar, taskId: 'fx-abc123', refreshRan: true, ...over });
+  assert.deepEqual(judgeDonor(facts()), { composition: true, familiarOwned: true, refreshRan: true, mandatory: null, passed: true });
+  assert.equal(judgeDonor(facts({ refreshRan: false })).passed, false, 'refresh leaves its own record in the case clone');
   assert.equal(judgeDonor(facts({ stops: [stop(false, { decision: 'allow' }, ['SUBSCRIBER_FAILED: harness-state-refresh exited 1'])] })).composition, false);
   assert.equal(judgeDonor(facts({ stops: [stop(false, { decision: 'allow' }, ['familiar: ownership unproven'])] })).passed, false);
   assert.equal(judgeDonor(facts({ stops: [{ ...stop(false, null), finished: null }] })).composition, false, 'an unfinished Stop is not clean');
@@ -374,4 +376,16 @@ test('the donor verdict needs a clean composition on every recipient Stop, famil
   assert.equal(pilotVerdict('donor-competing', { ...proof, firstBoundary: 'missed', passed: false }, { ...clean, casePassed: true,
     donor: judgeDonor(facts({ scenario: 'donor-competing', stops: competing })) }).passed, true);
   assert.equal(pilotVerdict('delivery', proof, clean).passed, true, 'the one-guard cases are judged as before');
+});
+
+test('a Stop trace keeps relay diagnostics and drops only the refusal reason relay also writes to stderr', async () => {
+  const { relayDiagnostics } = await load('addressed.mjs');
+  const reason = 'This session holds fx-abc123.\nPark it or finish it.';
+  assert.deepEqual(relayDiagnostics(`${reason}\n`, { decision: 'block', reason }, 2), []);
+  assert.deepEqual(relayDiagnostics(`SUBSCRIBER_FAILED: familiar Stop exited 1\nfamiliar: ownership unproven\n${reason}\n`, { decision: 'block', reason }, 2),
+    ['SUBSCRIBER_FAILED: familiar Stop exited 1', 'familiar: ownership unproven']);
+  assert.deepEqual(relayDiagnostics(`${reason}\n`, { decision: 'allow' }, 0), reason.split('\n'), 'a reason-shaped line on an allowed Stop is a diagnostic');
+  assert.deepEqual(relayDiagnostics('ADDRESSED_DELIVERY_FAILED: addressed-delivery Stop UNAVAILABLE\n', { decision: 'allow' }, 0), ['ADDRESSED_DELIVERY_FAILED: addressed-delivery Stop UNAVAILABLE']);
+  assert.deepEqual(relayDiagnostics('', null, null), []);
+  assert.equal(relayDiagnostics(`${'x'.repeat(900)}\n`.repeat(30), { decision: 'allow' }, 0).length, 20, 'bounded');
 });

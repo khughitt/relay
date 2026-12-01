@@ -14,9 +14,8 @@ import { commandWords } from './hook-settings.mjs';
 
 const harness = 'claude-code';
 const routes = new Map([
+  // Donor-2: the deployed relay runs familiar, the claim guard and the refresh; turn-pause stays native.
   ['Stop', { kind: 'turn-end', native: new Map([
-    ['claim-guard', { args: ['--harness', harness], branches: ['claim-guard'] }],
-    ['harness-state-refresh', { args: [], branches: ['harness-state-refresh'] }],
     ['turn-pause', { args: ['--harness', harness, 'Stop'], branches: ['turn-pause'] }],
   ]) }],
   ['SessionStart', { kind: 'session-start', matcher: 'startup|resume', native: new Map([

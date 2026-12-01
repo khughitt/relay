@@ -97,8 +97,8 @@ export const matchSubscribers = (config, { kind }) => config.subscribers.filter(
   return { root, output, settings, snapshot, sourceFile, identity, freeze, write, snapshotOf, hooks, configSha, deployedName, installed, entry, git };
 }
 
-const stop = [['~/ops/claim-guard --harness claude-code', ['claim-guard']],
-  ['~/.local/bin/harness-state-refresh', ['harness-state-refresh']], ['~/hq/turn-pause --harness claude-code Stop', ['turn-pause']]];
+// Donor-2's Stop: relay runs familiar, the claim guard and the refresh; turn-pause stays native.
+const stop = [['~/hq/tools/turn-pause --harness claude-code Stop', ['turn-pause']]];
 const start = [['~/ops/claude-sessionstart', ['claude-sessionstart.halt', 'claude-sessionstart.stale', 'claude-sessionstart.index-repair']],
   ['~/lore/claude-profile', ['claude-profile']], ['~/ops/capture-notice', ['capture-notice']]];
 
