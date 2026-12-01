@@ -285,8 +285,9 @@ nothing. Inside the sandbox the `tasks` binary and the familiar checkout are
 read-only under `/owners`, the config is read-only, and
 `/owners/.local/bin/harness-state-refresh` resolves into the case's own copy
 of the hq clone. The donor preflight verifies each of these, and that the
-host's familiar checkout is not visible. A successful write probe reports
-its path and stops the run. An unexpected filesystem error reports the
+host's familiar checkout is not visible. The Tasks binary uses a write-access
+check so an executing copy of its inode cannot mask the mount's write status.
+A successful write probe reports its path and stops the run. An unexpected filesystem error reports the
 probe path and errno and also stops the run.
 
 ```sh

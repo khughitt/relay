@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { once } from 'node:events';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -309,14 +310,25 @@ const sandbox = join(dir, 'addressed-sandbox.mjs');
 const hasBwrap = spawnSync('sh', ['-c', 'command -v bwrap'], { env: { PATH: '/usr/bin:/bin' } }).status === 0;
 const sandboxed = (args) => spawnSync(process.execPath, [sandbox, ...args], { encoding: 'utf8', timeout: 60000, env: { PATH: '/usr/bin:/bin', HOME: '/nonexistent' } });
 
-test('the sandbox binds a donor bundle read-only at the owner home and verifies it before any harness', { skip: process.platform !== 'linux' || !hasBwrap }, async (t) => {
+test('the sandbox verifies the donor mounts even when the Tasks executable is in use', { skip: process.platform !== 'linux' || !hasBwrap }, async (t) => {
   const { prepareDonorBundle } = await load('donor-bundle.mjs');
   const f = donorInputs(t);
+  copyFileSync('/usr/bin/sleep', f.inputs.tasks);
   prepareDonorBundle(f.inputs, f.output);
-  const r = sandboxed(['preflight', '--donor', f.output]);
-  assert.equal(r.status, 0, r.stderr + r.stdout);
-  const report = JSON.parse(r.stdout.trim().split('\n').at(-1));
-  assert.deepEqual(report.donor, { owners: 'read-only', config: 'read-only', refresh: '/evidence/donor/hq/.githooks/harness-state-refresh', fixture: 'writable', host: 'hidden' });
+
+  const busy = spawn(f.inputs.tasks, ['60'], { stdio: 'ignore', env: { PATH: '/usr/bin:/bin', HOME: f.base } });
+  const finished = once(busy, 'exit');
+  try {
+    await once(busy, 'spawn');
+    assert.equal(realpathSync(`/proc/${busy.pid}/exe`), f.inputs.tasks);
+    const r = sandboxed(['preflight', '--donor', f.output]);
+    assert.equal(r.status, 0, r.stderr + r.stdout);
+    const report = JSON.parse(r.stdout.trim().split('\n').at(-1));
+    assert.deepEqual(report.donor, { owners: 'read-only', config: 'read-only', refresh: '/evidence/donor/hq/.githooks/harness-state-refresh', fixture: 'writable', host: 'hidden' });
+  } finally {
+    busy.kill();
+    await finished;
+  }
 });
 
 test('the donor preflight identifies an inconclusive write probe by path and errno', { skip: process.platform !== 'linux' || !hasBwrap }, async (t) => {

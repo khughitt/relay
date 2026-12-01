@@ -3,7 +3,7 @@
 // one disposable store, and one independently recorded recipient turn boundary.
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { accessSync, appendFileSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createConnection, createServer } from 'node:net';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -179,7 +179,8 @@ function donorPreflight(pins) {
     }
     throw new Error(`donor write probe at ${path} unexpectedly succeeded`);
   };
-  requireRefusedWrite(`${owners}/.cargo/bin/tasks`);
+  // An executing inode rejects writable opens on either mount with ETXTBSY.
+  requireRefusedWrite(`${owners}/.cargo/bin/tasks`, (path) => accessSync(path, constants.W_OK));
   requireRefusedWrite(`${owners}/.local/bin/shadow`, writeFileSync);
   requireRefusedWrite(`${owners}/d/familiar/package.json`);
   requireRefusedWrite(`${fixture}/stop.json`);
