@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -228,7 +228,8 @@ function donorInputs(t) {
   const base = realpathSync(scratch(t));
   const hq = join(base, 'hq'), familiar = join(base, 'familiar'), relay = join(base, 'relay');
   const hqRepo = gitRepo(hq, [['scripts/addressed-stop-candidate.py', RENDERER], ['relay/subscribers.donor-2.template.json', `${JSON.stringify(DONOR_TEMPLATE, null, 2)}\n`],
-    ['harnesses/hook-routes.toml', 'search_path = []\n'], ['.githooks/harness-state-refresh', '#!/bin/sh\ncat >/dev/null\n', 0o755]]);
+    ['harnesses/hook-routes.toml', 'search_path = []\n'], ['.githooks/harness-state-refresh', '#!/bin/sh\ncat >/dev/null\n', 0o755],
+    ['justfile', 'setup:\n    git config core.hooksPath .githooks\n    mkdir -p local/codex/rules\n'], ['.gitignore', 'local/\n']]);
   const familiarRepo = gitRepo(familiar, [['bin/familiar', '#!/usr/bin/env node\n', 0o755], ['package.json', '{"name":"familiar"}\n'], ['package-lock.json', '{}\n'], ['.gitignore', 'node_modules\n']]);
   mkdirSync(join(familiar, 'node_modules'), { recursive: true }); writeFileSync(join(familiar, 'node_modules', '.package-lock.json'), '{"packages":{}}\n');
   const relayRepo = gitRepo(relay, [['bin/relay.js', '// relay\n'], ['src/index.js', 'export {};\n'], ['scripts/hook-qualification/run.mjs', '// runner\n'], ['package.json', '{}\n']]);
@@ -255,6 +256,10 @@ test('a donor bundle pins every input and renders the four Stop subscribers at t
   assert.equal(manifest.config.outerMs, DONOR_OUTER_MS);
   assert.ok(manifest.config.admittedMs >= 23000, `admits the owner limits (${manifest.config.admittedMs})`);
   assert.equal(readFileSync(join(f.output, 'fixture', 'hq', '.githooks', 'harness-state-refresh'), 'utf8'), '#!/bin/sh\ncat >/dev/null\n');
+  // The refresh owner's checkout is set up by its own recipe, inside the clone only.
+  assert.ok(statSync(join(f.output, 'fixture', 'hq', 'local', 'codex', 'rules')).isDirectory());
+  assert.equal(spawnSync('git', ['-C', join(f.output, 'fixture', 'hq'), 'config', 'core.hooksPath'], { encoding: 'utf8', env: { PATH: '/usr/bin:/bin', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } }).stdout.trim(), '.githooks');
+  assert.equal(spawnSync('git', ['-C', f.inputs.hq, 'config', 'core.hooksPath'], { encoding: 'utf8', env: { PATH: '/usr/bin:/bin', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } }).status, 1, 'the source checkout is untouched');
   assert.deepEqual(checkDonorBundle(f.output).identity, manifest.identity);
   assert.throws(() => prepareDonorBundle(f.inputs, f.output), /new bundle directory/);
 });

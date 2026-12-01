@@ -273,8 +273,8 @@ subscribers are not exactly those four. The owner commands must be named as
 the sandbox binds them, and the composition must admit at 600,000 ms. The
 config is rendered with `/owners` as the owner home and
 `/evidence/run/bin` as the candidate launcher directory. The bundle also
-holds a private hq clone at the refresh commit with the source checkout's
-`harness-state` filter settings. Its manifest records the config digest and
+holds a private hq clone at the refresh commit, set up by that commit's own
+`just setup`, which writes only inside the clone. Its manifest records the config digest and
 a digest of that fixture state.
 
 `check`, and every sandbox donor launch, observe each pinned input again and

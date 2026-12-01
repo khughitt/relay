@@ -146,15 +146,12 @@ export function prepareDonorBundle(inputs, output) {
     const budget = budgetFor({ harness: 'claude-code', nativeEvent: 'Stop', outerMs: DONOR_OUTER_MS });
     checkBudget(config, budget, { harness: 'claude-code', kind: 'turn-end', nativeEvent: 'Stop' });
     writeFileSync(join(fixture, 'stop.json'), rendered, { mode: 0o600 });
-    // The refresh owner works on the checkout it lives in: a private clone at the pinned commit.
+    // The refresh owner works on the checkout it lives in: a private clone at the pinned commit,
+    // set up by that commit's own `just setup`, which writes only inside the clone.
     const refresh = identity.owners['harness-state-refresh'], hq = join(fixture, 'hq');
     checked('git', ['clone', '--quiet', '--no-hardlinks', '--no-checkout', refresh.path, hq]);
     checked('git', ['-C', hq, 'checkout', '--quiet', '--detach', refresh.commit]);
-    const filters = spawnSync('git', ['-C', refresh.path, 'config', '--get-regexp', '^filter\\.harness-state\\.'], { encoding: 'utf8', env: CLEAN_ENV });
-    for (const line of (filters.status === 0 ? filters.stdout : '').split('\n').filter(Boolean)) {
-      const [key, ...value] = line.split(' ');
-      checked('git', ['-C', hq, 'config', key, value.join(' ')]);
-    }
+    checked('just', ['setup'], { cwd: hq, env: { ...CLEAN_ENV, HOME: root } });
     const manifest = { schema: 1, kind: 'addressed-donor-bundle', inputs: { ...inputs }, identity, sandbox: SANDBOX,
       config: { path: 'fixture/stop.json', sha256: sha(rendered), stop: DONOR_STOP, outerMs: DONOR_OUTER_MS, admittedMs: budget.subscribersMs,
         limits: Object.fromEntries(stop.map((/** @type {any} */ s) => [s.name, s.timeoutMs])) },
