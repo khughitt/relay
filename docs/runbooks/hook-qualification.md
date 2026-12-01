@@ -313,7 +313,13 @@ durable submission and emits `interrupt-ready.json`. Use the sandbox wall to
 interrupt the hold. Verify the marker, partial verdict or launch-failure
 record, and cleanup before counting it as recovery evidence.
 The trace drops only the refusal reason that
-relay also writes to stderr on a blocked Stop. Familiar must also have recorded
+relay also writes to stderr on a blocked Stop. Before each session starts, its
+private home gets Familiar's own setup, as an installed Familiar has it: `familiar
+scheme set dark` and the pinned checkout's fixture theme, active. Without that
+setup the observer records attention and then fails its visual pass before
+writing a session row. Only the wired Stop carries the 600 s binding; the other
+native events keep the pilot's 20 s, inside relay's SessionEnd limit.
+Familiar must also have recorded
 the recipient as an owned Claude Code session in its private state, and
 harness-state-refresh must have left its `local/harness-state.lock` record in the
 case's hq clone. In `donor-delivery` the recipient's retry Stop finishes before

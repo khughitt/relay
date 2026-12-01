@@ -235,6 +235,28 @@ const donorFlows = /** @type {Record<string, string>} */ ({
   ...Object.fromEntries([...donorFaults.keys()].map((name) => [name, 'competing-guard'])),
 });
 export const donorCases = Object.keys(donorFlows);
+
+/**
+ * The outer budget each wired native event gets. Stop carries the run's binding (the deployed
+ * 600 s for a donor case); the other events keep the pilot's own 20 s, inside relay's SessionEnd limit.
+ * @param {string} event @param {number} stopOuterMs
+ */
+export const hookOuterMs = (event, stopOuterMs) => event === 'Stop' ? stopOuterMs : Math.min(stopOuterMs, 20000);
+
+/**
+ * Familiar's own setup in a private session home, as an installed Familiar has it: a colour scheme
+ * and an active theme, here the pinned checkout's fixture pack. Without them its observer records
+ * attention, then fails its visual pass before writing the session row.
+ * @param {string} home @param {string} launcher
+ * @param {(program: string, args: string[], options: {cwd: string, env: Record<string, string>, timeout: number}) => Promise<{code: number|null}>} run
+ */
+export async function seedFamiliar(home, launcher, run) {
+  const env = { PATH: '/usr/bin:/bin', HOME: home, LANG: 'C.UTF-8' };
+  for (const args of [['scheme', 'set', 'dark'], ['theme', 'add', join(dirname(dirname(launcher)), 'tests/fixtures/theme-pack')]]) {
+    need((await run(launcher, args, { cwd: home, env, timeout: 10000 })).code === 0, `fixture familiar ${args.slice(0, 2).join(' ')} failed`);
+  }
+  writeFileSync(join(home, '.config/familiar/config.yaml'), 'theme: fixture\n', { mode: 0o600 });
+}
 const cases = ['delivery', 'trace-lost', 'competing-guard', ...unavailable,
   'sender-restart', 'recipient-cancel', 'recipient-idle', 'recipient-death', ...donorCases];
 
@@ -337,6 +359,7 @@ async function run({ output, claude, outerMs, scenario, donor }) {
   const { purpose: _purpose, ...requiredGuard } = required;
   /** @type {import('../../../src/types.js').Subscribers} */
   let stopConfig;
+  let familiarLauncher = '';
   if (donor === null) {
     stopConfig = { schema: 3, searchPath: [bin, '/usr/bin', '/bin'], subscribers: flow === 'competing-guard' ? [requiredGuard, optional] : [optional] };
   } else {
@@ -346,6 +369,9 @@ async function run({ output, claude, outerMs, scenario, donor }) {
     need(digest(bytes) === donor.sha256, 'the donor config is not the pinned bytes');
     stopConfig = validateSubscribers(JSON.parse(bytes.toString('utf8')));
     need(stopConfig.searchPath[0] === bin, `the donor config does not search this run's relay launcher (${bin}) first`);
+    const familiar = stopConfig.subscribers.find((subscriber) => subscriber.name === 'familiar');
+    need(familiar?.argv.length === 3 && familiar.argv[0] === 'env', 'the donor config has no familiar observer launched through env');
+    familiarLauncher = /** @type {any} */ (familiar).argv[1];
   }
   if (donor === null && flow === 'competing-guard') {
     writeFileSync(join(bin, 'fixture-mandatory'), `#!/bin/sh
@@ -454,10 +480,12 @@ fi
     const requests = join(dir, 'requests');
     mkdirSync(dir, { mode: 0o700 });
     if (resume === null) seedClaudeHome(home, work);
+    if (donor !== null && resume === null) await seedFamiliar(home, familiarLauncher, owner.run);
     if (donor !== null && label === 'recipient') await seedTasks(home);
     const hooks = Object.fromEntries(['SessionStart', 'UserPromptSubmit', 'Stop', 'SessionEnd'].map((event) => {
-      const command = quoteCommand([node, self, 'trace', event === 'Stop' ? config : emptyConfig, evidence, String(outerMs), event, label]);
-      return [event, [{ hooks: [{ type: 'command', command, timeout: Math.ceil(outerMs / 1000) }] }]];
+      const budget = hookOuterMs(event, outerMs);
+      const command = quoteCommand([node, self, 'trace', event === 'Stop' ? config : emptyConfig, evidence, String(budget), event, label]);
+      return [event, [{ hooks: [{ type: 'command', command, timeout: Math.ceil(budget / 1000) }] }]];
     }));
     write(join(home, '.claude/settings.json'), { hooks, permissions: claudeFixturePermissions(replies) });
     const stub = await startStubModel({ runDir: dir, replies });

@@ -418,6 +418,35 @@ test('a Stop trace keeps relay diagnostics and drops only the refusal reason rel
   assert.equal(relayDiagnostics(`${'x'.repeat(900)}\n`.repeat(30), { decision: 'allow' }, 0).length, 20, 'bounded');
 });
 
+test('only the wired Stop carries the run binding; the other native events keep the pilot budget', async () => {
+  const { hookOuterMs } = await load('addressed.mjs');
+  assert.equal(hookOuterMs('Stop', 600000), 600000, 'the donor Stop carries the deployed binding');
+  for (const event of ['SessionStart', 'UserPromptSubmit', 'SessionEnd']) assert.equal(hookOuterMs(event, 600000), 20000, event);
+  for (const event of ['SessionStart', 'UserPromptSubmit', 'Stop', 'SessionEnd']) assert.equal(hookOuterMs(event, 20000), 20000, `${event} in a one-guard case`);
+});
+
+test('a donor session home gets Familiar\'s own scheme and active theme from the pinned checkout', async (t) => {
+  const { seedFamiliar } = await load('addressed.mjs');
+  const root = scratch(t), checkout = join(root, 'familiar'), home = join(root, 'home'), log = join(root, 'calls');
+  mkdirSync(join(checkout, 'bin'), { recursive: true });
+  mkdirSync(home);
+  const launcher = join(checkout, 'bin', 'familiar');
+  writeFileSync(launcher, `#!/bin/sh
+printf '%s|%s\\n' "$HOME" "$*" >> ${JSON.stringify(log)}
+[ -z "\${FAIL-}" ] || exit 3
+mkdir -p "$HOME/.config/familiar"
+`, { mode: 0o700 });
+  const run = (/** @type {string} */ program, /** @type {string[]} */ args, /** @type {any} */ options) =>
+    Promise.resolve({ code: spawnSync(program, args, { ...options, encoding: 'utf8' }).status });
+  await seedFamiliar(home, launcher, run);
+  assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n'),
+    [`${home}|scheme set dark`, `${home}|theme add ${join(checkout, 'tests/fixtures/theme-pack')}`]);
+  assert.equal(readFileSync(join(home, '.config/familiar/config.yaml'), 'utf8'), 'theme: fixture\n');
+  mkdirSync(join(root, 'other'));
+  const failing = (/** @type {string} */ program, /** @type {string[]} */ args, /** @type {any} */ options) => run(program, args, { ...options, env: { ...options.env, FAIL: '1' } });
+  await assert.rejects(seedFamiliar(join(root, 'other'), launcher, failing), /fixture familiar scheme set failed/);
+});
+
 test('the combined donor faults require the exact denial, an untouched pending request and later native receipt', async () => {
   const { judgeDonor, pilotVerdict } = await load('addressed.mjs');
   const recipient = 'claude-code:recipient', sender = 'claude-code:sender', id = 'question-id';
