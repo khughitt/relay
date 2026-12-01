@@ -36,10 +36,12 @@ test('parseValues follows the grammar and refuses what does not fit', () => {
   assert.deepEqual(parseValues(bool, ['q1=false']), { q1: { type: 'boolean', value: false } });
 });
 test('list, show, answer, and the waiter hears it', { timeout: 30000 }, async (t) => {
-  const { socketPath, q, asker } = await setup(t);
+  const { p, socketPath, q, asker } = await setup(t);
   const list = await runInbox({ action: 'list', args: [], socketPath });
   assert.deepEqual(list.json.entries.map((e) => e.id), [q.id]);
-  assert.match(list.text, new RegExp(`^${q.id} pending claude-code:s1 Which shape\\?$`, 'm'));
+  const pretty = runCli(p, ['--pretty', 'inbox', 'list']);
+  assert.equal(pretty.status, 0, pretty.stderr);
+  assert.match(pretty.stdout, new RegExp(`^${q.id} pending claude-code:s1 Which shape\\?$`, 'm'));
   const show = await runInbox({ action: 'show', args: [q.id], socketPath });
   assert.equal(show.json.entry.id, q.id);
   assert.match(show.text, /pending/);
@@ -51,14 +53,16 @@ test('list, show, answer, and the waiter hears it', { timeout: 30000 }, async (t
   await assert.rejects(runInbox({ action: 'answer', args: [q.id, 'q1=o1'], socketPath }), { code: 'ALREADY_ANSWERED' });
 });
 test('human output labels handed and consumed while JSON keeps machine states', { timeout: 30000 }, async (t) => {
-  const { socketPath, q, asker } = await setup(t);
+  const { p, socketPath, q, asker } = await setup(t);
   await runInbox({ action: 'answer', args: [q.id, 'q1=o2'], socketPath });
   await asker.next((m) => m.type === 'state' && m.entry.state === 'answered');
   asker.send('handed');
   await asker.next((m) => m.op === 'handed');
   let result = await runInbox({ action: 'list', args: [], socketPath });
   assert.equal(result.json.entries[0].state, 'handed');
-  assert.match(result.text, new RegExp(`^${q.id} handed to the agent `, 'm'));
+  const pretty = runCli(p, ['--pretty', 'inbox', 'list']);
+  assert.equal(pretty.status, 0, pretty.stderr);
+  assert.match(pretty.stdout, new RegExp(`^${q.id} handed to the agent `, 'm'));
   const conn = await connectSocket(socketPath);
   try {
     await conn.request('confirm', { harness: 'claude-code', callId: 'toolu_1', observed: { 'Which shape?': 'Square' } });

@@ -55,8 +55,6 @@ function humanState(entry) {
   if (!entry.answer || typeof cause !== 'string') throw relayError('INVALID_ENTRY', 'undeliverable entry is missing its saved answer or recorded cause');
   return `saved answer ${JSON.stringify(entry.answer)}; reason: ${cause}`;
 }
-/** @param {import("../types.js").Entry} e */
-const line = (e) => `${e.id} ${humanState(e)}${e.kind === 'question' && e.presentation === 'desktop' ? ' (desktop)' : ''} ${e.kind === 'notice' ? `notice ${e.notice.body.title}` : `${e.question.from.agentId ?? 'user'} ${e.question.body.items[0].prompt}`}`;
 /** @param {import("../types.js").QuestionEntry} entry @param {string} kind @param {unknown} body @param {() => number} clock @param {() => string} newId */
 const reply = (entry, kind, body, clock, newId) => ({ schema: 1, id: newId(), kind, correlationId: entry.id, from: { kind: 'user' }, to: entry.question.from,
   createdAt: clock(), context: entry.question.context, body });
@@ -86,7 +84,18 @@ export async function runInbox({ action, args = [], decline = false, since, file
     if (action === 'list') {
       if (args.length) throw usage('inbox list takes no arguments');
       const r = ok(await conn.request('list', since === undefined ? {} : { since }));
-      return { json: { seq: r.seq, entries: r.entries }, text: r.entries.map((/** @type {import("../types.js").Entry} */ e) => `${line(e)}\n`).join('') };
+      const records = r.entries.map((/** @type {import("../types.js").Entry} */ entry) => {
+        const status = humanState(entry) + (entry.kind === 'question' && entry.presentation === 'desktop' ? ' (desktop)' : '');
+        const actor = entry.kind === 'notice' ? 'notice' : entry.question.from.agentId ?? 'user';
+        const title = entry.kind === 'notice' ? entry.notice.body.title : entry.question.body.items[0].prompt;
+        return [
+          { label: 'entry', text: entry.id },
+          { label: 'state', text: status },
+          { label: 'from', text: actor, harness: actor.split(':', 1)[0] },
+          { label: 'subject', text: title.replace(/\s+/g, ' ') },
+        ];
+      });
+      return { json: { seq: r.seq, entries: r.entries }, rows: records };
     }
     const [id, ...rest] = args;
     if (!id) throw usage(`inbox ${action} needs an id`);

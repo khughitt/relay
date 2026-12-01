@@ -1,6 +1,6 @@
 {
   "name": "relay",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "private": true,
   "license": "MIT",
   "type": "module",
@@ -23,6 +23,7 @@
   "files": [
     "bin/",
     "src/",
+    "tools/palette.json",
     "integrations/forward/*.js",
     "integrations/opencode/*.js",
     "integrations/pi/*.js",

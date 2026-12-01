@@ -226,3 +226,14 @@ test('a model with spaces is unstampable despite verified turn evidence', (t) =>
   assert.equal(r.answer.reason, 'unstampable');
   assert.match(r.detail, /gpt oss/);
 });
+
+import {exceptionBytes, exceptionCases} from './helpers/hq-exceptions.js';
+for (const c of exceptionCases('codex-model')) test(c.id, t => {
+  const {env, thread} = storeWith(t, {lines: () => exceptionBytes(c).toString().trimEnd().split('\n')});
+  assert.equal(thread, c.input.thread);
+  const {lo, hi} = c.input;
+  const {verified, model, effort, reason} = resolve(env, fakeOps({start: {lo, hi}})).answer;
+  assert.deepEqual({verified, model, effort, reason}, {
+    verified: c.expected.verified, model: c.expected.model, effort: c.expected.effort, reason: c.expected.reason,
+  });
+});

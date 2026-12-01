@@ -208,7 +208,14 @@ export async function main(rawArgs, { list = listAgents, whoami = async () => (a
       if (mode === 'json') await emit(stdout, `${JSON.stringify(r)}\n`);
       else {
         const agents = Object.values(r.snapshot?.agents ?? {});
-        await emit(stdout, agents.map((a) => `${a.id} ${a.harness} ${a.state} ${a.scope}${a.root ? ` root=${a.root}` : ''}\n`).join(''));
+        const { presentRows } = await import('../src/cli/pretty.js');
+        await emit(stdout, presentRows(agents.map(a => [
+          { label: 'session', text: a.id },
+          { label: 'harness', text: a.harness, harness: a.harness },
+          { label: 'state', text: a.state },
+          { label: 'scope', text: a.scope },
+          { label: 'root session', text: a.root ? `root=${a.root}` : '' },
+        ]), { width: stdout.columns || 100, color: Boolean(stdout.isTTY && !process.env.NO_COLOR) }));
       }
       return 0;
     }
@@ -289,7 +296,11 @@ export async function main(rawArgs, { list = listAgents, whoami = async () => (a
       const r = await (await import('../src/cli/desk.js')).runInbox({ action, args, decline: f['--decline'] === true, since, file: f['--file'],
         surface: /** @type {'cli'|'terminal'|undefined} */ (f['--surface']), reason: /** @type {'user'|'asker'|undefined} */ (f['--reason']),
         socketPath: await socketPathOf(paths().stateDir) });
-      await emit(stdout, mode === 'json' ? `${JSON.stringify(r.json)}\n` : r.text);
+      if (mode === 'json') await emit(stdout, `${JSON.stringify(r.json)}\n`);
+      else if (r.rows) {
+        const { presentRows } = await import('../src/cli/pretty.js');
+        await emit(stdout, presentRows(r.rows, { width: stdout.columns || 100, color: Boolean(stdout.isTTY && !process.env.NO_COLOR) }));
+      } else await emit(stdout, r.text);
       return 0;
     }
     if (cmdName === 'addressed-stop') {

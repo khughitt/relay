@@ -212,8 +212,8 @@ test('a killed supervisor with an acknowledged group is contained by the living 
 });
 
 // Recovery fixtures: handles of processes that have exited, of this live process, of a foreign host.
-async function deadHandle() {
-  const child = spawn('/bin/sleep', ['0.01'], { stdio: 'ignore' });
+async function deadHandle(home) {
+  const child = spawn('/bin/sleep', ['0.01'], { stdio: 'ignore', env: { PATH: '/usr/bin:/bin', HOME: home } });
   const handle = ops.handleOf(child.pid);
   await new Promise((resolve) => child.once('exit', resolve));
   return handle;
@@ -222,11 +222,12 @@ const write = (dir, record) => writeFile(join(dir, `${randomUUID()}.json`), JSON
 
 test('recovery removes only verified-dead records, retains every other kind and never signals', async (t) => {
   const dir = await recordDir(t); await mkdir(dir, { recursive: true });
-  const dead = await deadHandle(), alive = ops.handleOf(process.pid), foreign = { ...alive, host: 'elsewhere.invalid' };
-  const bystander = spawn('/bin/sleep', ['30'], { stdio: 'ignore', detached: true });
+  const dead = await deadHandle(dir), alive = ops.handleOf(process.pid), foreign = { ...alive, host: 'elsewhere.invalid' };
+  const childEnv = { PATH: '/usr/bin:/bin', HOME: dir };
+  const bystander = spawn('/bin/sleep', ['30'], { stdio: 'ignore', detached: true, env: childEnv });
   t.after(() => { try { process.kill(-bystander.pid, 'SIGKILL'); } catch {} });
   const reused = { ...ops.handleOf(bystander.pid), start: '1' };
-  const orphan = spawn('/bin/sleep', ['30'], { stdio: 'ignore', detached: true });
+  const orphan = spawn('/bin/sleep', ['30'], { stdio: 'ignore', detached: true, env: childEnv });
   t.after(() => { try { process.kill(-orphan.pid, 'SIGKILL'); } catch {} });
   const survivor = ops.handleOf(orphan.pid);
   await write(dir, { phase: 'idle', supervisor: dead, parent: dead, child: null, pgid: null });
@@ -241,7 +242,9 @@ test('recovery removes only verified-dead records, retains every other kind and 
   const kill = process.kill;
   process.kill = (...args) => { signals++; return kill.apply(process, args); };
   let recovered;
-  try { recovered = await recoverChildRecords({ dir }); } finally { process.kill = kill; }
+  try {
+    recovered = await recoverChildRecords({ dir, clock: () => 0, groupAlive: (pgid) => pgid === survivor.pid });
+  } finally { process.kill = kill; }
   assert.equal(recovered.removed.length, 3, 'dead idle, dead active and reused-pid records go');
   assert.equal(recovered.incidents.length, 5);
   const text = recovered.incidents.join('\n');
@@ -255,12 +258,29 @@ test('recovery removes only verified-dead records, retains every other kind and 
 
 test('recovery scans at most 128 records per reap and continues from its cursor', async (t) => {
   const dir = await recordDir(t); await mkdir(dir, { recursive: true });
-  const dead = await deadHandle();
+  const dead = await deadHandle(dir);
   for (let i = 0; i < 130; i++) await write(dir, { phase: 'idle', supervisor: dead, parent: dead, child: null, pgid: null });
-  const first = await recoverChildRecords({ dir });
+  const clock = () => 0;
+  const first = await recoverChildRecords({ dir, clock });
   assert.equal(first.inspected, 128); assert.equal(first.removed.length, 128); assert.notEqual(first.nextCursor, null);
-  const second = await recoverChildRecords({ dir, cursor: first.nextCursor });
+  const second = await recoverChildRecords({ dir, cursor: first.nextCursor, clock });
   assert.equal(second.inspected, 2); assert.equal(second.nextCursor, null);
+  assert.deepEqual(await records(dir), []);
+});
+
+test('recovery stops at its elapsed scan budget and keeps the cursor', async (t) => {
+  const dir = await recordDir(t); await mkdir(dir, { recursive: true });
+  const dead = await deadHandle(dir);
+  const record = { phase: 'idle', supervisor: dead, parent: dead, child: null, pgid: null };
+  await write(dir, record);
+  await write(dir, record);
+  const times = [0, 0, 500];
+  const first = await recoverChildRecords({ dir, clock: () => times.shift() ?? 500 });
+  assert.equal(first.inspected, 1);
+  assert.equal(first.removed.length, 1);
+  assert.equal(first.nextCursor, first.removed[0]);
+  const second = await recoverChildRecords({ dir, cursor: first.nextCursor, clock: () => 0 });
+  assert.equal(second.removed.length, 1);
   assert.deepEqual(await records(dir), []);
 });
 
@@ -268,7 +288,7 @@ test('relay reap runs recovery after reconciliation, even when reconciliation fa
   const p = await tempPaths(t), dir = join(p.stateDir, 'children');
   await mkdir(dir, { recursive: true, mode: 0o700 });
   await writeSubscribers(p, []);
-  await write(dir, { phase: 'idle', supervisor: await deadHandle(), parent: await deadHandle(), child: null, pgid: null });
+  await write(dir, { phase: 'idle', supervisor: await deadHandle(dir), parent: await deadHandle(dir), child: null, pgid: null });
   await writeFile(join(dir, `${randomUUID()}.json`), 'garbage');
   const { diagnostics } = await reconcile({}, { paths: p });
   assert.match(diagnostics.join('\n'), /CLEANUP_INCIDENT: .*malformed/);

@@ -165,3 +165,15 @@ test('provenance wait is cancelled and slow reads consume its deadline',async t=
  let clock=0,reads=0;const slow={read:async()=>{reads++;clock+=200;return {state:'ok',calls:new Map()}}};assert.equal(await findProvenance(slow,'c',{waitMs:100,now:()=>clock}),'unidentified');assert.equal(reads,1);
  const b=new AbortController();await assert.rejects(findProvenance(f.record,'c',{signal:b.signal,sleep:async()=>b.abort()}),/abort|interrupted/i);
 });
+
+import {exceptionBytes, exceptionCases} from './helpers/hq-exceptions.js';
+for (const c of exceptionCases('codex-question')) test(c.id, async t => {
+  const f = fixture(t, exceptionBytes(c).toString());
+  const record = await f.record.read();
+  assert.equal(record.state, 'ok');
+  const [call] = record.calls.keys(), [outputCall] = record.outputs.keys(), [turn] = record.turnEnds.keys();
+  const answer = outputCall ? JSON.parse(record.outputs.get(outputCall)) : null;
+  const provenance = await findProvenance(f.record, c.input.item, {waitMs: 0});
+  const receipt = matchReceipt(record, c.input.item, c.input.answer);
+  assert.deepEqual({call, turn, outputCall: outputCall ?? null, answer, provenance, receipt}, c.expected);
+});

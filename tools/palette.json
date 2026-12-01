@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "harness": {
+    "claude-code": {
+      "aliases": [
+        "claude"
+      ],
+      "rgb": "#d97e38",
+      "xterm": 166
+    },
+    "codex": {
+      "aliases": [],
+      "rgb": "#4b99d7",
+      "xterm": 32
+    },
+    "agy": {
+      "aliases": [],
+      "rgb": "#439458",
+      "xterm": 65
+    },
+    "pi": {
+      "aliases": [],
+      "rgb": "#765fca",
+      "xterm": 99
+    }
+  }
+}

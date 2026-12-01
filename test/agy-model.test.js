@@ -150,3 +150,14 @@ test('unset trajectory does not compare the generation trajectory', async (t) =>
   const result = await resolve({ ANTIGRAVITY_CONVERSATION_ID: conversation, ANTIGRAVITY_SOURCE_METADATA: metadata(), ANTIGRAVITY_APP_DATA_DIR: appData });
   assert.equal(result.answer.agent, 'agy/gemini-4-argon@high');
 });
+
+import {exceptionBytes, exceptionCases} from './helpers/hq-exceptions.js';
+for (const c of exceptionCases('agy-model')) test(c.id, async t => {
+  const {conversation, step, trajectory} = c.input;
+  const {env, database} = fixture(t, [], conversation);
+  fs.writeFileSync(database, exceptionBytes(c));
+  env.ANTIGRAVITY_SOURCE_METADATA = metadata(step, conversation);
+  env.ANTIGRAVITY_TRAJECTORY_ID = trajectory;
+  const {verified, model, effort, reason, source} = (await resolve(env)).answer;
+  assert.deepEqual({verified, model, effort, reason, step: source.step, generation: source.generation ?? null}, c.expected);
+});
