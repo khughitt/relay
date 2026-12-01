@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -190,4 +191,182 @@ test('the survivor scan takes only run programs naming a path inside the run, ne
   assert.deepEqual(found.map((entry) => entry.pid).sort(), [20]);
   assert.equal(ownedByRun(['/bin/sh', `${root}/bin/relay-probe-quick`, 'session-end-SessionEnd'], { root, programs }), false);
   assert.equal(ownedByRun(['/bin/sh', `${root}/bin/relay-probe-quick`, `${root}/subs`], { root, programs }), true);
+});
+
+// ---- the addressed Stop donor bundle ----
+
+// A stand-in for hq's renderer: the donor's Stop owners at a given home, then the addressed guard.
+const RENDERER = `import json, sys
+args = dict(zip(sys.argv[1::2], sys.argv[2::2]))
+home, relay_bin = args["--home"], args["--relay-bin-dir"]
+template = json.load(open(__file__.rsplit("/", 2)[0] + "/relay/subscribers.donor-2.template.json"))
+subs = [{**s, "argv": [part.replace("@HOME@", home) for part in s["argv"]]} for s in template["subscribers"]]
+subs.append({"name": "addressed-delivery", "purpose": "addressed-delivery", "role": "guard", "harnesses": ["claude-code"],
+  "kinds": ["turn-end"], "nativeEvents": ["Stop"], "argv": ["relay", "addressed", "stop"], "timeoutMs": 750})
+json.dump({"schema": 3, "searchPath": [relay_bin, home + "/.local/bin", home + "/bin", home + "/.cargo/bin", "/usr/bin", "/bin"], "subscribers": subs}, sys.stdout, indent=2)
+`;
+const DONOR_TEMPLATE = { schema: 2, subscribers: [
+  { name: 'familiar', role: 'observer', registry: 'snapshot', harnesses: ['claude-code', 'codex'], kinds: ['session-start', 'turn-end'], argv: ['env', '@HOME@/d/familiar/bin/familiar', 'observe'], timeoutMs: 2000 },
+  { name: 'tasks-halt-notice', role: 'notice', harnesses: ['claude-code'], kinds: ['session-start'], argv: ['tasks', 'hook', 'halt-notice'], timeoutMs: 1000 },
+  { name: 'tasks-claim-guard', role: 'guard', harnesses: ['claude-code'], kinds: ['turn-end'], argv: ['tasks', 'hook', 'claim-guard'], timeoutMs: 12000 },
+  { name: 'harness-state-refresh', role: 'observer', registry: 'occurrence', harnesses: ['claude-code', 'codex'], kinds: ['turn-end'], argv: ['harness-state-refresh'], timeoutMs: 6000 },
+] };
+function gitRepo(path, files) {
+  const env = { PATH: '/usr/bin:/bin', HOME: path, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+  const git = (...args) => { const r = spawnSync('git', ['-C', path, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', ...args], { encoding: 'utf8', env }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
+  mkdirSync(path, { recursive: true });
+  git('init', '--quiet');
+  assert.equal(git('rev-parse', '--show-toplevel'), path);
+  assert.equal(git('rev-parse', '--absolute-git-dir'), join(path, '.git'));
+  for (const [file, text, mode] of files) { mkdirSync(dirname(join(path, file)), { recursive: true }); writeFileSync(join(path, file), text, { mode: mode ?? 0o644 }); }
+  git('add', '-A'); git('commit', '--quiet', '-m', 'fixture');
+  return { git, commit: git('rev-parse', 'HEAD') };
+}
+const program = (path, text) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, `#!/bin/sh\n${text}\n`, { mode: 0o755 }); return path; };
+
+function donorInputs(t) {
+  const base = realpathSync(scratch(t));
+  const hq = join(base, 'hq'), familiar = join(base, 'familiar'), relay = join(base, 'relay');
+  const hqRepo = gitRepo(hq, [['scripts/addressed-stop-candidate.py', RENDERER], ['relay/subscribers.donor-2.template.json', `${JSON.stringify(DONOR_TEMPLATE, null, 2)}\n`],
+    ['harnesses/hook-routes.toml', 'search_path = []\n'], ['.githooks/harness-state-refresh', '#!/bin/sh\ncat >/dev/null\n', 0o755]]);
+  const familiarRepo = gitRepo(familiar, [['bin/familiar', '#!/usr/bin/env node\n', 0o755], ['package.json', '{"name":"familiar"}\n'], ['package-lock.json', '{}\n'], ['.gitignore', 'node_modules\n']]);
+  mkdirSync(join(familiar, 'node_modules'), { recursive: true }); writeFileSync(join(familiar, 'node_modules', '.package-lock.json'), '{"packages":{}}\n');
+  const relayRepo = gitRepo(relay, [['bin/relay.js', '// relay\n'], ['src/index.js', 'export {};\n'], ['scripts/hook-qualification/run.mjs', '// runner\n'], ['package.json', '{}\n']]);
+  const inputs = { relay, hq, renderer: hq, refresh: hq, familiar, node: process.execPath, ownerNode: process.execPath,
+    claude: program(join(base, 'claude', 'versions', '2.1.999'), 'echo "2.1.999 (Claude Code)"'),
+    tasks: program(join(base, 'cargo', 'tasks'), '[ "$1" = --version ] && echo "tasks 9.9.9"') };
+  return { base, inputs, hqRepo, familiarRepo, relayRepo, output: join(base, 'bundle') };
+}
+
+test('a donor bundle pins every input and renders the four Stop subscribers at the sandbox paths', async (t) => {
+  const { prepareDonorBundle, checkDonorBundle, DONOR_OUTER_MS } = await load('donor-bundle.mjs');
+  const f = donorInputs(t);
+  const manifest = prepareDonorBundle(f.inputs, f.output);
+  assert.equal(manifest.identity.candidate.commit, f.relayRepo.commit);
+  assert.equal(manifest.identity.renderer.commit, f.hqRepo.commit);
+  assert.equal(manifest.identity.owners.familiar.commit, f.familiarRepo.commit);
+  assert.match(manifest.identity.owners['tasks-claim-guard'].version, /tasks 9\.9\.9/);
+  assert.match(manifest.identity.claude.version, /2\.1\.999/);
+  const config = JSON.parse(readFileSync(join(f.output, manifest.config.path), 'utf8'));
+  assert.equal(manifest.config.sha256, createHash('sha256').update(readFileSync(join(f.output, manifest.config.path))).digest('hex'));
+  assert.deepEqual(manifest.config.stop, ['familiar', 'tasks-claim-guard', 'harness-state-refresh', 'addressed-delivery']);
+  assert.equal(config.searchPath[0], '/evidence/run/bin');
+  assert.deepEqual(config.subscribers.find((s) => s.name === 'familiar').argv, ['env', '/owners/d/familiar/bin/familiar', 'observe']);
+  assert.equal(manifest.config.outerMs, DONOR_OUTER_MS);
+  assert.ok(manifest.config.admittedMs >= 23000, `admits the owner limits (${manifest.config.admittedMs})`);
+  assert.equal(readFileSync(join(f.output, 'fixture', 'hq', '.githooks', 'harness-state-refresh'), 'utf8'), '#!/bin/sh\ncat >/dev/null\n');
+  assert.deepEqual(checkDonorBundle(f.output).identity, manifest.identity);
+  assert.throws(() => prepareDonorBundle(f.inputs, f.output), /new bundle directory/);
+});
+
+test('a donor bundle refuses at preparation and at launch when any pinned input is missing or changed', async (t) => {
+  const { prepareDonorBundle, checkDonorBundle } = await load('donor-bundle.mjs');
+  const dirty = donorInputs(t);
+  writeFileSync(join(dirty.inputs.familiar, 'bin', 'familiar'), '#!/usr/bin/env node\n// local edit\n');
+  assert.throws(() => prepareDonorBundle(dirty.inputs, dirty.output), /familiar .*uncommitted/);
+  const changes = [
+    ['a newer tasks build', (f) => program(f.inputs.tasks, '[ "$1" = --version ] && echo "tasks 9.9.10"'), /owners\.tasks-claim-guard\.(sha256|version)/],
+    ['a missing tasks binary', (f) => rmSync(f.inputs.tasks), /missing input tasks/],
+    ['a newer familiar commit', (f) => { writeFileSync(join(f.inputs.familiar, 'package.json'), '{"name":"familiar","v":2}\n'); f.familiarRepo.git('commit', '-qam', 'newer'); }, /owners\.familiar\.commit/],
+    ['changed familiar dependencies', (f) => writeFileSync(join(f.inputs.familiar, 'node_modules', '.package-lock.json'), '{"packages":{"x":{}}}\n'), /owners\.familiar\.dependencies/],
+    ['another Claude Code', (f) => program(f.inputs.claude, 'echo "2.1.1000 (Claude Code)"'), /claude\.(sha256|version)/],
+    ['a newer hq refresh', (f) => { writeFileSync(join(f.inputs.hq, '.githooks', 'harness-state-refresh'), '#!/bin/sh\nexit 0\n'); f.hqRepo.git('commit', '-qam', 'newer'); }, /renderer\.commit|refresh/],
+    ['an edited rendered config', (f) => writeFileSync(join(f.output, 'fixture', 'stop.json'), '{}\n'), /config/],
+    ['changed fixture state', (f) => writeFileSync(join(f.output, 'fixture', 'hq', 'extra'), 'x'), /fixture state/],
+  ];
+  for (const [name, change, pattern] of changes) {
+    await t.test(name, (tt) => {
+      const f = donorInputs(tt);
+      prepareDonorBundle(f.inputs, f.output);
+      change(f);
+      assert.throws(() => checkDonorBundle(f.output), pattern);
+    });
+  }
+});
+
+test('a donor render without the exact four Stop subscribers, or that does not admit, is refused', async (t) => {
+  const { prepareDonorBundle } = await load('donor-bundle.mjs');
+  const cases = [
+    ['an owner missing from Stop', (template) => ({ ...template, subscribers: template.subscribers.filter((s) => s.name !== 'harness-state-refresh') }), /Stop subscribers/],
+    ['owner limits that cannot fit', (template) => ({ ...template, subscribers: template.subscribers.map((s) => s.name === 'tasks-claim-guard' ? { ...s, timeoutMs: 600000 } : s) }), /timeoutMs|budget|admit/],
+  ];
+  for (const [name, edit, pattern] of cases) {
+    await t.test(name, (tt) => {
+      const f = donorInputs(tt);
+      writeFileSync(join(f.inputs.hq, 'relay', 'subscribers.donor-2.template.json'), `${JSON.stringify(edit(DONOR_TEMPLATE), null, 2)}\n`);
+      f.hqRepo.git('commit', '-qam', 'edit');
+      assert.throws(() => prepareDonorBundle(f.inputs, f.output), pattern);
+    });
+  }
+});
+
+const sandbox = join(dir, 'addressed-sandbox.mjs');
+const hasBwrap = spawnSync('sh', ['-c', 'command -v bwrap'], { env: { PATH: '/usr/bin:/bin' } }).status === 0;
+const sandboxed = (args) => spawnSync(process.execPath, [sandbox, ...args], { encoding: 'utf8', timeout: 60000, env: { PATH: '/usr/bin:/bin', HOME: '/nonexistent' } });
+
+test('the sandbox binds a donor bundle read-only at the owner home and verifies it before any harness', { skip: process.platform !== 'linux' || !hasBwrap }, async (t) => {
+  const { prepareDonorBundle } = await load('donor-bundle.mjs');
+  const f = donorInputs(t);
+  prepareDonorBundle(f.inputs, f.output);
+  const r = sandboxed(['preflight', '--donor', f.output]);
+  assert.equal(r.status, 0, r.stderr + r.stdout);
+  const report = JSON.parse(r.stdout.trim().split('\n').at(-1));
+  assert.deepEqual(report.donor, { owners: 'read-only', config: 'read-only', refresh: '/evidence/donor/hq/.githooks/harness-state-refresh', fixture: 'writable', host: 'hidden' });
+});
+
+test('a donor run refuses before launch and leaves a durable verdict', async (t) => {
+  const { prepareDonorBundle } = await load('donor-bundle.mjs');
+  const cases = [
+    ['a changed owner', (f) => program(f.inputs.tasks, '[ "$1" = --version ] && echo "tasks 9.9.10"'), /pinned input changed: owners\.tasks-claim-guard/],
+    ['another candidate', () => {}, /bundle pins candidate .*, not this checkout/],
+    ['no wall limit', () => {}, /--wall/, ['--wall']],
+  ];
+  for (const [name, change, pattern, drop = []] of cases) {
+    await t.test(name, (tt) => {
+      const f = donorInputs(tt);
+      prepareDonorBundle(f.inputs, f.output);
+      change(f);
+      const out = join(f.base, 'evidence');
+      const args = ['run', '--revision', 'f'.repeat(40), '--claude', f.inputs.claude, '--output', out, '--case', 'donor-delivery', '--donor', f.output, '--wall', '300']
+        .filter((arg, i, all) => !drop.includes(arg) && !drop.includes(all[i - 1]));
+      const r = sandboxed(args);
+      assert.equal(r.status, 1, r.stdout);
+      const verdict = JSON.parse(readFileSync(join(out, 'launch-refused.json'), 'utf8'));
+      assert.equal(verdict.passed, false);
+      assert.equal(verdict.scenario, 'donor-delivery');
+      assert.match(verdict.reason, pattern);
+      assert.deepEqual(readdirSync(out), ['launch-refused.json'], 'nothing ran');
+    });
+  }
+});
+
+test('the donor verdict needs a clean composition on every recipient Stop, familiar ownership and the real claim denial', async () => {
+  const { judgeDonor, pilotVerdict } = await load('addressed.mjs');
+  const recipient = 'claude-code:11111111-1111-4111-8111-111111111111', sessionId = recipient.slice('claude-code:'.length);
+  const stop = (retry, reply, diagnostics = []) => ({ session: recipient, event: 'Stop', retry, finished: { reply, diagnostics } });
+  const familiar = { schema: 1, sessions: { [sessionId]: { sessionId, agentId: recipient, harness: 'claude-code' } } };
+  const delivered = [stop(false, { decision: 'block', reason: 'get q' }), stop(true, { decision: 'allow' })];
+  const facts = (over = {}) => ({ scenario: 'donor-delivery', stops: delivered, recipient, familiar, taskId: 'fx-abc123', ...over });
+  assert.deepEqual(judgeDonor(facts()), { composition: true, familiarOwned: true, mandatory: null, passed: true });
+  assert.equal(judgeDonor(facts({ stops: [stop(false, { decision: 'allow' }, ['SUBSCRIBER_FAILED: harness-state-refresh exited 1'])] })).composition, false);
+  assert.equal(judgeDonor(facts({ stops: [stop(false, { decision: 'allow' }, ['familiar: ownership unproven'])] })).passed, false);
+  assert.equal(judgeDonor(facts({ stops: [{ ...stop(false, null), finished: null }] })).composition, false, 'an unfinished Stop is not clean');
+  assert.equal(judgeDonor(facts({ stops: [] })).composition, false, 'no Stop is no evidence');
+  assert.equal(judgeDonor(facts({ stops: delivered.map((s) => ({ ...s, finished: { reply: s.finished.reply } })) })).composition, false, 'missing diagnostics are not clean');
+  assert.equal(judgeDonor(facts({ familiar: null })).familiarOwned, false);
+  assert.equal(judgeDonor(facts({ familiar: { sessions: { [sessionId]: { agentId: 'claude-code:other', harness: 'claude-code' } } } })).familiarOwned, false);
+  // Competing: the first ordinary Stop is the real claim guard's denial, naming the held task.
+  const competing = [stop(false, { decision: 'block', reason: 'This session holds fx-abc123; park or finish it.' }), stop(true, { decision: 'allow' }),
+    stop(false, { decision: 'block', reason: 'get q' }), stop(true, { decision: 'allow' })];
+  assert.equal(judgeDonor(facts({ scenario: 'donor-competing', stops: competing })).passed, true);
+  assert.equal(judgeDonor(facts({ scenario: 'donor-competing', stops: [stop(false, { decision: 'block', reason: 'Fixture mandatory hold' }), ...competing.slice(1)] })).mandatory, false);
+  // The case passes only when its flow's own proof and the donor evidence both pass.
+  const proof = { firstBoundary: 'delivered', retryAllowed: true, receipt: true, preserved: true, passed: true };
+  const clean = { failure: null, cleanupFailures: 0, casePassed: false };
+  assert.equal(pilotVerdict('donor-delivery', proof, { ...clean, donor: judgeDonor(facts()) }).deliveryProof, true);
+  assert.equal(pilotVerdict('donor-delivery', proof, { ...clean, donor: judgeDonor(facts({ familiar: null })) }).passed, false);
+  assert.equal(pilotVerdict('donor-delivery', proof, { ...clean, donor: null }).passed, false);
+  assert.equal(pilotVerdict('donor-competing', { ...proof, firstBoundary: 'missed', passed: false }, { ...clean, casePassed: true,
+    donor: judgeDonor(facts({ scenario: 'donor-competing', stops: competing })) }).passed, true);
+  assert.equal(pilotVerdict('delivery', proof, clean).passed, true, 'the one-guard cases are judged as before');
 });

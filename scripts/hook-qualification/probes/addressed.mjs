@@ -3,7 +3,7 @@
 // one disposable store, and one independently recorded recipient turn boundary.
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { createConnection, createServer } from 'node:net';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -94,8 +94,10 @@ function trace(/** @type {string} */ config, /** @type {string} */ evidence, /**
     { env, input: raw, encoding: 'utf8', timeout: Number(outerMs), maxBuffer: 128 * 1024 });
   let reply = null;
   try { reply = result.stdout?.trim() ? JSON.parse(result.stdout) : result.status === 0 ? { decision: 'allow' } : null; } catch {}
-  const diagnostic = result.stderr?.split('\n').find((line) => /^ADDRESSED_DELIVERY_FAILED: /.test(line)) ?? null;
-  if (recorded) write(`${key}.finish.json`, { status: result.status, reply, diagnostic, finished: Date.now() });
+  const lines = (result.stderr ?? '').split('\n').filter(Boolean);
+  const diagnostic = lines.find((line) => /^ADDRESSED_DELIVERY_FAILED: /.test(line)) ?? null;
+  const diagnostics = lines.slice(0, 20).map((line) => line.slice(0, 400));
+  if (recorded) write(`${key}.finish.json`, { status: result.status, reply, diagnostic, diagnostics, finished: Date.now() });
   process.stdout.write(result.stdout ?? '');
   process.stderr.write(result.stderr ?? '');
   process.exitCode = result.status ?? 1;
@@ -143,11 +145,35 @@ export function claudeFixturePermissions(replies) {
   return { defaultMode: permissionMode, allow };
 }
 
+/**
+ * Inside the sandbox, a donor bundle's owner commands are the pinned bytes, read-only at the owner
+ * home; the refresh command resolves into the case's own hq clone; the config cannot be changed.
+ * @param {{config: string, tasks: string, familiar: string, refresh: string, hostFamiliar: string}} pins
+ */
+function donorPreflight(pins) {
+  const owners = '/owners', fixture = '/evidence/donor';
+  const pinned = (/** @type {string} */ path, /** @type {string} */ sha256, /** @type {string} */ label) => need(existsSync(path) && digest(readFileSync(path)) === sha256, `donor ${label} is not the pinned bytes`);
+  pinned(`${owners}/.cargo/bin/tasks`, pins.tasks, 'tasks claim guard');
+  pinned(`${owners}/d/familiar/bin/familiar`, pins.familiar, 'familiar launcher');
+  pinned(`${fixture}/stop.json`, pins.config, 'config');
+  const refresh = realpathSync(`${owners}/.local/bin/harness-state-refresh`);
+  need(refresh === `${fixture}/hq/.githooks/harness-state-refresh`, 'donor refresh does not resolve into the case fixture');
+  pinned(refresh, pins.refresh, 'refresh command');
+  const refused = (/** @type {() => void} */ write) => { try { write(); return false; } catch (error) { return ['EROFS', 'EACCES', 'EPERM'].includes(/** @type {any} */ (error).code); } };
+  need(refused(() => appendFileSync(`${owners}/.cargo/bin/tasks`, '')) && refused(() => writeFileSync(`${owners}/.local/bin/shadow`, ''))
+    && refused(() => appendFileSync(`${owners}/d/familiar/package.json`, '')), 'donor owner home is writable');
+  need(refused(() => appendFileSync(`${fixture}/stop.json`, '')), 'donor config is writable');
+  const probeFile = `${fixture}/hq/.relay-preflight`;
+  writeFileSync(probeFile, ''); renameSync(probeFile, `${probeFile}.done`);
+  need(!existsSync(pins.hostFamiliar), 'the host familiar checkout is visible');
+  return { owners: 'read-only', config: 'read-only', refresh, fixture: 'writable', host: 'hidden' };
+}
+
 async function preflight() {
   const visible = interfaces();
   need(visible.length === 1 && visible[0] === 'lo', 'use a network namespace with only loopback');
-  const { RELAY_PILOT_HOST_MARKER: marker, RELAY_PILOT_HOST_PID: pid, RELAY_PILOT_REVISION: commit } = process.env;
-  const allowed = ['HOME', 'LANG', 'PATH', 'PWD', 'RELAY_PILOT_HOST_MARKER', 'RELAY_PILOT_HOST_PID', 'RELAY_PILOT_REVISION'];
+  const { RELAY_PILOT_HOST_MARKER: marker, RELAY_PILOT_HOST_PID: pid, RELAY_PILOT_REVISION: commit, RELAY_PILOT_DONOR: donor } = process.env;
+  const allowed = ['HOME', 'LANG', 'PATH', 'PWD', 'RELAY_PILOT_HOST_MARKER', 'RELAY_PILOT_HOST_PID', 'RELAY_PILOT_REVISION', ...(donor === undefined ? [] : ['RELAY_PILOT_DONOR'])];
   need(marker && !existsSync(marker) && pid && !existsSync(`/proc/${pid}`), 'host marker or host process is visible');
   const unexpected = Object.keys(process.env).filter((key) => !allowed.includes(key));
   need(process.env.HOME === '/evidence' && process.env.PWD === '/relay' && unexpected.length === 0, `invalid isolated environment (${unexpected.join(', ') || 'home'})`);
@@ -173,15 +199,46 @@ async function preflight() {
     await terminal.start(quoteCommand(['/bin/sh', '-c', 'echo relay-private-pty; sleep 5']), terminalRoot);
     await terminal.waitFor('private terminal output', async () => (await terminal.pane()).includes('relay-private-pty'), 3000);
   } finally { terminal.close(); owner.close(); }
-  return { commit, network: 'loopback-only', mounts: 'restricted', processNamespace: 'private', environment: 'allowlisted', pty: 'verified' };
+  return { commit, network: 'loopback-only', mounts: 'restricted', processNamespace: 'private', environment: 'allowlisted', pty: 'verified',
+    ...(donor === undefined ? {} : { donor: donorPreflight(JSON.parse(donor)) }) };
 }
 
 const cases = ['delivery', 'trace-lost', 'competing-guard', 'service-absent', 'service-late', 'subscriber-overrun',
-  'sender-restart', 'recipient-cancel', 'recipient-idle', 'recipient-death'];
+  'sender-restart', 'recipient-cancel', 'recipient-idle', 'recipient-death', 'donor-delivery', 'donor-competing'];
+/** The donor cases run the delivery and competing-guard flows with hq's full Stop composition. */
+const donorFlows = /** @type {Record<string, string>} */ ({ 'donor-delivery': 'delivery', 'donor-competing': 'competing-guard' });
+
+/**
+ * The donor composition's own evidence: every recipient Stop ran its owners with no relay
+ * diagnostic (no failed or uncontained subscriber, no forwarded observer stderr, no failed
+ * publication), familiar recorded the recipient as an owned session through the real harness
+ * binding, and in the competing case the real claim guard's denial named the held task.
+ * @param {{scenario: string, stops: {session:string, event:string, retry:boolean|null, finished:{reply:any, diagnostics?:string[]}|null}[], recipient: string|null,
+ *   familiar: any, taskId: string|null}} facts
+ */
+export function judgeDonor({ scenario, stops, recipient, familiar, taskId }) {
+  const own = stops.filter((stop) => stop.session === recipient && stop.event === 'Stop');
+  const finished = own.filter((stop) => stop.finished !== null);
+  const composition = finished.length > 0 && finished.length === own.length
+    && finished.every((stop) => Array.isArray(stop.finished?.diagnostics) && stop.finished.diagnostics.length === 0);
+  const sessionId = recipient?.replace(/^claude-code:/, '') ?? '';
+  const row = familiar?.sessions?.[sessionId];
+  const familiarOwned = !!row && row.agentId === recipient && row.harness === 'claude-code';
+  const first = finished.find((stop) => stop.retry === false);
+  const mandatory = scenario !== 'donor-competing' ? null
+    : !!taskId && first?.finished?.reply?.decision === 'block' && String(first.finished.reply.reason ?? '').includes(taskId);
+  return { composition, familiarOwned, mandatory, passed: composition && familiarOwned && mandatory !== false };
+}
 const unavailable = ['service-absent', 'service-late', 'subscriber-overrun'];
 
-/** @param {string} scenario @param {ReturnType<typeof judgeAddressed>} proof @param {{failure:string|null, cleanupFailures:number, casePassed:boolean}} outcome */
-export function pilotVerdict(scenario, proof, { failure, cleanupFailures, casePassed }) {
+/** @param {string} scenario @param {ReturnType<typeof judgeAddressed>} proof
+ * @param {{failure:string|null, cleanupFailures:number, casePassed:boolean, donor?: ReturnType<typeof judgeDonor>|null}} outcome */
+export function pilotVerdict(scenario, proof, { failure, cleanupFailures, casePassed, donor = null }) {
+  if (Object.hasOwn(donorFlows, scenario)) {
+    const flow = pilotVerdict(donorFlows[scenario], proof, { failure, cleanupFailures, casePassed });
+    const passed = flow.passed && donor?.passed === true;
+    return { ...proof, passed, deliveryProof: passed && scenario === 'donor-delivery', donor };
+  }
   const expected = scenario === 'delivery' ? proof.passed
     : scenario === 'trace-lost' ? proof.firstBoundary === 'unknown' && proof.preserved
       : scenario === 'competing-guard' || unavailable.includes(scenario) ? proof.firstBoundary === 'missed' && casePassed
@@ -190,10 +247,13 @@ export function pilotVerdict(scenario, proof, { failure, cleanupFailures, casePa
   return { ...proof, passed, deliveryProof: passed && scenario === 'delivery' };
 }
 
-/** @param {{output:string, claude?:string, outerMs:number, scenario:string}} opts */
-async function run({ output, claude, outerMs, scenario }) {
+/** @param {{output:string, claude?:string, outerMs:number, scenario:string, donor:{config:string, sha256:string}|null}} opts */
+async function run({ output, claude, outerMs, scenario, donor }) {
   const source = await preflight();
   need(cases.includes(scenario), `unknown pilot case: ${scenario}`);
+  need((donor !== null) === Object.hasOwn(donorFlows, scenario), 'the donor cases, and only they, run a donor bundle');
+  // A donor case runs the existing flow with hq's composition; `scenario` stays the recorded name.
+  const flow = donor === null ? scenario : donorFlows[scenario];
   const root = resolve(output);
   need(!existsSync(root), 'choose a new output directory');
   mkdirSync(root, { mode: 0o700 });
@@ -201,14 +261,24 @@ async function run({ output, claude, outerMs, scenario }) {
   const state = join(root, 'state'), work = join(root, 'work'), bin = join(root, 'bin'), evidence = join(root, 'stop');
   for (const dir of [work, bin, evidence]) mkdirSync(dir, { mode: 0o700 });
   const relayPath = join(bin, 'relay');
-  const overrun = scenario === 'subscriber-overrun' ? 'if [ "${1-}" = addressed ] && [ "${2-}" = stop ]; then sleep 5; fi\n' : '';
+  const overrun = flow === 'subscriber-overrun' ? 'if [ "${1-}" = addressed ] && [ "${2-}" = stop ]; then sleep 5; fi\n' : '';
   writeFileSync(relayPath, `#!/bin/sh\n${overrun}exec ${quoteCommand([node, relay])} "$@"\n`, { mode: 0o700 });
-  const config = join(root, 'stop.json'), emptyConfig = join(root, 'empty.json');
+  const config = donor === null ? join(root, 'stop.json') : donor.config, emptyConfig = join(root, 'empty.json');
   const required = { ...optional, name: 'fixture-mandatory', argv: ['fixture-mandatory'] };
   const { purpose: _purpose, ...requiredGuard } = required;
-  const stopConfig = { schema: 3, searchPath: [bin, '/usr/bin', '/bin'],
-    subscribers: scenario === 'competing-guard' ? [requiredGuard, optional] : [optional] };
-  if (scenario === 'competing-guard') {
+  /** @type {import('../../../src/types.js').Subscribers} */
+  let stopConfig;
+  if (donor === null) {
+    stopConfig = { schema: 3, searchPath: [bin, '/usr/bin', '/bin'], subscribers: flow === 'competing-guard' ? [requiredGuard, optional] : [optional] };
+  } else {
+    // The bundle's rendered donor config, unchanged: its digest is pinned and its first search
+    // directory is this run's relay launcher.
+    const bytes = readFileSync(donor.config);
+    need(digest(bytes) === donor.sha256, 'the donor config is not the pinned bytes');
+    stopConfig = validateSubscribers(JSON.parse(bytes.toString('utf8')));
+    need(stopConfig.searchPath[0] === bin, `the donor config does not search this run's relay launcher (${bin}) first`);
+  }
+  if (donor === null && flow === 'competing-guard') {
     writeFileSync(join(bin, 'fixture-mandatory'), `#!/bin/sh
 cat >/dev/null
 if [ -f ${shellQuote(join(work, 'mandatory-hold'))} ]; then
@@ -221,8 +291,15 @@ fi
   }
   checkBudget(validateSubscribers(stopConfig), budgetFor({ harness: 'claude-code', nativeEvent: 'Stop', outerMs }),
     { harness: 'claude-code', kind: 'turn-end', nativeEvent: 'Stop' });
-  write(config, stopConfig);
+  if (donor === null) write(config, stopConfig);
   write(emptyConfig, empty);
+  // The donor's claim guard reads the recipient's own fixture Tasks registry: one registered
+  // project with one task, claimed by the recipient's own Bash in the competing case.
+  const tasksBin = '/owners/.cargo/bin/tasks', tasksProject = join(root, 'tasks-fixture');
+  /** @type {string|null} */
+  let taskId = null;
+  const tasksEnv = (/** @type {string} */ home) => ({ PATH: '/usr/bin:/bin', HOME: home, LANG: 'C.UTF-8', XDG_CONFIG_HOME: join(home, '.config'),
+    XDG_STATE_HOME: join(home, '.local/state'), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' });
   const log = (/** @type {string} */ line) => writeFileSync(join(root, 'driver.log'), `${Date.now()} ${line}\n`, { flag: 'a', mode: 0o600 });
   const executable = harnessPath(claude);
   const owner = ownedProcesses({ timeoutMs: 120000 });
@@ -245,16 +322,20 @@ fi
   ]);
   const senderScript = script('sender.sh', [
     `${call(['submit', '--file', file('question.json')])} > ${shellQuote(file('submitted.tmp'))}`,
-    ...(scenario === 'sender-restart' ? [`${call(['submit', '--file', file('extra.json')])} > ${shellQuote(file('extra-submitted.json'))}`] : []),
+    ...(flow === 'sender-restart' ? [`${call(['submit', '--file', file('extra.json')])} > ${shellQuote(file('extra-submitted.json'))}`] : []),
     `mv ${quoteCommand([file('submitted.tmp'), file('submitted.json')])}`,
-    ...(['delivery', 'trace-lost'].includes(scenario) ? [wait('answered.json'),
+    ...(['delivery', 'trace-lost'].includes(flow) ? [wait('answered.json'),
     `${call(['take', id])} > /dev/null`,
     `touch ${shellQuote(file('output-dropped'))}`,
     wait('service-restarted'),
     `${call(['take', id])} > ${shellQuote(file('replayed.tmp'))}`,
     `mv ${quoteCommand([file('replayed.tmp'), file('replayed.json')])}`] : [wait('sender-release')]),
   ]);
-  const holdScript = script('hold.sh', [`touch ${shellQuote(file('paused'))}`, wait('continue')]);
+  // The fixture task id exists only once the recipient's home is seeded, so the scripts read it then.
+  const fixtureTask = `"$(cat ${shellQuote(file('task-id'))})"`;
+  const holdScript = script('hold.sh', [...(donor !== null && flow === 'competing-guard' ? [`${quoteCommand([tasksBin, '-C', tasksProject, 'start'])} ${fixtureTask} > /dev/null`] : []),
+    `touch ${shellQuote(file('paused'))}`, wait('continue')]);
+  const parkScript = script('park.sh', [`${quoteCommand([tasksBin, '-C', tasksProject, 'park'])} ${fixtureTask} 'Fixture handoff' > /dev/null`]);
   const project = { project: null, taskId: null, cwd: work };
   const questionBody = { class: 'artifact-review', expiresAt: 0, native: null, supersedes: null,
     artifact: { ref: file('shape.txt'), revision: digest('shape=square\n') },
@@ -285,11 +366,26 @@ fi
 
   /** @type {Awaited<ReturnType<typeof session>>[]} */
   const sessions = [];
+  /** Seeds the recipient's fixture Tasks registry, project and task before its session starts. @param {string} home */
+  async function seedTasks(home) {
+    mkdirSync(tasksProject, { mode: 0o700 });
+    const tasks = async (/** @type {string[]} */ args) => {
+      const r = await owner.run(tasksBin, args, { cwd: tasksProject, env: tasksEnv(home), timeout: 10000 });
+      need(r.code === 0, `fixture tasks ${args[0]} failed`);
+      return r.stdout;
+    };
+    need((await owner.run('git', ['init', '--quiet'], { cwd: tasksProject, env: tasksEnv(home), timeout: 10000 })).code === 0, 'fixture tasks project git init failed');
+    await tasks(['init', '--prefix', 'fx']);
+    taskId = JSON.parse(await tasks(['add', 'Fixture claim', '-p', '2', '--size', 'xs', '--complexity', 'low', '--process', 'direct'])).id;
+    need(typeof taskId === 'string' && /^fx-[0-9a-f]{6}$/.test(taskId), 'fixture task id missing');
+    writeFileSync(file('task-id'), taskId, { mode: 0o600 });
+  }
   async function session(/** @type {string} */ label, /** @type {StubReply[]} */ replies, /** @type {string|null} */ resume = null) {
     const dir = join(root, label), home = resume === null ? join(dir, 'home') : join(root, 'sender', 'home');
     const requests = join(dir, 'requests');
     mkdirSync(dir, { mode: 0o700 });
     if (resume === null) seedClaudeHome(home, work);
+    if (donor !== null && label === 'recipient') await seedTasks(home);
     const hooks = Object.fromEntries(['SessionStart', 'UserPromptSubmit', 'Stop', 'SessionEnd'].map((event) => {
       const command = quoteCommand([node, self, 'trace', event === 'Stop' ? config : emptyConfig, evidence, String(outerMs), event, label]);
       return [event, [{ hooks: [{ type: 'command', command, timeout: Math.ceil(outerMs / 1000) }] }]];
@@ -305,8 +401,8 @@ fi
     } };
     sessions.push(result);
     const env = { ...liveEnvironment({ home, port: stub.port, terminal: true,
-      path: [bin, dirname(node), '/usr/bin', '/bin'].join(delimiter) }), USER: 'relay-fixture', RELAY_STATE_DIR: state,
-      ...(label === 'recipient' && scenario === 'trace-lost' ? { RELAY_PILOT_HIDE_STOP: '1' } : {}) };
+      path: [bin, dirname(node), ...(donor === null ? [] : ['/owners/.cargo/bin']), '/usr/bin', '/bin'].join(delimiter) }), USER: 'relay-fixture', RELAY_STATE_DIR: state,
+      ...(label === 'recipient' && flow === 'trace-lost' ? { RELAY_PILOT_HIDE_STOP: '1' } : {}) };
     await terminal.start(quoteCommand(['env', '-i', ...Object.entries(env).map(([k, v]) => `${k}=${v}`), executable,
       '--setting-sources', 'user', '--model', 'claude-haiku-5-5', ...(resume === null ? [] : ['--resume', resume]),
       '--debug', 'hooks', '--debug-file', join(dir, 'native-debug.log')]), work);
@@ -355,9 +451,10 @@ fi
     need(version.code === 0 && version.stdout.trim().length > 0, 'could not identify Claude Code');
     write(join(root, 'candidate.json'), { source, platform: process.platform, harness: 'claude-code', version: version.stdout.trim(),
       mode: 'interactive', permissionMode, configSha256: digest(readFileSync(config)), launcherSha256: digest(readFileSync(relayPath)),
-      nodeVersion: process.version, outerMs, scenario });
+      nodeVersion: process.version, outerMs, scenario, ...(donor === null ? {} : { donorConfigSha256: donor.sha256 }) });
     const answerTool = bash(receiverScript, 'Read and answer the addressed question');
-    const subsequent = scenario === 'competing-guard' ? [{ text: 'Mandatory stop handled' }, { text: 'Later turn complete' }, answerTool,
+    const subsequent = flow === 'competing-guard' ? [{ text: 'Mandatory stop handled' },
+      ...(donor === null ? [] : [bash(parkScript, 'Hand off the fixture task')]), { text: 'Later turn complete' }, answerTool,
       { text: 'Addressed answer saved' }]
       : [answerTool, { text: 'Addressed answer saved' }, { text: 'Later turn complete' }];
     recipient = await session('recipient', [bash(holdScript, 'Hold unrelated work'), { text: 'Unrelated work complete' }, ...subsequent, { error: 400 }]);
@@ -368,7 +465,7 @@ fi
     await r.terminal.submit('Start the unrelated fixture work.');
     await r.terminal.waitFor('recipient working before submission', () => existsSync(file('paused')), 30000);
     pausedAt = Date.now();
-    if (scenario === 'recipient-idle') {
+    if (flow === 'recipient-idle') {
       marker('continue');
       await r.terminal.waitFor('recipient idle before send', () => natural(rId).length > 0, 15000);
     }
@@ -382,7 +479,7 @@ fi
     const question = { schema: 1, id, correlationId: id, kind: 'question', from, to, createdAt: now, context: project,
       body: { ...questionBody, expiresAt: now + 120000 } };
     write(file('question.json'), question);
-    if (scenario === 'sender-restart') write(file('extra.json'), { ...question, id: extra, correlationId: extra });
+    if (flow === 'sender-restart') write(file('extra.json'), { ...question, id: extra, correlationId: extra });
     write(file('answer.json'), { schema: 1, id: randomUUID(), correlationId: id, kind: 'answer', from: to, to: from, createdAt: now, context: project,
       body: { surface: 'cli', answerId: randomUUID(), outcome: 'answered', artifactRevision: questionBody.artifact.revision,
         values: { correct: { type: 'boolean', value: true } } } });
@@ -397,9 +494,9 @@ fi
       write(file('third-party.json'), { refused: attempt.error.code });
     } finally { socket.close(); await socket.closed; }
 
-    if (unavailable.includes(scenario)) {
-      if (scenario !== 'subscriber-overrun') { await service(); service = null; }
-      if (scenario === 'service-late') {
+    if (unavailable.includes(flow)) {
+      if (flow !== 'subscriber-overrun') { await service(); service = null; }
+      if (flow === 'service-late') {
         late = createServer((client) => {
           lateSockets.add(client);
           client.once('close', () => lateSockets.delete(client));
@@ -411,9 +508,9 @@ fi
       marker('continue');
       await r.terminal.waitFor('first completed Stop', () => natural(rId, saved.updatedAt).length > 0, 20000);
       const first = natural(rId, saved.updatedAt)[0];
-      const diagnostic = scenario === 'service-absent' ? /UNAVAILABLE/ : scenario === 'service-late' ? /DEADLINE/ : /GUARD_FAILED/;
+      const diagnostic = flow === 'service-absent' ? /UNAVAILABLE/ : flow === 'service-late' ? /DEADLINE/ : /GUARD_FAILED/;
       need(first.finished.reply?.decision === 'allow' && diagnostic.test(first.finished.diagnostic ?? ''), 'optional failure did not allow');
-      if (scenario === 'service-late') need(lateQuery, 'the late fixture saw no query');
+      if (flow === 'service-late') need(lateQuery, 'the late fixture saw no query');
       if (late) {
         for (const client of lateSockets) client.destroy();
         const delayed = late;
@@ -424,12 +521,12 @@ fi
       const pending = (await recover('status', id)).entry;
       casePassed = pending.state === 'pending' && pending.route.addressed.attemptedAt === null
         && pending.route.addressed.receivedAt === null;
-    } else if (scenario === 'recipient-cancel' || scenario === 'recipient-idle' || scenario === 'recipient-death') {
-      if (scenario === 'recipient-cancel') {
+    } else if (flow === 'recipient-cancel' || flow === 'recipient-idle' || flow === 'recipient-death') {
+      if (flow === 'recipient-cancel') {
         await r.terminal.keys('Escape');
         await r.terminal.waitFor('native interruption shown', async () => /interrupt|cancelled/i.test(await r.terminal.pane()), 10000);
       }
-      if (scenario === 'recipient-death') {
+      if (flow === 'recipient-death') {
         await r.close();
         let observed = null;
         const expiresAt = Date.now() + 5000;
@@ -445,14 +542,15 @@ fi
       casePassed = natural(rId, saved.updatedAt).length === 0
         && !commits.some((e) => e.kind === 'question' && e.route.addressed?.receivedAt !== null);
     } else {
-      if (scenario === 'competing-guard') marker('mandatory-hold');
+      if (flow === 'competing-guard' && donor === null) marker('mandatory-hold');
       marker('continue');
-      if (scenario === 'competing-guard') {
+      if (flow === 'competing-guard') {
         await r.terminal.waitFor('mandatory refusal and retry recorded', () =>
           natural(rId, saved.updatedAt).length > 0 && readStops().some((x) => x.session === rId && x.event === 'Stop' && x.retry === true && x.finished), 25000);
         const first = natural(rId, saved.updatedAt)[0];
         const pending = (await recover('status', id)).entry;
-        need(first.finished.reply?.reason === 'Fixture mandatory hold' && pending.state === 'pending'
+        const mandatory = donor === null ? first.finished.reply?.reason === 'Fixture mandatory hold' : String(first.finished.reply?.reason ?? '').includes(String(taskId));
+        need(mandatory && pending.state === 'pending'
           && pending.route.addressed.attemptedAt !== null && pending.route.addressed.receivedAt === null,
         'mandatory reason or unreceived status lost');
         await r.terminal.submit('Finish another ordinary turn.');
@@ -460,7 +558,7 @@ fi
       await r.terminal.waitFor('answered independently', () => existsSync(file('answered.json'))
         || natural(rId, saved.updatedAt).some((stop) => stop.finished.reply?.decision === 'allow'), 35000);
       need(entry('answered.json') && /STALE/.test(readFileSync(file('stale.json'), 'utf8')), 'recipient did not answer at the pinned revision');
-      if (scenario === 'sender-restart') {
+      if (flow === 'sender-restart') {
         await r.terminal.waitFor('recipient retry recorded', () => readStops().some((x) =>
           x.session === rId && x.event === 'Stop' && x.retry === true && x.finished), 15000);
         marker('sender-release');
@@ -498,7 +596,7 @@ grep -q NOT_FOUND ${path}`;
           && replay.entry.route.addressed.consumedBy.kind === 'user', 'local recovery lost attribution or duplicated consumption');
         write(file('local-recovery.json'), { pending: pending.entry.id, taken: replay.entry.id, seq: replay.entry.seq });
         casePassed = true;
-      } else if (scenario === 'competing-guard') {
+      } else if (flow === 'competing-guard') {
         casePassed = !!entry('received.json') && !!entry('answered.json');
       } else {
         await sender.terminal.waitFor('first take persisted with output discarded', () => existsSync(file('output-dropped')), 30000);
@@ -506,7 +604,7 @@ grep -q NOT_FOUND ${path}`;
         service = await startService();
         marker('service-restarted');
         await sender.terminal.waitFor('original sender replayed the take', () => existsSync(file('replayed.json')), 15000);
-        if (scenario === 'delivery') await r.terminal.waitFor('recipient retry Stop recorded', () =>
+        if (flow === 'delivery') await r.terminal.waitFor('recipient retry Stop recorded', () =>
           readStops().some((stop) => stop.session === rId && stop.event === 'Stop' && stop.retry === true && stop.finished), 15000);
       }
     }
@@ -537,7 +635,10 @@ grep -q NOT_FOUND ${path}`;
     const verdict = judgeAddressed({ pausedAt: pausedAt ?? Infinity, submitted: entry('submitted.json'), stops: readStops(), requests,
       received: entry('received.json'), answered: entry('answered.json'), consumed: consumes.length === 1 ? consumes[0] : null,
       replayed: entry('replayed.json') });
-    const outcome = pilotVerdict(scenario, verdict, { failure, cleanupFailures, casePassed });
+    const familiarState = join(root, 'recipient', 'home', '.local', 'state', 'familiar', 'sessions.json');
+    const donorFacts = donor === null ? null : judgeDonor({ scenario, stops: readStops(), recipient: recipientId, taskId,
+      familiar: existsSync(familiarState) ? (() => { try { return read(familiarState); } catch { return null; } })() : null });
+    const outcome = pilotVerdict(scenario, verdict, { failure, cleanupFailures, casePassed, donor: donorFacts });
     write(join(root, 'verdict.json'), { ...outcome, scenario, failure, cleanupMs, cleanupFailures, unreadableRequests, pausedAt,
       id, revision: questionBody.artifact.revision, durationMs: Math.round(performance.now() - start) });
     if (!outcome.passed) throw new Error(failure ?? `${scenario} did not produce its expected evidence`);
@@ -552,9 +653,12 @@ if (process.argv[1] && realpathSync(process.argv[1]) === self) {
     catch (error) { process.stderr.write(`${error instanceof Error ? error.message : error}\n`); process.exitCode = 1; }
   } else if (mode === 'run') {
     try {
-      const { values } = parseArgs({ args, options: { output: { type: 'string' }, claude: { type: 'string' }, 'outer-ms': { type: 'string', default: '20000' }, case: { type: 'string', default: 'delivery' } } });
+      const { values } = parseArgs({ args, options: { output: { type: 'string' }, claude: { type: 'string' }, 'outer-ms': { type: 'string', default: '20000' }, case: { type: 'string', default: 'delivery' },
+        donor: { type: 'string' }, 'donor-sha256': { type: 'string' } } });
       if (!values.output) throw new Error('--output is required');
-      await run({ output: values.output, claude: values.claude, outerMs: Number(values['outer-ms']), scenario: values.case });
+      if ((values.donor === undefined) !== (values['donor-sha256'] === undefined)) throw new Error('--donor needs --donor-sha256');
+      await run({ output: values.output, claude: values.claude, outerMs: Number(values['outer-ms']), scenario: values.case,
+        donor: values.donor === undefined ? null : { config: values.donor, sha256: String(values['donor-sha256']) } });
     } catch (error) { process.stderr.write(`addressed pilot: ${error instanceof Error ? error.message : error}\n`); process.exitCode = 1; }
   } else {
     process.stdout.write(`Usage: node addressed.mjs run --output DIR --claude PATH [--outer-ms N] [--case NAME]\nCases: ${cases.join(', ')}\n`);

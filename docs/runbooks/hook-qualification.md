@@ -237,3 +237,72 @@ A sandbox exit before finalization writes a launch-failure record. Keep the
 redacted evidence and use the measured dominant phase including cleanup to
 size the next run. The small pilot composition cannot qualify the installed
 HQ donor composition, a production rollback, two-host latency, or an idle wake.
+
+### Donor composition proof
+
+The donor cases run the same two-session flows with hq's full Claude Code
+Stop composition instead of the one-guard fixture. That composition is the
+familiar observer, the Tasks claim guard, harness-state-refresh and the
+addressed guard, rendered by hq's `scripts/addressed-stop-candidate.py`. The
+real owner commands run at the deployed 600,000 ms Stop binding, and the sandbox
+keeps its own wall limit. Prepare a bundle once from clean checkouts:
+
+```sh
+node scripts/hook-qualification/probes/donor-bundle.mjs prepare \
+  --relay "$RELAY_CHECKOUT" --renderer "$HQ_RENDERER_CHECKOUT" --refresh "$HQ_CHECKOUT" \
+  --familiar "$FAMILIAR_CHECKOUT" --tasks "$TASKS_BINARY" --claude "$CLAUDE" \
+  --output "$BUNDLE"
+node scripts/hook-qualification/probes/donor-bundle.mjs check "$BUNDLE"
+"$NODE" scripts/hook-qualification/probes/addressed-sandbox.mjs preflight --donor "$BUNDLE"
+```
+
+`prepare` runs only `--version` on the binaries and the renderer itself; it
+never launches an owner hook. It pins:
+
+- the candidate commit;
+- the driver Node and the owner Node (`/usr/bin/node`, which familiar's
+  `env node` resolves);
+- the Claude Code binary;
+- the renderer checkout and its three input files;
+- the `tasks` binary and its version;
+- the familiar checkout, its launcher and its installed dependency lock;
+- the hq checkout whose `.githooks/harness-state-refresh` runs.
+
+It refuses uncommitted inputs, and a render whose Claude Code Stop
+subscribers are not exactly those four. The owner commands must be named as
+the sandbox binds them, and the composition must admit at 600,000 ms. The
+config is rendered with `/owners` as the owner home and
+`/evidence/run/bin` as the candidate launcher directory. The bundle also
+holds a private hq clone at the refresh commit with the source checkout's
+`harness-state` filter settings. Its manifest records the config digest and
+a digest of that fixture state.
+
+`check`, and every sandbox donor launch, observe each pinned input again and
+refuse the first difference: a missing input, a newer build or commit, edited
+dependencies, an edited config or changed fixture state. A refused `run`
+writes `launch-refused.json` in its new evidence directory and starts
+nothing. Inside the sandbox the `tasks` binary and the familiar checkout are
+read-only under `/owners`, the config is read-only, and
+`/owners/.local/bin/harness-state-refresh` resolves into the case's own copy
+of the hq clone. The donor preflight verifies each of these, and that the
+host's familiar checkout is not visible.
+
+```sh
+"$NODE" scripts/hook-qualification/probes/addressed-sandbox.mjs run \
+  --revision "$RELAY_COMMIT" --claude "$CLAUDE" --donor "$BUNDLE" --wall SECONDS \
+  --output "$EVIDENCE_PARENT/donor-delivery-1" --case donor-delivery
+```
+
+`donor-delivery` runs the delivery flow, so the recipient holds no claim and
+every ordinary Stop is allowed. In `donor-competing`, the recipient's own Bash
+starts a task in a fixture Tasks project registered only in its private home.
+The real claim guard's denial must name that task, and the addressed request
+must stay pending and unreceived. The recipient then parks the task, and
+delivery follows on a later ordinary turn. Beyond the flow's own proof, a
+donor case passes only when every recipient Stop finished with no relay
+diagnostic: no failed or uncontained subscriber, no forwarded observer
+stderr and no failed publication. Familiar must also have recorded the
+recipient as an owned Claude Code session in its private state. A native run
+needs the applicable host-use grant. The refresh policy and the claim guard's
+own decisions keep their owner replay evidence: hq's donor policy equivalence
+and the Tasks hook replay.
