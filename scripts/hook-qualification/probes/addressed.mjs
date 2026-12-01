@@ -55,8 +55,7 @@ export function judgeAddressed({ pausedAt, submitted, stops, requests, received,
   let firstBoundary = 'unknown';
   if (id && first && first.retry === false && first.started >= submitted.updatedAt && decision
       && first.handle && isDeepStrictEqual(first.handle, actor.recipient.process)) {
-    const immediate = requests.filter((request) => request.at >= first.finished.finished && (!next || request.at < next.started))
-      .sort((a, b) => a.at - b.at)[0];
+    const immediate = nextModelRequest(requests, first, next);
     firstBoundary = decision.decision === 'block' && typeof decision.reason === 'string' && decision.reason.includes(id)
       ? (contains(immediate?.messages, decision.reason) ? 'delivered' : 'unknown') : 'missed';
   }
@@ -214,35 +213,78 @@ async function preflight() {
     ...(donor === undefined ? {} : { donor: donorPreflight(JSON.parse(donor)) }) };
 }
 
-const cases = ['delivery', 'trace-lost', 'competing-guard', 'service-absent', 'service-late', 'subscriber-overrun',
-  'sender-restart', 'recipient-cancel', 'recipient-idle', 'recipient-death', 'donor-delivery', 'donor-competing'];
+const faultCodes = /** @type {Record<string, string>} */ ({
+  'service-absent': 'UNAVAILABLE', 'service-late': 'DEADLINE', 'subscriber-overrun': 'GUARD_FAILED',
+});
+const unavailable = Object.keys(faultCodes);
+const donorFaults = new Map(unavailable.map((fault) => [`donor-competing-${fault}`, fault]));
 /** The donor cases run the delivery and competing-guard flows with hq's full Stop composition. */
-const donorFlows = /** @type {Record<string, string>} */ ({ 'donor-delivery': 'delivery', 'donor-competing': 'competing-guard' });
+const donorFlows = /** @type {Record<string, string>} */ ({
+  'donor-delivery': 'delivery', 'donor-interrupted': 'delivery', 'donor-competing': 'competing-guard',
+  ...Object.fromEntries([...donorFaults.keys()].map((name) => [name, 'competing-guard'])),
+});
+export const donorCases = Object.keys(donorFlows);
+const cases = ['delivery', 'trace-lost', 'competing-guard', ...unavailable,
+  'sender-restart', 'recipient-cancel', 'recipient-idle', 'recipient-death', ...donorCases];
+
+/** @param {any[]} requests @param {any} stop @param {any} next */
+function nextModelRequest(requests, stop, next) {
+  return requests.filter((request) => request.at >= stop.finished.finished && (!next || request.at < next.started))
+    .sort((a, b) => a.at - b.at)[0];
+}
+
+/** @typedef {Omit<Parameters<typeof judgeAddressed>[0], 'pausedAt'|'consumed'|'replayed'|'stops'> & {pending:any, lateQuery:boolean}} DonorDelivery */
+
 
 /**
- * The donor composition's own evidence: every recipient Stop ran its owners with no relay
- * diagnostic (no failed or uncontained subscriber, no forwarded observer stderr, no failed
- * publication), familiar recorded the recipient as an owned session through the real harness
- * binding, harness-state-refresh left its own lock record in the case's hq clone (its policy
- * effect is hq's owner replay), and in the competing case the real claim guard's denial named the
- * held task.
- * @param {{scenario: string, stops: {session:string, event:string, retry:boolean|null, finished:{reply:any, diagnostics?:string[]}|null}[], recipient: string|null,
- *   familiar: any, taskId: string|null, refreshRan: boolean}} facts
+ * Healthy Stops must have no diagnostics. A combined fault allows just its expected diagnostic
+ * on the first normal Stop and must preserve the real claim denial and later delivery.
+ * @param {{scenario:string, stops:any[], recipient:string|null, familiar:any, taskId:string|null,
+ *   refreshRan:boolean, delivery?:DonorDelivery}} facts
  */
-export function judgeDonor({ scenario, stops, recipient, familiar, taskId, refreshRan }) {
-  const own = stops.filter((stop) => stop.session === recipient && stop.event === 'Stop');
-  const finished = own.filter((stop) => stop.finished !== null);
-  const composition = finished.length > 0 && finished.length === own.length
-    && finished.every((stop) => Array.isArray(stop.finished?.diagnostics) && stop.finished.diagnostics.length === 0);
+export function judgeDonor({ scenario, stops, recipient, familiar, taskId, refreshRan, delivery }) {
+  const own = stops.filter((stop) => stop.session === recipient && stop.event === 'Stop')
+    .sort((a, b) => a.started - b.started);
+  const first = own.find((stop) => stop.retry === false);
+  const fault = donorFaults.get(scenario);
+  const expected = fault === undefined ? [] : [`ADDRESSED_DELIVERY_FAILED: addressed-delivery Stop ${faultCodes[fault]}`];
+  const composition = own.length > 0 && own.every((stop) =>
+    isDeepStrictEqual(stop.finished?.diagnostics, stop === first ? expected : []));
   const sessionId = recipient?.replace(/^claude-code:/, '') ?? '';
   const row = familiar?.sessions?.[sessionId];
   const familiarOwned = !!row && row.agentId === recipient && row.harness === 'claude-code';
-  const first = finished.find((stop) => stop.retry === false);
-  const mandatory = scenario !== 'donor-competing' ? null
-    : !!taskId && first?.finished?.reply?.decision === 'block' && String(first.finished.reply.reason ?? '').includes(taskId);
-  return { composition, familiarOwned, refreshRan, mandatory, passed: composition && familiarOwned && refreshRan && mandatory !== false };
+  const denial = first?.finished?.reply;
+  const mandatory = donorFlows[scenario] !== 'competing-guard' ? null
+    : !!taskId && denial?.decision === 'block' && typeof denial.reason === 'string' && denial.reason.includes(taskId);
+  const combinedFailure = fault === undefined ? null
+    : mandatory === true && !!delivery && combinedFailureObserved(first, stops, delivery, fault);
+  return { composition, familiarOwned, refreshRan, mandatory,
+    ...(fault === undefined ? {} : { combinedFailure }),
+    passed: composition && familiarOwned && refreshRan && mandatory !== false && combinedFailure !== false };
 }
-const unavailable = ['service-absent', 'service-late', 'subscriber-overrun'];
+
+/** @param {any} first @param {any[]} stops @param {DonorDelivery} facts @param {string} fault */
+function combinedFailureObserved(first, stops, { submitted, pending, received, answered, requests, lateQuery }, fault) {
+  const id = submitted?.question?.id, route = submitted?.route?.addressed, revision = submitted?.question?.body?.artifact?.revision;
+  if (!id || !revision || pending?.id !== id || pending.state !== 'pending' || pending.seq !== submitted.seq
+      || pending.route?.addressed?.attemptedAt !== null || pending.route.addressed.receivedAt !== null
+      || first.started < submitted.updatedAt || !isDeepStrictEqual(first.handle, route?.recipient?.process)
+      || (fault === 'service-late' && !lateQuery)) return false;
+  const following = stops.filter((stop) => stop.session === first.session && stop.started > first.started)
+    .sort((a, b) => a.started - b.started);
+  const next = following[0], reason = first.finished.reply.reason;
+  if (reason.includes(id) || !contains(nextModelRequest(requests, first, next)?.messages, reason)
+      || next?.event !== 'Stop' || next.retry !== true || next.finished?.reply?.decision !== 'allow'
+      || !isDeepStrictEqual(next.handle, first.handle)) return false;
+  const later = following.find((stop) => stop.event === 'Stop' && stop.retry === false);
+  if (!later?.finished) return false;
+  const proof = judgeAddressed({ pausedAt: later.started, submitted, stops, requests, received, answered, consumed: null, replayed: null });
+  return proof.firstBoundary === 'delivered' && proof.retryAllowed && proof.receipt
+    && received.route.addressed.receivedAt >= later.finished.finished && answered?.id === id
+    && answered.state === 'answered' && answered.seq > received.seq && answered.answer?.correlationId === id
+    && answered.answer.from?.agentId === route.recipient.agentId && answered.answer.to?.agentId === route.sender.agentId
+    && answered.answer.body?.artifactRevision === revision;
+}
 
 /** @param {string} scenario @param {ReturnType<typeof judgeAddressed>} proof
  * @param {{failure:string|null, cleanupFailures:number, casePassed:boolean, donor?: ReturnType<typeof judgeDonor>|null}} outcome */
@@ -267,14 +309,17 @@ async function run({ output, claude, outerMs, scenario, donor }) {
   need((donor !== null) === Object.hasOwn(donorFlows, scenario), 'the donor cases, and only they, run a donor bundle');
   // A donor case runs the existing flow with hq's composition; `scenario` stays the recorded name.
   const flow = donor === null ? scenario : donorFlows[scenario];
+  const competingFault = donorFaults.get(scenario);
+  const fault = competingFault ?? (unavailable.includes(flow) ? flow : null);
   const root = resolve(output);
   need(!existsSync(root), 'choose a new output directory');
   mkdirSync(root, { mode: 0o700 });
   const start = performance.now();
   const state = join(root, 'state'), work = join(root, 'work'), bin = join(root, 'bin'), evidence = join(root, 'stop');
   for (const dir of [work, bin, evidence]) mkdirSync(dir, { mode: 0o700 });
-  const relayPath = join(bin, 'relay');
-  const overrun = flow === 'subscriber-overrun' ? 'if [ "${1-}" = addressed ] && [ "${2-}" = stop ]; then sleep 5; fi\n' : '';
+  const relayPath = join(bin, 'relay'), overrunMarker = join(work, 'optional-overrun');
+  const overrun = fault === 'subscriber-overrun'
+    ? `if [ "\${1-}" = addressed ] && [ "\${2-}" = stop ] && [ -f ${shellQuote(overrunMarker)} ]; then sleep 5; fi\n` : '';
   writeFileSync(relayPath, `#!/bin/sh\n${overrun}exec ${quoteCommand([node, relay])} "$@"\n`, { mode: 0o700 });
   const config = donor === null ? join(root, 'stop.json') : donor.config, emptyConfig = join(root, 'empty.json');
   const required = { ...optional, name: 'fixture-mandatory', argv: ['fixture-mandatory'] };
@@ -457,7 +502,35 @@ fi
   let recipient = null;
   /** @type {string|null} */
   let recipientId = null;
-  let casePassed = false, failure = null;
+  let casePassed = false, failure = null, pendingAfterFault = null;
+  async function startFault() {
+    if (fault === 'subscriber-overrun') {
+      marker('optional-overrun');
+      return;
+    }
+    if (fault === null) return;
+    await service(); service = null;
+    if (fault === 'service-late') {
+      late = createServer((client) => {
+        lateSockets.add(client);
+        client.once('close', () => lateSockets.delete(client));
+        client.once('data', () => { lateQuery = true; });
+      });
+      const delayed = late;
+      await new Promise((resolve, reject) => { delayed.once('error', reject); delayed.listen(join(state, 'serve.sock'), resolve); });
+    }
+  }
+  async function restoreFault() {
+    if (fault === 'subscriber-overrun') rmSync(overrunMarker);
+    if (late) {
+      for (const client of lateSockets) client.destroy();
+      const delayed = late;
+      await new Promise((resolve, reject) => delayed.close((error) => error ? reject(error) : resolve(undefined)));
+      late = null;
+      need(lateQuery, 'the late fixture saw no query');
+    }
+    if (!service) service = await startService();
+  }
   try {
     service = await startService();
     const version = await owner.run(executable, ['--version'], { cwd: work, env: { PATH: '/usr/bin:/bin', HOME: root }, timeout: 10000 });
@@ -499,6 +572,13 @@ fi
     await sender.terminal.submit('Send the revision-pinned fixture question.');
     await sender.terminal.waitFor('bound sender submitted', () => existsSync(file('submitted.json')), 30000);
     const saved = entry('submitted.json');
+    if (scenario === 'donor-interrupted') {
+      const pending = (await recover('status', id)).entry;
+      need(pending.state === 'pending' && pending.seq === saved.seq && pending.route.addressed.attemptedAt === null
+        && pending.route.addressed.receivedAt === null, 'interrupted case did not start with an untouched pending request');
+      write(file('interrupt-ready.json'), pending);
+      await r.terminal.waitFor('sandbox interruption', () => false, 60000);
+    }
     const socket = await connectSocket(join(state, 'serve.sock'), { signal: AbortSignal.timeout(5000) });
     try {
       const outside = { agentId: 'claude-code:fixture-third', process: createProcessOps().handleOf(process.pid) };
@@ -507,30 +587,14 @@ fi
       write(file('third-party.json'), { refused: attempt.error.code });
     } finally { socket.close(); await socket.closed; }
 
+    await startFault();
     if (unavailable.includes(flow)) {
-      if (flow !== 'subscriber-overrun') { await service(); service = null; }
-      if (flow === 'service-late') {
-        late = createServer((client) => {
-          lateSockets.add(client);
-          client.once('close', () => lateSockets.delete(client));
-          client.once('data', () => { lateQuery = true; });
-        });
-        const delayed = late;
-        await new Promise((resolve, reject) => { delayed.once('error', reject); delayed.listen(join(state, 'serve.sock'), resolve); });
-      }
       marker('continue');
       await r.terminal.waitFor('first completed Stop', () => natural(rId, saved.updatedAt).length > 0, 20000);
       const first = natural(rId, saved.updatedAt)[0];
-      const diagnostic = flow === 'service-absent' ? /UNAVAILABLE/ : flow === 'service-late' ? /DEADLINE/ : /GUARD_FAILED/;
-      need(first.finished.reply?.decision === 'allow' && diagnostic.test(first.finished.diagnostic ?? ''), 'optional failure did not allow');
-      if (flow === 'service-late') need(lateQuery, 'the late fixture saw no query');
-      if (late) {
-        for (const client of lateSockets) client.destroy();
-        const delayed = late;
-        await new Promise((resolve) => delayed.close(resolve));
-        late = null;
-      }
-      if (!service) service = await startService();
+      need(first.finished.reply?.decision === 'allow'
+        && first.finished.diagnostic === `ADDRESSED_DELIVERY_FAILED: addressed-delivery Stop ${faultCodes[flow]}`, 'optional failure did not allow');
+      await restoreFault();
       const pending = (await recover('status', id)).entry;
       casePassed = pending.state === 'pending' && pending.route.addressed.attemptedAt === null
         && pending.route.addressed.receivedAt === null;
@@ -561,11 +625,16 @@ fi
         await r.terminal.waitFor('mandatory refusal and retry recorded', () =>
           natural(rId, saved.updatedAt).length > 0 && readStops().some((x) => x.session === rId && x.event === 'Stop' && x.retry === true && x.finished), 25000);
         const first = natural(rId, saved.updatedAt)[0];
+        if (competingFault !== undefined) await restoreFault();
         const pending = (await recover('status', id)).entry;
+        if (competingFault !== undefined) {
+          pendingAfterFault = pending;
+          write(file('pending-after-fault.json'), pending);
+        }
         const mandatory = donor === null ? first.finished.reply?.reason === 'Fixture mandatory hold' : String(first.finished.reply?.reason ?? '').includes(String(taskId));
         need(mandatory && pending.state === 'pending'
-          && pending.route.addressed.attemptedAt !== null && pending.route.addressed.receivedAt === null,
-        'mandatory reason or unreceived status lost');
+          && (pending.route.addressed.attemptedAt === null) === (competingFault !== undefined)
+          && pending.route.addressed.receivedAt === null, 'mandatory reason or unreceived status lost');
         await r.terminal.submit('Finish another ordinary turn.');
       }
       await r.terminal.waitFor('answered independently', () => existsSync(file('answered.json'))
@@ -610,6 +679,11 @@ grep -q NOT_FOUND ${path}`;
         write(file('local-recovery.json'), { pending: pending.entry.id, taken: replay.entry.id, seq: replay.entry.seq });
         casePassed = true;
       } else if (flow === 'competing-guard') {
+        if (competingFault !== undefined) await r.terminal.waitFor('later recipient Stop and retry recorded', () => {
+          const later = natural(rId, saved.updatedAt)[1];
+          return later && readStops().some((stop) => stop.session === rId && stop.event === 'Stop' && stop.retry === true
+            && stop.started >= later.finished.finished && stop.finished);
+        }, 30000);
         casePassed = !!entry('received.json') && !!entry('answered.json');
       } else {
         await sender.terminal.waitFor('first take persisted with output discarded', () => existsSync(file('output-dropped')), 30000);
@@ -649,11 +723,13 @@ grep -q NOT_FOUND ${path}`;
       } catch { unreadableRequests++; }
     }
     const consumes = commits.filter((e) => e.id === id && e.state === 'consumed');
-    const verdict = judgeAddressed({ pausedAt: pausedAt ?? Infinity, submitted: entry('submitted.json'), stops: readStops(), requests,
-      received: entry('received.json'), answered: entry('answered.json'), consumed: consumes.length === 1 ? consumes[0] : null,
-      replayed: entry('replayed.json') });
+    const stops = readStops();
+    const submitted = entry('submitted.json'), received = entry('received.json'), answered = entry('answered.json');
+    const verdict = judgeAddressed({ pausedAt: pausedAt ?? Infinity, submitted, stops, requests,
+      received, answered, consumed: consumes.length === 1 ? consumes[0] : null, replayed: entry('replayed.json') });
     const familiarState = join(root, 'recipient', 'home', '.local', 'state', 'familiar', 'sessions.json');
-    const donorFacts = donor === null ? null : judgeDonor({ scenario, stops: readStops(), recipient: recipientId, taskId,
+    const donorFacts = donor === null ? null : judgeDonor({ scenario, stops, recipient: recipientId, taskId,
+      delivery: { submitted, pending: pendingAfterFault, received, answered, requests, lateQuery },
       refreshRan: existsSync('/evidence/donor/hq/local/harness-state.lock'),
       familiar: existsSync(familiarState) ? (() => { try { return read(familiarState); } catch { return null; } })() : null });
     const outcome = pilotVerdict(scenario, verdict, { failure, cleanupFailures, casePassed, donor: donorFacts });

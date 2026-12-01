@@ -293,15 +293,23 @@ host's familiar checkout is not visible.
   --output "$EVIDENCE_PARENT/donor-delivery-1" --case donor-delivery
 ```
 
-`donor-delivery` runs the delivery flow, so the recipient holds no claim and
-every ordinary Stop is allowed. In `donor-competing`, the recipient's own Bash
+`donor-delivery` runs the delivery flow with no mandatory claim hold. In `donor-competing`, the recipient's own Bash
 starts a task in a fixture Tasks project registered only in its private home.
 The real claim guard's denial must name that task, and the addressed request
 must stay pending and unreceived. The recipient then parks the task, and
-delivery follows on a later ordinary turn. Beyond the flow's own proof, a
-donor case passes only when every recipient Stop finished with no relay
-diagnostic: no failed or uncontained subscriber, no forwarded observer
-stderr and no failed publication. The trace drops only the refusal reason that
+delivery follows on a later ordinary turn. Run the same flow with the three
+fault cases `donor-competing-service-absent`, `donor-competing-service-late`
+and `donor-competing-subscriber-overrun`. The first Stop must return the
+real claim reason to Claude's next model request and finish with exactly
+the addressed fault diagnostic. The durable question must retain its
+submission sequence and have empty attempt and receipt fields. With the
+fault removed and the task parked, the later ordinary Stop must deliver
+the same question, record receipt and save its pinned answer. Every other
+Stop must have an empty diagnostics list. `donor-interrupted` holds after a
+durable submission and emits `interrupt-ready.json`. Use the sandbox wall to
+interrupt the hold. Verify the marker, partial verdict or launch-failure
+record, and cleanup before counting it as recovery evidence.
+The trace drops only the refusal reason that
 relay also writes to stderr on a blocked Stop. Familiar must also have recorded
 the recipient as an owned Claude Code session in its private state, and
 harness-state-refresh must have left its `local/harness-state.lock` record in the

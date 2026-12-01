@@ -10,6 +10,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { checkoutIdentity } from './cli.mjs';
+import { donorCases } from './addressed.mjs';
 import { DONOR_OUTER_MS, SANDBOX, checkDonorBundle } from './donor-bundle.mjs';
 
 const checkout = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -17,7 +18,7 @@ const probe = '/relay/scripts/hook-qualification/probes/addressed.mjs';
 const candidateFiles = ['bin', 'src', 'scripts/hook-qualification', 'package.json'];
 const path = '/opt:/usr/bin:/bin';
 const mode = process.argv[2];
-const donorCases = ['donor-delivery', 'donor-competing'];
+
 const usage = () => process.stdout.write('Usage: node addressed-sandbox.mjs preflight [--donor BUNDLE] | run --revision SHA --claude PATH --output DIR [--case NAME] [--donor BUNDLE --wall SECONDS]\n');
 
 /** @param {string} program @param {string[]} args @param {import('node:child_process').SpawnSyncOptions} [options] */

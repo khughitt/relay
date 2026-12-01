@@ -389,3 +389,45 @@ test('a Stop trace keeps relay diagnostics and drops only the refusal reason rel
   assert.deepEqual(relayDiagnostics('', null, null), []);
   assert.equal(relayDiagnostics(`${'x'.repeat(900)}\n`.repeat(30), { decision: 'allow' }, 0).length, 20, 'bounded');
 });
+
+test('the combined donor faults require the exact denial, an untouched pending request and later native receipt', async () => {
+  const { judgeDonor, pilotVerdict } = await load('addressed.mjs');
+  const recipient = 'claude-code:recipient', sender = 'claude-code:sender', id = 'question-id';
+  const handle = { pid: 11, start: '2' }, taskId = 'fx-abc123', revision = 'pinned';
+  const reason = 'The session holds fx-abc123. Park it or finish it.';
+  const continuation = 'Inspect question-id';
+  const route = { addressed: { sender: { agentId: sender }, recipient: { agentId: recipient, process: handle } } };
+  const submitted = { id, seq: 1, updatedAt: 2, route, question: { id, body: { artifact: { revision } } } };
+  const pending = { id, state: 'pending', seq: 1, route: { addressed: { ...route.addressed, attemptedAt: null, receivedAt: null } } };
+  const received = { id, seq: 3, route: { addressed: { ...route.addressed, attemptedAt: 11, receivedAt: 14 } } };
+  const answered = { id, seq: 4, state: 'answered', answer: { correlationId: id, from: { agentId: recipient },
+    to: { agentId: sender }, body: { artifactRevision: revision } } };
+  const stop = (started, retry, reply, diagnostics = []) => ({ session: recipient, handle, event: 'Stop', started, retry,
+    finished: { reply, diagnostics, finished: started + 1 } });
+  const familiar = { sessions: { recipient: { agentId: recipient, harness: 'claude-code' } } };
+  const requests = [{ at: 5, messages: [reason] }, { at: 12, messages: [continuation] }];
+  for (const [suffix, code] of [['service-absent', 'UNAVAILABLE'], ['service-late', 'DEADLINE'], ['subscriber-overrun', 'GUARD_FAILED']]) {
+    const scenario = `donor-competing-${suffix}`;
+    const first = stop(3, false, { decision: 'block', reason }, [`ADDRESSED_DELIVERY_FAILED: addressed-delivery Stop ${code}`]);
+    const stops = [stop(16, true, { decision: 'allow' }), first, stop(10, false, { decision: 'block', reason: continuation }),
+      stop(6, true, { decision: 'allow' })];
+    const delivery = { submitted, pending, received, answered, requests, lateQuery: true };
+    const facts = { scenario, stops, recipient, taskId, familiar, refreshRan: true, delivery };
+    const checked = judgeDonor(facts);
+    assert.equal(checked.passed, true, scenario);
+    assert.equal(checked.combinedFailure, true);
+    assert.equal(pilotVerdict(scenario, { firstBoundary: 'missed' }, {
+      failure: null, cleanupFailures: 0, casePassed: true, donor: checked,
+    }).passed, true);
+    assert.equal(judgeDonor({ ...facts, stops: stops.map((s) => s === first ? { ...first,
+      finished: { ...first.finished, diagnostics: [] } } : s) }).passed, false, 'the injected failure must be observed');
+    assert.equal(judgeDonor({ ...facts, stops: stops.map((s) => s === first ? { ...first,
+      finished: { ...first.finished, diagnostics: [...first.finished.diagnostics, 'CONTAINMENT_FAILED'] } } : s) }).passed, false);
+    assert.equal(judgeDonor({ ...facts, delivery: { ...delivery, requests: [{ at: 5, messages: [taskId] }, requests[1]] } }).passed, false);
+    assert.equal(judgeDonor({ ...facts, delivery: { ...delivery, pending: { ...pending, route: { addressed: {
+      ...pending.route.addressed, attemptedAt: 4 } } } } }).passed, false, 'a failed Stop cannot record an attempt');
+    assert.equal(judgeDonor({ ...facts, delivery: { ...delivery, requests: [requests[0]] } }).passed, false, 'later native receipt needs its own continuation');
+    assert.equal(judgeDonor({ ...facts, delivery: { ...delivery, answered: null } }).passed, false);
+    if (suffix === 'service-late') assert.equal(judgeDonor({ ...facts, delivery: { ...delivery, lateQuery: false } }).passed, false);
+  }
+});
