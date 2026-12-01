@@ -169,10 +169,20 @@ function donorPreflight(pins) {
   const refresh = realpathSync(`${owners}/.local/bin/harness-state-refresh`);
   need(refresh === `${fixture}/hq/.githooks/harness-state-refresh`, 'donor refresh does not resolve into the case fixture');
   pinned(refresh, pins.refresh, 'refresh command');
-  const refused = (/** @type {() => void} */ write) => { try { write(); return false; } catch (error) { return ['EROFS', 'EACCES', 'EPERM'].includes(/** @type {any} */ (error).code); } };
-  need(refused(() => appendFileSync(`${owners}/.cargo/bin/tasks`, '')) && refused(() => writeFileSync(`${owners}/.local/bin/shadow`, ''))
-    && refused(() => appendFileSync(`${owners}/d/familiar/package.json`, '')), 'donor owner home is writable');
-  need(refused(() => appendFileSync(`${fixture}/stop.json`, '')), 'donor config is writable');
+  const requireRefusedWrite = (/** @type {string} */ path, probe = appendFileSync) => {
+    try {
+      probe(path, '');
+    } catch (error) {
+      const { code } = /** @type {NodeJS.ErrnoException} */ (error);
+      if (code === 'EROFS' || code === 'EACCES' || code === 'EPERM') return;
+      throw new Error(`donor write probe at ${path} failed with ${code ?? 'unknown errno'}`, { cause: error });
+    }
+    throw new Error(`donor write probe at ${path} unexpectedly succeeded`);
+  };
+  requireRefusedWrite(`${owners}/.cargo/bin/tasks`);
+  requireRefusedWrite(`${owners}/.local/bin/shadow`, writeFileSync);
+  requireRefusedWrite(`${owners}/d/familiar/package.json`);
+  requireRefusedWrite(`${fixture}/stop.json`);
   const probeFile = `${fixture}/.relay-preflight`;
   writeFileSync(probeFile, ''); rmSync(probeFile);
   need(!existsSync(pins.hostFamiliar), 'the host familiar checkout is visible');

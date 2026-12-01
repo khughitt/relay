@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -317,6 +317,22 @@ test('the sandbox binds a donor bundle read-only at the owner home and verifies 
   assert.equal(r.status, 0, r.stderr + r.stdout);
   const report = JSON.parse(r.stdout.trim().split('\n').at(-1));
   assert.deepEqual(report.donor, { owners: 'read-only', config: 'read-only', refresh: '/evidence/donor/hq/.githooks/harness-state-refresh', fixture: 'writable', host: 'hidden' });
+});
+
+test('the donor preflight identifies an inconclusive write probe by path and errno', { skip: process.platform !== 'linux' || !hasBwrap }, async (t) => {
+  const { prepareDonorBundle } = await load('donor-bundle.mjs');
+  const f = donorInputs(t);
+  const familiarPackage = join(f.inputs.familiar, 'package.json');
+  rmSync(familiarPackage);
+  symlinkSync('missing-dir/package.json', familiarPackage);
+  f.familiarRepo.git('add', 'package.json');
+  f.familiarRepo.git('commit', '-qm', 'fixture with missing package target');
+  prepareDonorBundle(f.inputs, f.output);
+
+  const r = sandboxed(['preflight', '--donor', f.output]);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stderr, /\/owners\/d\/familiar\/package\.json/);
+  assert.match(r.stderr, /ENOENT/);
 });
 
 test('a donor run refuses before launch and leaves a durable verdict', async (t) => {
