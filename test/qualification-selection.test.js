@@ -53,6 +53,10 @@ test('prepare replaces every command while preserving groups, matchers and timeo
   ]);
 });
 
+// Claude Code's debug log names a hook by its shell-quoted command words, as the recorder command is built.
+const harnessHookLine = (event, index, sleep, outcome) =>
+  `2026-12-02T02:01:58.357Z [DEBUG] Hooks: ${event} ['/usr/bin/node' '/checkout/selection.mjs' 'record' '/run' 'baseline' '${event}' '${index}' '${sleep}'] ${outcome}\n`;
+
 function verdictRun(t, name, { sleep = 0, timeoutEvidence = true } = {}) {
   const dir = join(scratch(t), name);
   writeJson(join(dir, 'expected-entries.json'), {
@@ -84,7 +88,7 @@ function verdictRun(t, name, { sleep = 0, timeoutEvidence = true } = {}) {
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'selection.log'), `${lines.join('\n')}\n`);
   if (sleep) {
-    const debug = `hooks baseline Stop 2 ${sleep}] ${timeoutEvidence ? `timed out after 5000ms (5032ms)` : 'finished with status 0'}\n`;
+    const debug = harnessHookLine('Stop', 2, sleep, timeoutEvidence ? 'timed out after 5000ms (5032ms)' : 'finished with status 0 (8031ms)');
     writeFileSync(join(dir, 'debug-1.log'), debug);
     writeFileSync(join(dir, 'debug-2.log'), debug);
   }
@@ -242,7 +246,7 @@ test('fractional timeout boundaries are exact to one nanosecond', (t) => {
     const expected = readJson(join(run, 'expected-entries.json'));
     expected.Stop[2].timeout = 5.0005;
     writeJson(join(run, 'expected-entries.json'), expected);
-    for (const file of ['debug-1.log', 'debug-2.log']) writeFileSync(join(run, file), 'hooks baseline Stop 2 8] timed out after 5000.5ms\n');
+    for (const file of ['debug-1.log', 'debug-2.log']) writeFileSync(join(run, file), harnessHookLine('Stop', 2, 8, 'timed out after 5000.5ms (5032ms)'));
     const latest = readdirSync(join(run, 'payloads')).filter((name) => name.startsWith('Stop-2-')).sort().at(-1);
     const stamp = BigInt(latest.match(/Stop-2-(\d+)\.json$/)[1]) + offset;
     renameSync(join(run, 'payloads', latest), join(run, 'payloads', `Stop-2-${stamp}.json`));
@@ -259,7 +263,7 @@ test('scientific and sub-nanosecond timeout values have integer cutoffs', (t) =>
     const expected = readJson(join(run, 'expected-entries.json'));
     expected.Stop[2].timeout = timeout;
     writeJson(join(run, 'expected-entries.json'), expected);
-    for (const file of ['debug-1.log', 'debug-2.log']) writeFileSync(join(run, file), `hooks baseline Stop 2 8] timed out after ${debugMs}ms\n`);
+    for (const file of ['debug-1.log', 'debug-2.log']) writeFileSync(join(run, file), harnessHookLine('Stop', 2, 8, `timed out after ${debugMs}ms (5032ms)`));
     const latest = readdirSync(join(run, 'payloads')).filter((name) => name.startsWith('Stop-2-')).sort().at(-1);
     const stamp = BigInt(latest.match(/Stop-2-(\d+)\.json$/)[1]) + offset;
     renameSync(join(run, 'payloads', latest), join(run, 'payloads', `Stop-2-${stamp}.json`));

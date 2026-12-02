@@ -187,7 +187,8 @@ export function judgeSelection(runDirs, { sleep = 0 } = {}) {
         }
         let entryGood = expectedIndices.has(index) && startRecords.length === 2 && endRecords.length === expectedEnds && payloadGood;
         if (timesOut) {
-          const evidence = `${side} ${event} ${index} ${sleep}] timed out after ${timeoutMilliseconds(entry.timeout)}ms`;
+          // The harness logs the recorder's shell-quoted command words, exactly as prepareSelection writes them.
+          const evidence = `${[side, event, index, sleep].map(quote).join(' ')}] timed out after ${timeoutMilliseconds(entry.timeout)}ms`;
           const eachTurn = debug.every((text) => text.includes(evidence));
           entryGood &&= eachTurn;
           if (eachTurn) checks.push(`${event} ${index} timed out after ${timeoutMilliseconds(entry.timeout)}ms`);
