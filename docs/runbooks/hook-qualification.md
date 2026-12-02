@@ -27,7 +27,7 @@ Prepare the fixture programs with `run.mjs --prepare` and keep the route inputs 
 
 From the measurement host, give the freezer a saved snapshot of the active settings and either of these settings records.
 
-- `--settings-identity FILE` reuses a frozen `settings` record with `repository: "hq"`, `commit`, `path` (relative to hq), `blob` and `liveSha256`. An optional `from` names the earlier capture. The freezer checks the snapshot digest, hq HEAD, the committed blob and the cleanliness of that path. It reads the saved snapshot directly.
+- `--settings-identity FILE` reuses a frozen `settings` record with `repository: "hq"`, `commit`, `path` (relative to hq), `blob` and `liveSha256`. An optional `from` names the earlier capture. The freezer checks the snapshot digest, hq HEAD, the committed blob and the cleanliness of that path. Clean means the filtered live file equals the index and the index equals HEAD (`git diff --quiet` and `git diff --cached --quiet`), as for the wiring check. `git status` is not used, because it can list a file whose filtered content is committed. It reads the saved snapshot directly.
 - `--settings-source FILE` uses an operator capture. If the host's settings are unavailable over SSH, its operator saves the active settings bytes and a separate text file containing the resolved absolute source path within their hq checkout. The freezer checks that the source maps to a clean committed path and records the snapshot digest and the checkout identity. Use the snapshot and source from the same capture.
 
 ```sh

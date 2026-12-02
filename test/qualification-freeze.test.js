@@ -94,7 +94,7 @@ export const matchSubscribers = (config, { kind }) => config.subscribers.filter(
   const freeze = (identityOption = '--settings-identity', identityPath = identityFile) => run(process.execPath, [freezer,
     '--snapshot', snapshot, '--template', template, '--hq', repo, '--version', '2.1.331',
     '--fixture', join(fixtureOutput, 'fixture'), '--output', output, identityOption, identityPath]);
-  return { root, output, settings, snapshot, sourceFile, identity, freeze, write, snapshotOf, hooks, configSha, deployedName, installed, entry, git };
+  return { root, env, output, settings, snapshot, sourceFile, identity, freeze, write, snapshotOf, hooks, configSha, deployedName, installed, entry, git };
 }
 
 // Donor-2's Stop: relay runs familiar, the claim guard and the refresh; turn-pause stays native.
@@ -143,6 +143,9 @@ for (const [event, kind, matcher, nativeHooks] of [['Stop', 'turn-end', undefine
 
 test('refuses stale settings evidence and drift in the captured composition', (t) => {
   const f = setup(t, 'Stop', 'turn-end', undefined, stop);
+  f.write(f.settings, { unstaged: true });
+  assert.match(f.freeze().stderr, /settings path is dirty/);
+  f.git('restore', '--source=HEAD', '--worktree', '--', 'settings.json');
   f.write(f.settings, { staged: true });
   f.git('add', 'settings.json');
   assert.match(f.freeze().stderr, /settings path is dirty/);
@@ -150,6 +153,20 @@ test('refuses stale settings evidence and drift in the captured composition', (t
   f.write(f.snapshot, f.snapshotOf(f.hooks.slice(1)));
   assert.match(f.freeze().stderr, /settings identity.*does not match/);
   assert.match(f.freeze('--settings-source', f.sourceFile).stderr, /native composition/);
+});
+
+test('accepts committed settings that git status alone reports modified', (t) => {
+  // Break caught: hq's harness-state clean filter strips model and effort state, and on a host whose
+  // index stat data came from another host git status lists the file although the filtered content
+  // equals the index and HEAD. Cleanliness is the filtered diffs, as wiring.mjs checks it.
+  const f = setup(t, 'Stop', 'turn-end', undefined, stop);
+  const realGit = spawnSync('sh', ['-c', 'command -v git'], { env: f.env, encoding: 'utf8' }).stdout.trim();
+  const shim = join(f.root, 'shim');
+  mkdirSync(shim);
+  writeFileSync(join(shim, 'git'), `#!/bin/sh\nfor arg in "$@"; do [ "$arg" = status ] && { echo ' M settings.json'; exit 0; }; done\nexec '${realGit}' "$@"\n`, { mode: 0o755 });
+  f.env.PATH = `${shim}:${f.env.PATH}`;
+  const result = f.freeze();
+  assert.equal(result.status, 0, result.stderr);
 });
 
 test('refuses a capture whose deployed package lacks the relay entry', (t) => {

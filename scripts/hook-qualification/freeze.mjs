@@ -1,5 +1,5 @@
 // Freeze one host's observed route and prepared synthetic fixtures for the qualification runner.
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { copyFileSync, cpSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
@@ -44,7 +44,11 @@ function settingsIdentity(options, snapshot) {
   const commit = git('rev-parse', 'HEAD');
   const blob = git('rev-parse', `${commit}:${path}`);
   requireThat(git('cat-file', '-t', blob) === 'blob', 'hq settings path must name a committed file');
-  requireThat(git('status', '--porcelain', '--', path) === '', 'hq settings path is dirty');
+  // hq's harness-state clean filter strips model and effort state, so git status can list a file whose
+  // filtered content is committed; cleanliness is the filtered live file = index = HEAD, as wiring.mjs checks.
+  const unchanged = (...args) => spawnSync('git', ['--no-optional-locks', '--literal-pathspecs', '-C', repo, 'diff', '--quiet', ...args, '--', path], {
+    env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }, stdio: 'ignore' }).status === 0;
+  requireThat(unchanged() && unchanged('--cached'), 'hq settings path is dirty');
   requireThat(git('rev-parse', 'HEAD') === commit, 'hq HEAD changed during capture');
   const settings = { repository: 'hq', commit, path, blob, liveSha256: sha(snapshot) };
   if (source !== null) return { ...settings, source };
