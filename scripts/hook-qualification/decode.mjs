@@ -2,18 +2,19 @@
 // Rebuild and decode the exact synthetic inputs timed by run.mjs for latency-support evidence, and compare
 // the raw native payloads a selection run recorded with them.
 //
-//   node decode.mjs --candidate CHECKOUT --workload FILE [--route ROUTE]... [--live RUN_DIR... --version V] MANIFEST_SET...
+//   node decode.mjs --candidate CHECKOUT --workload FILE [--route ROUTE]... [--live RUN_DIR... --version V --mode M] MANIFEST_SET...
 //
 // A manifest's fixture is resolved relative to its set file, exactly as the runner resolves it.
 // The JSON report keeps decoded status objects (including invalid fields) intact for the row evidence.
-// With --live, every matcher case of each route must be shown in each run, and each of its payloads,
+// With --live, each run must have been recorded at --version and --mode, every matcher case of each route's
+// binding must be shown in it, and each of its payloads,
 // decoded by the same checkout, may carry no decoded field and no shape of decoded entry the timed input
 // lacks. --route limits the report to the named routes.
 import { readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { caseOf, routeCases, routeOf } from './hook-settings.mjs';
+import { bindingCases, caseOf, routeOf } from './hook-settings.mjs';
 import { buildTimedInput } from './run.mjs';
 
 function requireThat(/** @type {unknown} */ ok, /** @type {string} */ message) { if (!ok) throw new Error(message); }
@@ -25,8 +26,8 @@ const typeOf = (/** @type {unknown} */ value) => value === null ? 'null' : Array
 /**
  * Problems where a decoded live value carries what the decoded timed one lacks, at any depth. A fact
  * (`{status, value}`) relay decodes as present (valid or invalid) must be present in the timed input, and
- * a valid one is compared by value; an object key, a type, or an array entry no timed entry covers is a
- * problem. A valid live scalar against an invalid timed one is a note: the timed path decoded the field
+ * a valid one is compared by the shape of its value: an object key the timed value lacks, a different type,
+ * or an array entry whose shape no timed entry has is a problem. Scalars are compared by type only. A valid live scalar against an invalid timed one is a note: the timed path decoded the field
  * and rejected it. String lengths are benchmark parameters, not shapes.
  * @param {unknown} live @param {unknown} timed @param {string} path @returns {{problems: string[], notes: string[]}}
  */
@@ -86,15 +87,15 @@ function livePayloads(runDir, event) {
 }
 
 /**
- * @param {{runDir: string, manifest: any, timed: any, version: string, normalizeHookEvent: Function}} options
+ * @param {{runDir: string, manifest: any, timed: any, version: string, mode: string, normalizeHookEvent: Function}} options
  */
-export function compareLive({ runDir, manifest, timed, version, normalizeHookEvent }) {
+export function compareLive({ runDir, manifest, timed, version, mode, normalizeHookEvent }) {
   const route = routeOf(manifest.event);
   const probe = JSON.parse(readFileSync(join(runDir, 'probe.json'), 'utf8'));
   const recorded = readFileSync(join(runDir, 'claude-version.txt'), 'utf8').trim().split(/\s+/)[0];
   const entries = JSON.parse(readFileSync(join(runDir, 'expected-entries.json'), 'utf8'))[route.event];
   requireThat(Array.isArray(entries) && entries.length > 0, `${runDir}: expected entries lack ${route.event}`);
-  const cases = routeCases(route, entries);
+  const cases = bindingCases(route, entries);
   const work = join(runDir, 'work');
   const byCase = new Map(cases.map((item) => [item.name, /** @type {any[]} */ ([])]));
   for (const payload of livePayloads(runDir, route.event)) {
@@ -117,19 +118,20 @@ export function compareLive({ runDir, manifest, timed, version, normalizeHookEve
     }
     return { case: name, payloads: payloads.length, ok: problems.length === 0, problems, notes };
   });
-  const versionOk = recorded === version;
-  return { runDir, version: recorded, mode: probe.mode ?? null, versionOk,
-    ok: versionOk && typeof probe.mode === 'string' && results.every((item) => item.ok), cases: results };
+  const versionOk = recorded === version, modeOk = probe.mode === mode;
+  return { runDir, version: recorded, mode: probe.mode ?? null, versionOk, modeOk,
+    ok: versionOk && modeOk && results.every((item) => item.ok), cases: results };
 }
 
 async function main() {
   const { values, positionals } = parseArgs({ allowPositionals: true, options: {
     candidate: { type: 'string' }, workload: { type: 'string' }, route: { type: 'string', multiple: true },
-    live: { type: 'string', multiple: true }, version: { type: 'string' },
+    live: { type: 'string', multiple: true }, version: { type: 'string' }, mode: { type: 'string' },
   } });
   requireThat(values.candidate && values.workload && positionals.length > 0,
-    'usage: node decode.mjs --candidate CHECKOUT --workload FILE [--route ROUTE]... [--live RUN_DIR... --version V] (MANIFEST_SET[=ORIGINAL_FIXTURE])...');
-  requireThat((values.live === undefined) === (values.version === undefined), '--live and --version go together');
+    'usage: node decode.mjs --candidate CHECKOUT --workload FILE [--route ROUTE]... [--live RUN_DIR... --version V --mode M] (MANIFEST_SET[=ORIGINAL_FIXTURE])...');
+  requireThat([values.version, values.mode].every((value) => (values.live === undefined) === (value === undefined)), '--live, --version and --mode go together');
+  requireThat(values.mode === undefined || ['interactive', 'print'].includes(values.mode), '--mode must be interactive or print');
   const candidate = resolve(/** @type {string} */ (values.candidate));
   const workload = JSON.parse(readFileSync(resolve(/** @type {string} */ (values.workload)), 'utf8'));
   const payloadBytes = workload.qualification.payloadBytes;
@@ -160,7 +162,7 @@ async function main() {
         result.decoded = { kind: event.kind, cwd: event.cwd, identity: event.identity, facts: event.facts, private: event.private };
         if (values.live) {
           result.live = values.live.map((runDir) => compareLive({ runDir: resolve(runDir), manifest, timed: decodedOf(event),
-            version: /** @type {string} */ (values.version), normalizeHookEvent }));
+            version: /** @type {string} */ (values.version), mode: /** @type {string} */ (values.mode), normalizeHookEvent }));
           if (!result.live.every((/** @type {any} */ item) => item.ok)) failed = true;
         }
       } catch (error) {

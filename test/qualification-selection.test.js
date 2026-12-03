@@ -371,7 +371,7 @@ test('the mapping reports a declared candidate-only guard inside the candidate r
 // Route verdicts and per-case mapping for the six other routes, driven through the real recorder by a
 // stand-in harness that selects hooks by matcher.
 const { fireHooks } = await import('./fixtures/hook-harness.mjs');
-const { SIX_ROUTES, livePayloads, sixRouteManifestSet, sixRouteSettings } = await import('./fixtures/six-routes.mjs');
+const { SIX_ROUTES, livePayloads, relayHook, sixRouteManifestSet, sixRouteSettings } = await import('./fixtures/six-routes.mjs');
 
 function routeRun(t, { side = 'baseline', mode = 'interactive', version = '2.1.335', cases = null, ignoreMatchers = false } = {}) {
   const dir = scratch(t), source = join(dir, 'settings.json'), runDir = join(dir, `${side}-run`);
@@ -472,4 +472,36 @@ test('the per-case mapping accounts for each route\'s timed branches and keeps t
   writeJson(manifest, set);
   const lost = invoke(dirname(baseline), ['map', manifest, baseline, candidate, 'UserPromptSubmit']);
   assert.equal(lost.status, 1, 'a selected native entry with no timed branch fails');
+});
+
+test('cases come from the route\'s own binding, and another route\'s relay hook never stands in for it', (t) => {
+  // Break caught: an unrelated matcher must not demand a case the binding never runs in, and a candidate
+  // that files another route key's relay command under this matcher must not pass as the binding.
+  const dir = scratch(t);
+  const settings = sixRouteSettings();
+  settings.hooks.SessionStart.push({ matcher: 'compact', hooks: [{ type: 'command', command: '/bin/compact-only' }] });
+  const source = join(dir, 'settings.json');
+  writeFileSync(source, JSON.stringify(settings));
+  const run = join(dir, 'run');
+  assert.equal(invoke(dir, ['prepare', '--settings', source, '--output', run, '--side', 'baseline']).status, 0);
+  writeJson(join(run, 'probe.json'), { side: 'baseline', sleep: 0, mode: 'interactive', program: 'routes' });
+  writeFileSync(join(run, 'claude-version.txt'), '2.1.335 (Claude Code)\n');
+  const live = livePayloads(join(run, 'work'));
+  for (const source of ['startup', 'resume', 'compact']) fireHooks(join(run, 'home/.claude/settings.json'), { ...live.prompt, hook_event_name: 'SessionStart', source });
+  const verdict = routeVerdict(run, 'SessionStart');
+  assert.equal(verdict.status, 0, verdict.stdout);
+  assert.doesNotMatch(verdict.stdout, /case compact/);
+  assert.match(verdict.stdout, /source=compact expected \[1\] .*\(outside the route\) PASS/);
+
+  const baseline = routeRun(t, { cases: [] });
+  const swapped = sixRouteSettings();
+  swapped.hooks.Notification = [{ matcher: 'idle_prompt', hooks: [{ type: 'command', timeout: 600, command: relayHook('Notification:permission_prompt') }] }];
+  const swappedSource = join(dir, 'swapped.json'), candidate = join(dir, 'candidate-run');
+  writeFileSync(swappedSource, JSON.stringify(swapped));
+  assert.equal(invoke(dir, ['prepare', '--settings', swappedSource, '--output', candidate, '--side', 'candidate']).status, 0);
+  const manifest = join(dir, 'six-manifest.json');
+  writeJson(manifest, sixRouteManifestSet());
+  const mapped = invoke(dir, ['map', manifest, baseline, candidate, 'Notification:idle_prompt']);
+  assert.equal(mapped.status, 1, mapped.stdout);
+  assert.match(mapped.stdout, /"name":"relay-hook:Notification:permission_prompt"/);
 });

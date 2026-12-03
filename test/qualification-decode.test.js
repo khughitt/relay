@@ -119,7 +119,7 @@ function sixSet(dir) {
   return file;
 }
 const decodeLive = (dir, set, runs, routes = []) => spawnSync(process.execPath, [decoder, '--candidate', root, '--workload', workload,
-  ...routes.flatMap((route) => ['--route', route]), ...runs.flatMap((run) => ['--live', run]), '--version', '2.1.335', set], { encoding: 'utf8', env: childEnv(dir) });
+  ...routes.flatMap((route) => ['--route', route]), ...runs.flatMap((run) => ['--live', run]), '--version', '2.1.335', '--mode', 'interactive', set], { encoding: 'utf8', env: childEnv(dir) });
 
 test('decode.mjs --live covers each shown case of the plain and Notification routes', (t) => {
   // Break caught: without the live comparison, the input condition rests on decoded envelopes alone.
@@ -156,13 +156,18 @@ test('decode.mjs --live fails a decoded field or entry shape the timed input lac
 test('decode.mjs --live leaves an unshown case or mismatched version unestablished', (t) => {
   // Break caught: print mode cannot show a Notification prompt, so its rows must not pass on absence.
   const dir = scratch(t), set = sixSet(dir), run = liveRun(dir, 'print', { mode: 'print', cases: ['prompt', 'bash', 'failure', 'end'] });
-  const idle = decodeLive(dir, set, [run], ['Notification:idle_prompt']);
+  const printed = (route, version = '2.1.335', mode = 'print') => spawnSync(process.execPath, [decoder, '--candidate', root, '--workload', workload,
+    '--route', route, '--live', run, '--version', version, '--mode', mode, set], { encoding: 'utf8', env: childEnv(dir) });
+  const idle = printed('Notification:idle_prompt');
   assert.equal(idle.status, 1);
   assert.deepEqual(JSON.parse(idle.stdout).results[0].live[0].cases[0].problems, ['case not shown']);
-  const other = spawnSync(process.execPath, [decoder, '--candidate', root, '--workload', workload, '--route', 'UserPromptSubmit',
-    '--live', run, '--version', '2.1.334', set], { encoding: 'utf8', env: childEnv(dir) });
+  assert.equal(printed('UserPromptSubmit').status, 0, 'a print run passes a print row');
+  const other = printed('UserPromptSubmit', '2.1.334');
   assert.equal(other.status, 1);
   assert.equal(JSON.parse(other.stdout).results[0].live[0].versionOk, false);
+  const interactive = printed('UserPromptSubmit', '2.1.335', 'interactive');
+  assert.equal(interactive.status, 1, 'a print run is no evidence for an interactive row');
+  assert.equal(JSON.parse(interactive.stdout).results[0].live[0].modeOk, false);
   const unpaired = spawnSync(process.execPath, [decoder, '--candidate', root, '--workload', workload, '--live', run, set], { encoding: 'utf8', env: childEnv(dir) });
   assert.equal(unpaired.status, 2);
 });

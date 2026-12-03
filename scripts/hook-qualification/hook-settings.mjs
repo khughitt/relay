@@ -83,6 +83,24 @@ export function caseOf(route, cases, payload) {
   return cases.find((item) => !item.other && item.value === value) ?? cases.find((item) => item.other) ?? null;
 }
 
+/** Whether a settings entry (`{command}`) is the relay `hook` command bound to this route key. @param {{command: string}} entry @param {string} routeKey */
+export function isRouteBinding(entry, routeKey) {
+  const words = commandWords(entry.command);
+  return basename(words[0]) === 'node' && basename(words[1] ?? '') === 'relay.js' && words[2] === 'hook' && words.at(-1) === routeKey;
+}
+
+/**
+ * The matcher cases of the route's own binding: the cases of routeCases in which the route's relay entry
+ * is selected. A case the binding never runs in is not the binding's, whatever else the event's groups
+ * select. Refuses entries holding no binding for the route.
+ * @param {{route: string, event: string, matcher: string|null, field: string|null}} route @param {{matcher?: unknown, command: string}[]} entries
+ */
+export function bindingCases(route, entries) {
+  const bindings = entries.filter((entry) => isRouteBinding(entry, route.route));
+  if (!bindings.length) throw new Error(`${route.route}: no relay hook command for this route among the ${route.event} entries`);
+  return routeCases(route, entries).filter((item) => bindings.some((entry) => entrySelects(entry, item)));
+}
+
 /** Whether an entry's group matcher selects every invocation of a case. @param {{matcher?: unknown}} entry @param {{value: string|null, other: boolean}} item */
 export function entrySelects(entry, item) {
   if (item.value !== null) return matcherSelects(entry.matcher, item.value);

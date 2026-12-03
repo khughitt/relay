@@ -13,7 +13,7 @@ import { basename, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { candidateAddition } from './baseline.mjs';
-import { caseOf, commandWords, entrySelects, matcherSelects, routeCases, routeOf } from './hook-settings.mjs';
+import { bindingCases, caseOf, commandWords, entrySelects, isRouteBinding, matcherSelects, routeOf } from './hook-settings.mjs';
 
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const quote = (value) => `'${String(value).replaceAll("'", "'\\''")}'`;
@@ -212,13 +212,14 @@ export function judgeSelection(runDirs, { sleep = 0 } = {}) {
   return { ok, reports };
 }
 
-// A relay `hook` command is the binding the manifest times; any other relay subcommand (the native ask hook)
-// is a distinct entry and never stands in for it.
-function entryName(expectedEntry) {
+// The relay `hook` command for the route is the binding the manifest times. A relay hook for another route
+// key, or any other relay subcommand (the native ask hook), is a distinct entry and never stands in for it.
+function entryName(expectedEntry, routeKey) {
   const words = commandWords(expectedEntry.command);
   const relay = words.findIndex((word) => basename(word) === 'relay.js');
   if (basename(words[0]) !== 'node' || relay < 0) return basename(words[0]);
-  return words[relay + 1] === 'hook' ? 'relay' : `relay-${words[relay + 1] ?? 'bare'}`;
+  if (isRouteBinding(expectedEntry, routeKey)) return 'relay';
+  return words[relay + 1] === 'hook' ? `relay-hook:${words.at(-1)}` : `relay-${words[relay + 1] ?? 'bare'}`;
 }
 const same = (left, right) => JSON.stringify([...left].sort()) === JSON.stringify([...right].sort());
 
@@ -229,7 +230,7 @@ export function mapSelection({ manifest, baselineRun, candidateRun, event }) {
   // A declared addition runs inside the candidate relay's own entry, so it adds no settings entry.
   const candidateOnly = candidateAddition(route);
   const entries = (run) => (readJson(join(run, 'expected-entries.json'))[native.event] ?? []).map((item) => ({
-    name: entryName(item), timeout: item.timeout ?? null, matcher: item.matcher ?? null, command: item.command }));
+    name: entryName(item, event), timeout: item.timeout ?? null, matcher: item.matcher ?? null, command: item.command }));
   const baselineAll = entries(baselineRun), candidateAll = entries(candidateRun);
   const mapping = {};
   for (const branch of route.branches) {
@@ -242,7 +243,7 @@ export function mapSelection({ manifest, baselineRun, candidateRun, event }) {
     .filter((name) => typeof name === 'string' && !name.includes(':') && !branchNames.has(name));
   const unique = (list) => new Set(list.map((entry) => entry.command)).size === list.length;
   // Every matcher case the binding has: each must select exactly the entries the timed branches account for.
-  const cases = routeCases(native, [...baselineAll, ...candidateAll]).map((item) => {
+  const cases = bindingCases(native, [...baselineAll, ...candidateAll]).map((item) => {
     const baseline = baselineAll.filter((entry) => entrySelects(entry, item)), candidate = candidateAll.filter((entry) => entrySelects(entry, item));
     const baselineGood = same(baseline.map((entry) => entry.name), Object.keys(mapping)) && missingReplacements.length === 0 && unique(baseline);
     const retainedGood = retained.every((name) => {
@@ -281,7 +282,7 @@ export function judgeRoute(runDirs, { route: routeKey, version, mode, sleep = 0 
     if (probe.mode !== mode) fail(`session mode ${probe.mode ?? 'unrecorded'} (expected ${mode})`);
     const entries = readJson(join(runDir, 'expected-entries.json'))[route.event];
     requireThat(Array.isArray(entries) && entries.length > 0, `${runDir}: expected entries lack ${route.event}`);
-    const cases = routeCases(route, entries);
+    const cases = bindingCases(route, entries);
     const records = logs(runDir);
     for (const record of records) if (!record.valid) fail(`invalid recorder record at ordinal ${record.ordinal}`);
     const starts = records.filter((r) => r.valid && r.event === route.event && r.what === 'start');
