@@ -342,3 +342,24 @@ test('install --apply records its cutover with the frozen recovery command in th
   assert.equal(plain.code, 0, plain.err);
   assert.equal((await readStore(storePath('codex', env), 'codex')).cutovers.length, 1, 'a plan without --apply records nothing');
 });
+
+test('install --apply whose cutover record cannot be written names the artifact and its rollback command', async (t) => {
+  // Break caught (review M3): the settings are already written, so the error must hand the operator what the
+  // store could not keep: the retained artifact and the frozen command that undoes the cutover.
+  const s = await scratch(t), state = join(s.root, 'state'), env = { HOME: s.root, RELAY_STATE_DIR: state };
+  const prior = planHooks({ text: '{"hooks":{}}', harness: 'codex', relayBin: '/prior/relay/bin/relay.js', nodeBin: '/prior/node', subscribersPath: '/prior/config/subscribers.json' });
+  await writeFile(s.target, prior);
+  // A state directory this user cannot write: the store reads as empty, and its first write fails.
+  await mkdir(state, { mode: 0o500 });
+  const artifact = join(s.root, 'cutover.json');
+  const applied = await install(['install', '--harness', 'codex', '--subscribers', s.file, '--target', s.target, ...await s.q('codex'), '--event', 'SessionStart', '--apply', '--artifact', artifact], { env });
+  await chmod(state, 0o700);
+  assert.equal(applied.code, 1);
+  assert.notEqual(await readFile(s.target, 'utf8'), prior, 'the apply itself went through');
+  const { detail } = JSON.parse(applied.err).error;
+  assert.match(detail, /^CUTOVER_UNRECORDED: /);
+  assert.ok(detail.includes(`the cutover was applied (artifact ${artifact})`), detail);
+  assert.ok(detail.includes(`'/prior/node' '/prior/relay/bin/relay.js' rollback --artifact '${artifact}' (target ${s.target})`), detail);
+  assert.match(detail, /Keep the artifact: no other record of this cutover exists/);
+  assert.match(detail, /IO_ERROR: cannot create state directory/, 'and the store\'s own failure');
+});

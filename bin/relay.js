@@ -385,8 +385,17 @@ export async function main(rawArgs, { list = listAgents, whoami = async () => (a
         // drift alarm points to (relay keeps no other install record).
         if (store && storeFile && artifact.changes.length) {
           const { recoveryCommand } = await import('../src/install/pair.js'), path = resolve(f['--artifact']), at = new Date().toISOString();
-          await store.recordCutovers(storeFile, harness, artifact.changes.map((change) => ({ target: change.path, artifact: path, at,
-            recoveryCommand: recoveryCommand({ harness, before: change.before, nodeBin, relayBin, artifact: path }) })));
+          const cutovers = artifact.changes.map((change) => ({ target: change.path, artifact: path, at,
+            recoveryCommand: recoveryCommand({ harness, before: change.before, nodeBin, relayBin, artifact: path }) }));
+          // The settings are already written: an unrecorded cutover leaves this error as its only
+          // record besides the artifact, so it carries what the store would have held.
+          try { await store.recordCutovers(storeFile, harness, cutovers); }
+          catch (caught) {
+            const cause = /** @type {import('../src/types.js').Failure} */ (caught);
+            throw relayError('CUTOVER_UNRECORDED', `the cutover was applied (artifact ${path}), but its record could not be written to the contract store ${storeFile}`
+              + ` (${cause.code ?? 'error'}: ${cause.message}). Keep the artifact: no other record of this cutover exists, and a drift alarm will report none for its targets.`
+              + ` Undo it with: ${cutovers.map((c) => `${c.recoveryCommand} (target ${c.target})`).join('; ')}`, cause);
+          }
         }
       }
       // After the apply, so a failure still leaves one error envelope alone on stderr.
