@@ -70,7 +70,7 @@ export function livePayloads(cwd) {
   return {
     prompt: { ...common, hook_event_name: 'UserPromptSubmit', permission_mode: 'default', prompt: 'selection routes: run the command' },
     bash: { ...common, hook_event_name: 'PreToolUse', permission_mode: 'default', tool_name: 'Bash', tool_use_id: 'toolu_live_1',
-      tool_input: { command: 'true', description: 'selection probe' } },
+      tool_input: { command: 'touch selection-probe-routes.txt', description: 'selection probe' } },
     ask: { ...common, hook_event_name: 'PreToolUse', permission_mode: 'default', tool_name: 'AskUserQuestion', tool_use_id: 'toolu_live_2',
       tool_input: { questions: [{ question: 'Which selection option?', header: 'Selection', options: [{ label: 'First', description: 'the first option' }], multiSelect: false }] } },
     permission: { ...common, hook_event_name: 'Notification', notification_type: 'permission_prompt', message: 'Claude needs your permission to use Bash' },
