@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
 import { parse } from 'jsonc-parser';
-import { relayCommandOf } from './hooks.js';
+import { relayCommandOf, shellQuote } from './hooks.js';
 import { relayError } from '../protocol.js';
 
 /** @param {Buffer|string} bytes */
@@ -38,6 +38,18 @@ export function relayPairs({ harness, text }) {
     }
   }
   return [...pairs.values()];
+}
+
+/**
+ * The recovery command frozen at cutover (docs/runbooks/hook-install-rollback.md): the prior
+ * pair's node and relay, as the target pinned them before the cutover, rolling the artifact back;
+ * this installation's own when the target pinned no relay pair.
+ * @param {{harness: string, before: string|null, nodeBin: string, relayBin: string, artifact: string}} options
+ */
+export function recoveryCommand({ harness, before, nodeBin, relayBin, artifact }) {
+  const [prior] = before === null ? [] : relayPairs({ harness, text: before });
+  const runner = prior ? [...(prior.node === null ? [] : [prior.node]), prior.relay] : [nodeBin, relayBin];
+  return `${runner.map(shellQuote).join(' ')} rollback --artifact ${shellQuote(artifact)}`;
 }
 
 /** @param {string} path @param {typeof fs} io @param {string} what */

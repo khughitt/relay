@@ -129,6 +129,9 @@
  *   cases: string[], contextLimit: number|null, source: 'record'|'store'}} ContractObservation
  * @typedef {{harness: string, build: BuildEntry[], cells: ContractObservation[]}} MergedQualification
  * @typedef {{status: 'passed'|'not-applicable', provenance: 'observed'|'carried', from: {version: string, at: string}}} ResolvedCheck
+ * @typedef {{attempt: string, at: string, block: ContractBlock}} StoredObservation
+ * @typedef {{target: string, artifact: string, recoveryCommand: string, at: string}} Cutover
+ * @typedef {{schema: 1, harness: string, observations: StoredObservation[], attempts: Record<string, Record<string, Record<string, unknown>[]>>, alarms: Record<string, unknown>[], cutovers: Cutover[]}} ContractStore
  * @typedef {{harness: string, version: string, mode: string, platform: string, relayCommit: string|null, configDigest: string}} QualificationTarget
  * @typedef {{events: string[], node: string|null, relay: string, subscribers: string|null}} RelayPair
  * @typedef {RelayPair & {nodeDigest: string|null, binaryDigest: string, configDigest: string|null}} PairDigests

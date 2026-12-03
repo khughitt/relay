@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, readFile, chmod, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -9,7 +9,9 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { cliEnv } from './helpers/cli-interaction.js';
 import { bindingsFor } from '../src/install/hooks.js';
-import { COMMIT, VERSIONS, qualificationFor, registryRoutes } from './helpers/qualification.js';
+import { COMMIT, VERSIONS, contractBlock, qualificationFor, registryRoutes } from './helpers/qualification.js';
+import { appendObservation, readStore, storePath } from '../src/qualification/index.js';
+import { planHooks } from '../src/install/hooks.js';
 import { relayCopy } from './helpers/relay-copy.js';
 
 const stream = () => ({ text: '', write(value, done) { this.text += value; done?.(); } });
@@ -46,8 +48,12 @@ async function fakeNode(dir, reports = 'v22.0.0') {
 const quoted = (value) => shellQuote(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const commands = (artifact) => Object.values(JSON.parse(artifact.changes[0].after).hooks).flat().map((entry) => entry.hooks[0].command);
 // In process, the installed harness version and relay commit are the test's own.
-const deps = { harnessVersion: (harness) => VERSIONS[harness], relayCommit: async () => ({ commit: COMMIT, source: 'test' }) };
-const install = (args) => { const out = stream(), err = stream(); return main(args, { stdout: out, stderr: err, ...deps }).then((code) => ({ code, out: out.text, err: err.text })); };
+// Relay's state directory (and so the default contract store) is a scratch one, never the host's.
+const isolated = await mkdtemp(join(tmpdir(), 'relay-install-state-'));
+after(() => rm(isolated, { recursive: true, force: true }));
+const isolatedEnv = { HOME: isolated, RELAY_STATE_DIR: join(isolated, 'state') };
+const deps = { harnessVersion: (harness) => VERSIONS[harness], relayCommit: async () => ({ commit: COMMIT, source: 'test' }), env: isolatedEnv };
+const install = (args, over = {}) => { const out = stream(), err = stream(); return main(args, { stdout: out, stderr: err, ...deps, ...over }).then((code) => ({ code, out: out.text, err: err.text })); };
 
 test('install reads the subscriber file with the runtime checks and writes its path', async (t) => {
   const s = await scratch(t);
@@ -291,4 +297,48 @@ test('rollback of a malformed artifact file names INVALID_ARTIFACT and the file'
   assert.equal(error.kind, 'rollback_failed');
   assert.match(error.detail, /^INVALID_ARTIFACT: invalid artifact: /);
   assert.ok(error.detail.includes(file), error.detail);
+});
+
+// The CLI on its own build: a record keyed to the commit this CLI derives (the test's own), merged
+// with the host contract store under relay's state directory.
+test('install admits on the record, warns once per carried route, and refuses a drift the host store observed', async (t) => {
+  const s = await scratch(t), env = { HOME: s.root, RELAY_STATE_DIR: join(s.root, 'state') };
+  const configDigest = createHash('sha256').update(await readFile(s.file)).digest('hex'), record = join(s.root, 'record.json');
+  const routes = registryRoutes(bindingsFor('codex').filter((b) => b.event === 'SessionStart'));
+  await writeFile(record, JSON.stringify(qualificationFor({ harness: 'codex', version: '0.167.2', configDigest, routes })));
+  const node = await fakeNode(join(s.root, 'stable'));
+  const args = ['--pretty', 'install', '--harness', 'codex', '--subscribers', s.file, '--target', s.target, '--node', node, '--event', 'SessionStart', '--qualification', record, '--session-mode', 'interactive'];
+  const at = (version) => ({ env, harnessVersion: () => version });
+  const exact = await install(args, at('0.167.2'));
+  assert.deepEqual([exact.code, exact.err], [0, ''], exact.err);
+  const carried = await install(args, at('0.168.0'));
+  assert.equal(carried.code, 0, carried.err);
+  assert.deepEqual(carried.err.split('\n').filter(Boolean), ['relay: warning: route (codex,SessionStart,registry,600000) at codex 0.168.0 interactive is admitted on carried evidence: '
+    + 'selection from 0.167.2 (2026-12-01T00:00:00Z), decode from 0.167.2 (2026-12-01T00:00:00Z), nativeReply from 0.167.2 (2026-12-01T00:00:00Z), '
+    + 'liveDelivery from 0.167.2 (2026-12-01T00:00:00Z), outerFailure from 0.167.2 (2026-12-01T00:00:00Z); the contract probe has not observed these checks at this version']);
+  const drift = contractBlock({ harness: 'codex', version: '0.168.0', routes, at: '2026-12-04T00:00:00Z' });
+  drift.routes[0].decode = { status: 'drift', at: '2026-12-04T00:00:00Z', evidence: ['session_id moved under a new key'] };
+  await appendObservation(storePath('codex', env), 'codex', { attempt: 'attempt-1', at: '2026-12-04T00:00:00Z', block: drift });
+  const refused = await install(args, at('0.168.0'));
+  assert.equal(refused.code, 1);
+  assert.match(refused.err, /^relay: UNQUALIFIED_ROUTE: unqualified route \(codex,SessionStart,registry,600000\): decode drifted at 0\.168\.0 \(2026-12-04T00:00:00Z\): session_id moved under a new key\n$/);
+  const elsewhere = await install(args, { env: { HOME: s.root, RELAY_STATE_DIR: join(s.root, 'other-state') }, harnessVersion: () => '0.168.0' });
+  assert.equal(elsewhere.code, 0, 'the store is the one under relay\'s state directory');
+  assert.match(elsewhere.err, /carried evidence/);
+});
+
+test('install --apply records its cutover with the frozen recovery command in the contract store', async (t) => {
+  const s = await scratch(t), env = { HOME: s.root, RELAY_STATE_DIR: join(s.root, 'state') };
+  const prior = planHooks({ text: '{"hooks":{}}', harness: 'codex', relayBin: '/prior/relay/bin/relay.js', nodeBin: '/prior/node', subscribersPath: '/prior/config/subscribers.json' });
+  await writeFile(s.target, prior);
+  const artifact = join(s.root, 'cutover.json');
+  const applied = await install(['install', '--harness', 'codex', '--subscribers', s.file, '--target', s.target, ...await s.q('codex'), '--event', 'SessionStart', '--apply', '--artifact', artifact], { env });
+  assert.equal(applied.code, 0, applied.err);
+  const { cutovers } = await readStore(storePath('codex', env), 'codex');
+  assert.equal(cutovers.length, 1);
+  assert.deepEqual({ ...cutovers[0], at: 'checked' }, { target: s.target, artifact, recoveryCommand: `'/prior/node' '/prior/relay/bin/relay.js' rollback --artifact '${artifact}'`, at: 'checked' });
+  assert.ok(Date.now() - Date.parse(cutovers[0].at) < 60000);
+  const plain = await install(['install', '--harness', 'codex', '--subscribers', s.file, '--target', s.target, ...await s.q('codex'), '--event', 'SessionStart'], { env });
+  assert.equal(plain.code, 0, plain.err);
+  assert.equal((await readStore(storePath('codex', env), 'codex')).cutovers.length, 1, 'a plan without --apply records nothing');
 });

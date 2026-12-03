@@ -15,6 +15,7 @@
     "./fixtures/ancestry.json": "./test/fixtures/ancestry.json",
     "./fixtures/whoami.json": "./test/fixtures/whoami.json",
     "./qualification": "./src/install/qualification.js",
+    "./qualification/store": "./src/qualification/index.js",
     "./fixtures/hook-qualification.json": "./test/fixtures/hook-qualification.json"
   },
   "scripts": {

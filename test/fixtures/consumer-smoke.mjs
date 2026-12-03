@@ -12,6 +12,7 @@ import * as relay from 'relay';
 import * as plugin from 'relay/opencode';
 import * as piExtension from 'relay/pi';
 import * as qualification from 'relay/qualification';
+import * as contractStore from 'relay/qualification/store';
 
 const EXPORTS = ['STATES', 'paths', 'adapterFor', 'normalizeEvent', 'normalizeHookEvent', 'registryEventFor', 'projectEnvelope', 'readNativeInput', 'createProcessOps', 'readSnapshot', 'readSnapshotFor', 'listAgents',
   'applyEvent', 'reapRegistry', 'CONTEXT_LIMIT', 'parseReply', 'parseNoticeReply', 'combineContext', 'validateSubscribers', 'loadSubscribers', 'matchSubscribers', 'budgetFor',
@@ -44,6 +45,9 @@ assert.deepEqual(Object.keys(qualification).sort(), ['BUILD_CHECKS', 'BUILD_STAT
   'applicableChecks', 'compareVersions', 'mergeQualification', 'parseContractBlock', 'parseQualification', 'qualifyBinding', 'qualifyInstall', 'requiredRoutes', 'validateQualification']);
 const contract = qualification.parseQualification(await readFile(new URL(import.meta.resolve('relay/fixtures/hook-qualification.json')), 'utf8'));
 assert.equal(contract.schema, 2); assert.ok(contract.build.length > 0 && contract.contract.length > 0);
+// The host contract store's reader, for hq's per-mode admission check.
+assert.deepEqual(Object.keys(contractStore).sort(), ['appendObservation', 'readContractObservations', 'readStore', 'recordCutovers', 'storePath', 'updateStore', 'validateStore']);
+assert.deepEqual(await contractStore.readContractObservations(contractStore.storePath('claude-code'), 'claude-code'), []);
 assert.deepEqual(await relay.listAgents(), { snapshot: null, liveness: {} });
 
 const bin = fileURLToPath(new URL('node_modules/.bin/relay', import.meta.url));
