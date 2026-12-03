@@ -19,10 +19,10 @@ band (private) · [familiar](https://github.com/khughitt/familiar "Agent pets an
 
 ## Install
 
-To install the CLI from [v0.10.0](https://github.com/khughitt/relay/releases/tag/v0.10.0), use Node.js 22 or newer, npm, and Git:
+To install the CLI from [v0.11.0](https://github.com/khughitt/relay/releases/tag/v0.11.0), use Node.js 22 or newer, npm, and Git:
 
 ```sh
-npm install --global --prefix "$HOME/.local" 'git+https://github.com/khughitt/relay.git#v0.10.0'
+npm install --global --prefix "$HOME/.local" 'git+https://github.com/khughitt/relay.git#v0.11.0'
 "$HOME/.local/bin/relay" list --json
 ```
 
