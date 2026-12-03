@@ -2,12 +2,13 @@
 // The detection pass the timer runs, and the alarm operations around it: re-raise outstanding alarms (and
 // clear recovered drift), detect installed harness versions, run each eligible mode once, raise alarms.
 // One pass at a time: an overlapping pass finds the watch lock held and skips.
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { paths } from '../../../src/bus/paths.js';
 import { withLock } from '../../../src/bus/lock.js';
 import { readStore, storePath, updateStore } from '../../../src/qualification/index.js';
-import { activeAlarms, clearAlarm, driftText, mergedFor, namedFiles, recoveredCheck, upsertAlarm, wiringOf } from './alarms.mjs';
+import { activeAlarms, clearAlarm, driftText, mergedFor, namedFiles, recoveredCheck, upsertAlarm, wiresHarness, wiringOf } from './alarms.mjs';
 import { runAttempt } from './attempt.mjs';
 import { retryCause } from './attempts.mjs';
 import { PROBED } from './host.mjs';
@@ -87,14 +88,19 @@ async function versionAlarm(host, found) {
 
 /**
  * What this host holds for a harness that makes its absence from PATH matter: probe observations or
- * cutovers in its store, or contract blocks in the committed record. Empty when it holds none.
+ * cutovers in its store, or a declared settings file whose hook table wires a relay hook for it. The
+ * committed record is the same on every host, so it never counts. Empty when the host holds none. A
+ * settings file that cannot be read counts as wiring, as it does for drift recovery.
  * @param {Host} host @param {import("../../../src/types.js").ContractStore} store @param {string} harness
  */
 function inUse(host, store, harness) {
-  const committed = host.committed(harness);
+  const wired = host.settingsFiles(store).filter((file) => {
+    if (!existsSync(file)) return false;
+    try { return wiresHarness(JSON.parse(host.readSettings(file)).hooks, harness); } catch { return true; }
+  });
   return [store.observations.length ? `${store.observations.length} contract observations in the host store` : null,
     store.cutovers.length ? `${store.cutovers.length} recorded cutovers` : null,
-    committed?.contract.length ? `${committed.contract.length} committed contract blocks` : null].filter((/** @type {string|null} */ item) => item !== null);
+    wired.length ? `${wired.length} declared settings file wiring relay hooks (${wired.join(', ')})` : null].filter((/** @type {string|null} */ item) => item !== null);
 }
 
 /**

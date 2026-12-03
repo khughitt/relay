@@ -25,7 +25,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { readStore, storePath } from '../../src/qualification/index.js';
-import { activeAlarms, desktopNotifier } from './contract/alarms.mjs';
+import { activeAlarms, desktopNotifier, wiresHarness } from './contract/alarms.mjs';
 import { runAttempt } from './contract/attempt.mjs';
 import { committedRecord, detectHarnesses, preflight, PROBED, readVersion, which } from './contract/host.mjs';
 import { retryCause } from './contract/attempts.mjs';
@@ -36,6 +36,20 @@ import { recoverAlarm, watchPass } from './contract/watch.mjs';
 import { interfaces } from './probes/cli.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
+
+/**
+ * The first --settings file is the Claude Code hook table the selection run plans over. A file whose hook
+ * table wires relay hooks only for another harness (a Codex hooks.json listed first) is a usage error.
+ * @param {string} file
+ */
+function firstIsClaudeSettings(file) {
+  let hooks;
+  try { hooks = JSON.parse(readFileSync(file, 'utf8')).hooks; }
+  catch (error) { usage(`the first --settings FILE must be the Claude Code settings file the selection run plans over; ${file} cannot be read: ${error instanceof Error ? error.message : String(error)}`); }
+  if (wiresHarness(hooks, 'claude-code')) return;
+  const other = ['codex', 'agy'].find((harness) => wiresHarness(hooks, harness));
+  if (other) usage(`the first --settings FILE must be the Claude Code settings file the selection run plans over; ${file} wires relay hooks for ${other}, not claude-code`);
+}
 const ROOT = join(HERE, '../..');
 const SELF = fileURLToPath(import.meta.url);
 const WORKLOAD = join(HERE, 'workload.json');
@@ -86,6 +100,7 @@ async function main(argv) {
   if (['run', 'watch', 'recovered'].includes(command ?? '') && !settings.length) {
     usage(`${command} needs at least one --settings FILE: every harness settings file on this host whose hook table may wire a relay route`);
   }
+  if (command === 'watch' || (command === 'run' && values.harness === 'claude-code')) firstIsClaudeSettings(settings[0]);
   if (command === 'run') {
     const { harness, mode, reason } = values;
     if (!harness || !mode || !reason) usage('run needs --harness, --mode and --reason');

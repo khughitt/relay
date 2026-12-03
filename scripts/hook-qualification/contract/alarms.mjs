@@ -32,15 +32,29 @@ function words(command) {
  */
 export function wiresRoute(hooks, routeKey, harness) {
   const { event } = routeOf(routeKey);
+  return relayHooks(hooks, event).some((hook) => hook.routeKey === routeKey && hook.harness === harness);
+}
+
+/**
+ * Whether a hooks table holds any relay `hook` command for this harness, on any route.
+ * @param {any} hooks @param {string} harness
+ */
+export const wiresHarness = (hooks, harness) => Object.keys(hooks ?? {}).some((event) => relayHooks(hooks, event).some((hook) => hook.harness === harness));
+
+/**
+ * The relay `hook` commands under one native event of a hooks table, as their `--harness` value and route key.
+ * @param {any} hooks @param {string} event @returns {{harness: string|null, routeKey: string|undefined}[]}
+ */
+function relayHooks(hooks, event) {
   const groups = hooks?.[event];
-  if (groups === undefined) return false;
+  if (groups === undefined) return [];
   if (!Array.isArray(groups)) throw new Error(`hooks.${event} is not a list`);
-  return groups.some((group) => (group?.hooks ?? []).some((/** @type {any} */ hook) => {
-    if (typeof hook?.command !== 'string') return false;
+  return groups.flatMap((group) => (group?.hooks ?? []).flatMap((/** @type {any} */ hook) => {
+    if (typeof hook?.command !== 'string') return [];
     const argv = words(hook.command), at = argv.findIndex((word) => ['relay.js', 'relay'].includes(basename(word)));
-    if (at < 0 || argv[at + 1] !== 'hook' || argv.at(-1) !== routeKey) return false;
+    if (at < 0 || argv[at + 1] !== 'hook') return [];
     const flag = argv.indexOf('--harness', at);
-    return flag >= 0 && argv[flag + 1] === harness;
+    return [{ harness: flag >= 0 ? argv[flag + 1] : null, routeKey: argv.at(-1) }];
   }));
 }
 

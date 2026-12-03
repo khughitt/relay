@@ -179,17 +179,20 @@ test('a harness missing from PATH raises a cannot-run alarm only when the host h
   const missing = (harness, command) => ({ harness, binary: null, version: null, error: `${command} is not on PATH (${empty})` });
   const detect = () => [missing('claude-code', 'claude'), missing('codex', 'codex')], preflight = () => ({ ok: true });
 
-  const quiet = fixtureHost({ root: join(dir, 'quiet') });
+  // The committed record is the same on every host, so it never makes a harness's absence matter.
+  const shipped = { 'claude-code': { schema: 2, harness: 'claude-code', build: [], contract: [printBlock('2.1.335')] } };
+  const quiet = fixtureHost({ root: join(dir, 'quiet'), committed: shipped });
   await watchPass(quiet.host, { detect, preflight });
-  assert.deepEqual(quiet.notices, [], 'no observations, cutovers or committed blocks: skipped silently');
+  assert.deepEqual(quiet.notices, [], 'no observations, cutovers or wired settings on this host: skipped silently');
   assert.equal(existsSync(storePath('codex', quiet.env)), false, 'and no store is created');
 
-  const committed = { 'claude-code': { schema: 2, harness: 'claude-code', build: [], contract: [printBlock('2.1.335')] } };
-  const used = fixtureHost({ root: join(dir, 'used'), committed });
+  const wired = join(dir, 'claude-settings.json');
+  writeFileSync(wired, JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: "'/usr/bin/node' '/r/bin/relay.js' hook --harness claude-code --outer-ms 600000 Stop" }] }] } }));
+  const used = fixtureHost({ root: join(dir, 'used'), committed: shipped, settings: [wired] });
   await recordCutovers(storePath('codex', used.env), 'codex', [{ target: join(dir, 'hooks.json'), artifact: join(dir, 'cutover.json'), recoveryCommand: 'rollback', at: '2026-12-01T00:00:00Z' }]);
   await watchPass(used.host, { detect, preflight });
   assert.deepEqual(used.notices.map((alarm) => [alarm.kind, alarm.harness]), [['cannot-run', 'claude-code'], ['cannot-run', 'codex']]);
-  assert.match(used.notices[0].text, /cannot run: claude-code: claude is not on PATH .*committed contract blocks/);
+  assert.match(used.notices[0].text, /cannot run: claude-code: claude is not on PATH .*declared settings file wiring relay hooks/);
   assert.match(used.notices[1].text, /cannot run: codex: codex is not on PATH .*recorded cutovers/);
   used.clock.now = new Date('2026-12-04T11:00:00Z');
   await watchPass(used.host, { detect, preflight });
@@ -310,6 +313,15 @@ test('recovered through the CLI reads every declared --settings file, not the de
     const usage = cli(...command);
     assert.equal(usage.status, 2, `${command[0]}: ${usage.stdout}`);
     assert.match(usage.stderr, /needs at least one --settings FILE/);
+  }
+  // The first --settings file is the Claude Code hook table the selection run plans over: a file that wires
+  // only another harness's relay hooks is refused before anything runs.
+  const codexHooks = join(dir, 'codex-hooks.json');
+  writeFileSync(codexHooks, JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: relayHook('Stop').replace('--harness claude-code', '--harness codex') }] }] } }));
+  for (const command of [['watch', '--manifest-set', 'set.json'], ['run', '--harness', 'claude-code', '--mode', 'print', '--reason', 'order']]) {
+    const misordered = cli(...command, '--settings', codexHooks, '--settings', home);
+    assert.equal(misordered.status, 2, `${command[0]}: ${misordered.stdout}`);
+    assert.match(misordered.stderr, /first --settings FILE .*codex-hooks\.json wires relay hooks for codex, not claude-code/);
   }
   writeFileSync(work, JSON.stringify({ hooks: {} }));
   const cleared = cli('recovered', '--alarm', id, '--settings', home, '--settings', work);
