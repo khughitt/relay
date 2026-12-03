@@ -1,0 +1,130 @@
+#!/usr/bin/env node
+// @ts-check
+// The harness contract probe (design revision 8): observes what an installed harness version does with
+// relay's hooks and records it in the host contract store, unattended. Repository-only, like the other probes.
+//
+//   node contract.mjs run --harness claude-code|codex --mode interactive|print --reason TEXT
+//       [--reset-attempts --authority "WHO, WHEN, WHERE"] [--settings FILE] [--manifest-set SET[=FIXTURE]]... [--workload FILE] [--harness-bin PATH]
+//   node contract.mjs watch [--settings FILE] [--manifest-set SET[=FIXTURE]]... [--workload FILE]
+//   node contract.mjs alarms [--all]
+//   node contract.mjs recovered --alarm ID
+//
+// `run` refuses unless only the loopback interface is visible: start it under
+// `bwrap --dev-bind / / --unshare-net --die-with-parent`. `watch`, one detection pass for the user timer,
+// launches each run under that bwrap itself. Both reserve the attempt in the store before launching
+// (at most 2 per harness version and mode), give each run 20 minutes in its own process group, keep raw
+// run directories under relay's state directory (contract-runs/, pruned after 14 days) and raise alarms.
+// `--settings` is the host's Claude Code settings file whose hook table the installer's bindings are
+// planned over (default: the user settings); each `--manifest-set` names the benchmark's timed inputs.
+// The `probe` subcommand is the reserved run's own process and is not run by hand.
+import { readFileSync, realpathSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+import { readStore, storePath } from '../../src/qualification/index.js';
+import { activeAlarms, defaultSettingsFiles, desktopNotifier } from './contract/alarms.mjs';
+import { runAttempt } from './contract/attempt.mjs';
+import { committedRecord, detectHarnesses, preflight, PROBED, readVersion, which } from './contract/host.mjs';
+import { probeMain } from './contract/probe.mjs';
+import { alive, bootId, DEADLINE_MS } from './contract/supervisor.mjs';
+import { recoverAlarm, watchPass } from './contract/watch.mjs';
+import { interfaces } from './probes/cli.mjs';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const ROOT = join(HERE, '../..');
+const SELF = fileURLToPath(import.meta.url);
+const WORKLOAD = join(HERE, 'workload.json');
+class Usage extends Error {}
+const usage = (/** @type {string} */ message) => { throw new Usage(message); };
+
+/**
+ * The real host: this process's clock, pid and boot, the probe command (under bwrap when `wrapped`), a
+ * child environment built key by key with a scratch HOME and relay state inside the run directory, the
+ * desktop notifier, and the settings files relay installs into plus every recorded cutover target.
+ * @param {NodeJS.ProcessEnv} env @param {{wrapped: boolean, settings: string|null, manifestSets: string[], workload: string}} options
+ * @returns {import('./contract/attempt.mjs').Host}
+ */
+function realHost(env, { wrapped, settings, manifestSets, workload }) {
+  return {
+    env, now: () => new Date(), pid: process.pid, liveness: { bootId: bootId(), alive }, deadlineMs: DEADLINE_MS, proc: '/proc', platform: process.platform,
+    command: ({ harness, mode, version, binary, runDir }) => {
+      const bwrap = wrapped ? which('bwrap', env.PATH) ?? usage('bwrap is not on PATH') : null;
+      return [...(bwrap ? [bwrap, '--dev-bind', '/', '/', '--unshare-net', '--die-with-parent'] : []), process.execPath, SELF, 'probe',
+        '--harness', harness, '--mode', mode, '--version', version, '--run-dir', runDir, '--harness-bin', binary, '--workload', workload,
+        ...(harness === 'claude-code' ? ['--settings', settings ?? defaultSettingsFiles(harness, env)[0]] : []),
+        ...manifestSets.flatMap((set) => ['--manifest-set', set])];
+    },
+    childEnv: (runDir) => ({ PATH: env.PATH ?? '/usr/bin:/bin', HOME: join(runDir, 'home'), LANG: 'C.UTF-8', RELAY_STATE_DIR: join(runDir, 'relay-state') }),
+    notify: desktopNotifier(env),
+    settingsFiles: (harness, store) => [...defaultSettingsFiles(harness, env), ...store.cutovers.map((cutover) => cutover.target)],
+    readSettings: (file) => readFileSync(file, 'utf8'),
+    committed: (harness) => committedRecord(ROOT, harness),
+    log: (line) => { process.stdout.write(`${line}\n`); },
+  };
+}
+
+/** @param {string[]} argv */
+async function main(argv) {
+  const [command, ...rest] = argv;
+  const { values } = parseArgs({ args: rest, options: {
+    harness: { type: 'string' }, mode: { type: 'string' }, reason: { type: 'string' }, 'reset-attempts': { type: 'boolean' }, authority: { type: 'string' },
+    settings: { type: 'string' }, 'manifest-set': { type: 'string', multiple: true }, workload: { type: 'string' }, 'harness-bin': { type: 'string' },
+    all: { type: 'boolean' }, alarm: { type: 'string' }, version: { type: 'string' }, 'run-dir': { type: 'string' },
+  } });
+  const env = process.env, settings = values.settings ?? null, manifestSets = values['manifest-set'] ?? [], workload = values.workload ?? WORKLOAD;
+  if (command === 'probe') {
+    const { harness, mode, version } = values, runDir = values['run-dir'], binary = values['harness-bin'];
+    if (!harness || !mode || !version || !runDir || !binary) usage('probe needs --harness, --mode, --version, --run-dir and --harness-bin');
+    return probeMain({ harness, mode, version, runDir, binary, settings, manifestSets, workload });
+  }
+  if (command === 'run') {
+    const { harness, mode, reason } = values;
+    if (!harness || !mode || !reason) usage('run needs --harness, --mode and --reason');
+    const probed = PROBED[/** @type {keyof typeof PROBED} */ (harness)] ?? usage(`the probe runs ${Object.keys(PROBED).join(' and ')}, not ${harness}`);
+    if (!probed.modes.includes(mode)) usage(`${harness} is probed in ${probed.modes.join(' and ')} mode, not ${mode}`);
+    if (values['reset-attempts'] !== Boolean(values.authority)) usage('--reset-attempts needs --authority "<who approved, when, where>" (fresh authority beyond the standing grant), and --authority goes only with it');
+    const visible = interfaces();
+    if (visible.length !== 1 || visible[0] !== 'lo') usage(`refusing to run: interfaces ${visible.join(', ')} are visible; start run under bwrap --dev-bind / / --unshare-net --die-with-parent`);
+    const binary = values['harness-bin'] ?? which(probed.command, env.PATH) ?? usage(`${probed.command} is not on PATH; pass --harness-bin`);
+    const found = readVersion(binary, env.PATH);
+    if ('error' in found) usage(`cannot read the ${harness} version: ${found.error}`);
+    const version = /** @type {{version: string}} */ (found).version;
+    const host = realHost(env, { wrapped: false, settings, manifestSets, workload });
+    const result = await runAttempt(host, { harness, version, mode, binary, by: `manual: ${reason}`,
+      preflight: preflight({ harness, mode, binary, path: env.PATH, checkout: ROOT, wrapped: false }), reset: values.authority ? { authority: values.authority } : null });
+    if (result.attempt === null) {
+      process.stdout.write(`refused: ${harness} ${version} ${mode}: ${result.reason}. A run beyond the cap needs --reset-attempts --authority "<who approved, when, where>".\n`);
+      return 1;
+    }
+    return result.outcome === 'completed' ? 0 : 1;
+  }
+  if (command === 'watch') {
+    const host = realHost(env, { wrapped: true, settings, manifestSets, workload });
+    const pass = await watchPass(host, { detect: () => detectHarnesses(env),
+      preflight: ({ harness, mode, binary }) => preflight({ harness, mode, binary, path: env.PATH, checkout: ROOT, wrapped: true }) });
+    if (pass.skipped) host.log(`skipped: ${pass.skipped}`);
+    return 0;
+  }
+  if (command === 'alarms') {
+    for (const harness of Object.keys(PROBED)) {
+      const store = await readStore(storePath(harness, env), harness);
+      for (const alarm of values.all ? /** @type {import('./contract/alarms.mjs').Alarm[]} */ (store.alarms) : activeAlarms(store)) {
+        process.stdout.write(`${alarm.id}${alarm.cleared ? ` (cleared ${alarm.cleared.at}: ${alarm.cleared.reason})` : ''}\n${alarm.text}\n\n`);
+      }
+    }
+    return 0;
+  }
+  if (command === 'recovered') {
+    if (!values.alarm) usage('recovered needs --alarm ID');
+    const host = realHost(env, { wrapped: true, settings, manifestSets, workload });
+    const check = await recoverAlarm(host, { id: values.alarm, detect: () => detectHarnesses(env) });
+    process.stdout.write(`${check.recovered ? 'cleared' : 'refused'}: ${values.alarm}: ${check.reason}\n`);
+    return check.recovered ? 0 : 1;
+  }
+  return usage('usage: contract.mjs run|watch|alarms|recovered (see the header)');
+}
+
+if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(SELF)) {
+  main(process.argv.slice(2)).then((code) => { process.exitCode = code; },
+    (error) => { process.stderr.write(`contract.mjs: ${error instanceof Error ? error.message : error}\n`); process.exitCode = 2; });
+}

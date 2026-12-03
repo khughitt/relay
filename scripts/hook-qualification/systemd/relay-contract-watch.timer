@@ -1,0 +1,12 @@
+# Runs relay-contract-watch.service hourly. Repository text only: activation is a separate,
+# approved host change (systemctl --user enable --now relay-contract-watch.timer).
+[Unit]
+Description=Hourly relay harness contract detection
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+RandomizedDelaySec=5min
+
+[Install]
+WantedBy=timers.target

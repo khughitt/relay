@@ -1,0 +1,301 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { readStore, recordCutovers, storePath, updateStore } from '../src/qualification/index.js';
+import { bindingsFor } from '../src/install/hooks.js';
+import { contractBlock } from '../scripts/hook-qualification/contract/cells.mjs';
+import { absentIn, routesFor } from '../scripts/hook-qualification/contract/probe.mjs';
+import { runAttempt } from '../scripts/hook-qualification/contract/attempt.mjs';
+import { recoverAlarm, watchPass } from '../scripts/hook-qualification/contract/watch.mjs';
+import { pruneRuns, survivorsOf } from '../scripts/hook-qualification/contract/supervisor.mjs';
+import { desktopNotifier, wiresRoute } from '../scripts/hook-qualification/contract/alarms.mjs';
+import * as claude from '../scripts/hook-qualification/probes/claude.mjs';
+import { fixtureHost } from './helpers/contract-host.js';
+import { relayHook } from './fixtures/six-routes.mjs';
+
+const root = dirname(dirname(fileURLToPath(import.meta.url)));
+const CONTRACT = join(root, 'scripts/hook-qualification/contract.mjs');
+const VERSION = '2.1.336';
+const scratch = (t) => { const dir = mkdtempSync(join(tmpdir(), 'relay-contract-')); t.after(() => rmSync(dir, { recursive: true, force: true })); return dir; };
+const check = (name, status, detail = `${name} detail`) => ({ name, status, detail });
+const ok = [check('probe-record', 'passed'), check('relay-clean', 'passed'), check('cleanup', 'passed')];
+
+/** Probe verdicts of one print-mode run: some checks pass, some fail, one probe never finished. */
+function verdicts() {
+  const kinds = Object.values(claude.KINDS).filter((kind) => !['needs-input', 'needs-approval'].includes(kind));
+  return {
+    delivery: { passed: false, findings: { SessionStartContext: { size: 10000, outcome: 'intact' }, UserPromptSubmitContext: { size: 10000, outcome: 'missing' },
+      observed: { seen: kinds.filter((kind) => kind !== 'turn-error'), missing: ['turn-error'] } },
+    checks: [...ok, check('context SessionStart', 'passed'), check('context UserPromptSubmit', 'failed', 'no 10000-character context'), check('prompt blocked', 'passed'),
+      check('tool allowed', 'passed'), check('tool denied', 'passed'), check('observers', 'failed', 'missing turn-error')] },
+    'stop-retry': { passed: true, findings: {}, checks: [...ok, check('retry Stop', 'passed'), check('model requests', 'passed')] },
+    'outer-timeout': { error: 'timed out waiting for turn done' },
+    'outer-kill': { passed: true, findings: { outerFailure: { behaviour: 'blocks: the guarded tool call did not run', reached: ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'Stop', 'StopFailure', 'SessionEnd'] } },
+      checks: [...ok, check('outer kill containment', 'passed'), check('outer kill delivered', 'passed')] },
+  };
+}
+
+/** The contract block one print-mode run of 2.1.336 writes from those verdicts. */
+function printBlock(version = VERSION, at = '2026-12-04T10:05:00.000Z') {
+  const label = 'contract probe fixture';
+  return contractBlock({ harness: 'claude-code', version, mode: 'print', platform: process.platform, relayCommit: 'c'.repeat(40), at, note: 'fixture run',
+    routes: routesFor('claude-code', claude, bindingsFor('claude-code')), label, probes: verdicts(),
+    selection: (event) => event === 'SessionEnd' ? { finding: { status: 'unknown', evidence: ['case all: not shown FAIL'] }, cases: [] }
+      : { finding: { status: 'passed', evidence: [`${event} PASS`] }, cases: event === 'SessionStart' ? ['resume', 'startup'] : event === 'PreToolUse' ? ['other'] : ['all'] },
+    decode: (event) => event === 'StopFailure' ? { status: 'drift', evidence: ['decoded.facts.error: live object, timed string'] } : { status: 'passed', evidence: [`${event} decoded`] },
+    notApplicable: (event) => absentIn('claude-code', 'print', event) });
+}
+const cell = (block, event, role, name) => block.routes.find((route) => route.event === event && route.role === role)?.[name];
+
+test('one run writes cells of every status in one block, each judged on its own', () => {
+  // Break caught: a run must leave a passed Stop retry flag beside drifted and unknown cells, and mark what print mode cannot show not-applicable.
+  const block = printBlock();
+  assert.equal(cell(block, 'Stop', 'guard', 'retryFlag').status, 'passed');
+  assert.equal(cell(block, 'Stop', 'guard', 'liveDelivery').status, 'passed', 'the refused Stop reached the model');
+  assert.equal(cell(block, 'SessionStart', 'notice', 'liveDelivery').status, 'passed');
+  assert.equal(cell(block, 'UserPromptSubmit', 'notice', 'liveDelivery').status, 'drift');
+  assert.equal(cell(block, 'StopFailure', 'observer', 'liveDelivery').status, 'drift');
+  assert.equal(cell(block, 'StopFailure', 'observer', 'decode').status, 'drift');
+  assert.equal(cell(block, 'SessionEnd', 'observer', 'selection').status, 'unknown');
+  assert.equal(cell(block, 'PreToolUse', 'guard', 'outerFailure').status, 'unknown', 'the timeout probe never finished');
+  for (const name of ['selection', 'decode', 'nativeReply', 'liveDelivery', 'outerFailure']) assert.equal(cell(block, 'Notification:idle_prompt', 'observer', name).status, 'not-applicable');
+  assert.match(cell(block, 'Notification:permission_prompt', 'observer', 'liveDelivery').evidence[0], /-p shows no permission prompt/);
+  assert.equal(cell(block, 'UserPromptSubmit', 'observer', 'retryFlag').status, 'not-applicable', 'retryFlag exists only on Stop');
+  assert.equal(block.routes.find((route) => route.event === 'SessionStart' && route.role === 'notice').contextLimit, 10000);
+  assert.equal(block.routes.find((route) => route.event === 'UserPromptSubmit' && route.role === 'notice').contextLimit, null);
+  assert.deepEqual(block.routes.find((route) => route.event === 'PreToolUse' && route.role === 'guard').cases, ['other']);
+  assert.deepEqual([...new Set(block.routes.flatMap((route) => ['selection', 'decode', 'liveDelivery', 'retryFlag', 'outerFailure'].map((name) => route[name].status)))].sort(),
+    ['drift', 'not-applicable', 'passed', 'unknown']);
+});
+
+test('a completed attempt stores its block as an observation, reserved durably before launch', async (t) => {
+  // Break caught: a crash after launch must leave a counted attempt, and the run's cells must reach the store.
+  const dir = scratch(t), blockFile = join(dir, 'block.json');
+  writeFileSync(blockFile, JSON.stringify(printBlock()));
+  const { host, env } = fixtureHost({ root: dir, behaviour: { args: ['saw-store', storePath('claude-code', { HOME: dir, RELAY_STATE_DIR: join(dir, 'state') })] } });
+  await runAttempt(host, { harness: 'claude-code', version: VERSION, mode: 'interactive', binary: '/usr/bin/true', by: 'manual: fixture', preflight: { ok: true } });
+  const first = (await readStore(storePath('claude-code', env), 'claude-code')).attempts[VERSION].interactive[0];
+  const seen = JSON.parse(readFileSync(join(first.runDir, 'store-at-launch.json'), 'utf8')).attempts[VERSION].interactive[0];
+  assert.deepEqual({ outcome: seen.outcome, pid: seen.pid, bootId: seen.bootId, by: seen.by }, { outcome: 'running', pid: process.pid, bootId: host.liveness.bootId, by: 'manual: fixture' });
+
+  const fresh = fixtureHost({ root: join(dir, 'b'), behaviour: { args: ['block', blockFile] } });
+  const result = await runAttempt(fresh.host, { harness: 'claude-code', version: VERSION, mode: 'print', binary: '/usr/bin/true', by: 'watch', preflight: { ok: true } });
+  assert.equal(result.outcome, 'completed');
+  const store = await readStore(storePath('claude-code', fresh.env), 'claude-code');
+  assert.equal(store.observations.length, 1);
+  assert.equal(store.observations[0].attempt, result.attempt);
+  assert.deepEqual(store.observations[0].block, printBlock());
+  const attempt = store.attempts[VERSION].print[0];
+  assert.equal(attempt.outcome, 'completed');
+  assert.match(attempt.runDir, new RegExp(`/state/contract-runs/claude-code-${VERSION.replaceAll('.', '\\.')}-print-20261204T100000Z$`));
+});
+
+test('a harness that cannot start is tried once and never retried on an unestablished cause, its alarm repeating', async (t) => {
+  // Break caught: an unexplained failure must not burn the second attempt, and its alarm must not go quiet.
+  const dir = scratch(t), fixture = fixtureHost({ root: dir, behaviour: { args: ['fail', 'the harness exited 1 with no output', 'no'] } });
+  const detect = () => [{ harness: 'codex', binary: '/usr/bin/true', version: '0.173.0' }], preflight = () => ({ ok: true });
+  for (let pass = 1; pass <= 3; pass++) {
+    fixture.clock.now = new Date(Date.parse('2026-12-04T10:00:00Z') + pass * 3600000);
+    await watchPass(fixture.host, { detect, preflight });
+    assert.equal(fixture.launches.length, 1, `pass ${pass}: launched once in all`);
+    assert.equal(fixture.notices.filter((alarm) => alarm.kind === 'cannot-run').length, pass, `pass ${pass}: the cannot-run alarm is raised every pass`);
+  }
+  const store = await readStore(storePath('codex', fixture.env), 'codex');
+  assert.deepEqual(store.attempts['0.173.0'].interactive.map((a) => [a.outcome, a.established]), [['failed-to-run', false]]);
+  assert.match(store.alarms[0].text, /cannot run: codex 0\.173\.0 interactive: failed-to-run: the harness exited 1 with no output\. Not retried automatically/);
+});
+
+test('tmux missing: one refused attempt, an alarm every pass, one retry once it is back, never a third', async (t) => {
+  // Break caught: an established cause is retried exactly once after it clears, and the cap holds after that.
+  const dir = scratch(t), fixture = fixtureHost({ root: dir, behaviour: { args: ['crash'] } });
+  const detect = () => [{ harness: 'codex', binary: '/usr/bin/true', version: '0.173.0' }];
+  let tmux = false;
+  const preflight = () => (tmux ? { ok: true } : { ok: false, cause: 'tmux is not on PATH', established: true });
+  const pass = async (n) => { fixture.clock.now = new Date(Date.parse('2026-12-04T10:00:00Z') + n * 3600000); await watchPass(fixture.host, { detect, preflight }); };
+  const attempts = async () => (await readStore(storePath('codex', fixture.env), 'codex')).attempts['0.173.0'].interactive;
+  await pass(1); await pass(2);
+  assert.equal(fixture.launches.length, 0, 'the preflight refused; nothing launched');
+  assert.deepEqual((await attempts()).map((a) => [a.outcome, a.cause, a.established]), [['failed-to-run', 'tmux is not on PATH', true]]);
+  assert.equal(fixture.notices.filter((alarm) => alarm.kind === 'cannot-run').length, 2, 'alarmed on both passes');
+  assert.match(fixture.notices[1].text, /waiting for: tmux is not on PATH/);
+  tmux = true;
+  await pass(3);
+  assert.equal(fixture.launches.length, 1, 'retried once the cause cleared');
+  for (const n of [4, 5]) await pass(n);
+  assert.equal(fixture.launches.length, 1, 'never a third attempt');
+  assert.equal((await attempts()).length, 2);
+  const last = fixture.notices.at(-1);
+  assert.equal(last.kind, 'cannot-run');
+  assert.match(last.text, /Attempts exhausted \(2 of 2\)/);
+  assert.equal(fixture.notices.filter((alarm) => alarm.kind === 'cannot-run').length, 5, 'one notice per pass, the retry pass included');
+});
+
+test('a completed version with a drift cell launches nothing more, re-raises its drift alarm, and names the cutover', async (t) => {
+  // Break caught: a drift alarm must repeat until cleared, point at the cutover's artifact and recovery command, and recovered must refuse while the route is wired.
+  const dir = scratch(t), blockFile = join(dir, 'block.json'), settings = join(dir, 'settings.json');
+  writeFileSync(blockFile, JSON.stringify(printBlock()));
+  writeFileSync(settings, JSON.stringify({ model: 'opus', hooks: { StopFailure: [{ hooks: [{ type: 'command', command: relayHook('StopFailure') }] }] } }));
+  const fixture = fixtureHost({ root: dir, behaviour: { args: ['block', blockFile] }, settings: [settings] });
+  const recovery = "'/usr/bin/node' '/opt/relay/v0.7.0/bin/relay.js' rollback --artifact '/home/u/cutover-1.json'";
+  await recordCutovers(storePath('claude-code', fixture.env), 'claude-code', [
+    { target: settings, artifact: '/home/u/cutover-1.json', recoveryCommand: recovery, at: '2026-12-01T00:00:00Z' },
+    { target: '/home/u/.claude/other.json', artifact: '/home/u/cutover-1.json', recoveryCommand: recovery, at: '2026-12-01T00:00:00Z' }]);
+  const detect = () => [{ harness: 'claude-code', binary: '/usr/bin/true', version: VERSION }];
+  await watchPass(fixture.host, { detect, preflight: ({ mode }) => (mode === 'print' ? { ok: true } : { ok: false, cause: 'tmux is not on PATH', established: true }) });
+  assert.equal(fixture.launches.length, 1);
+  const drift = fixture.notices.filter((alarm) => alarm.kind === 'drift');
+  assert.deepEqual(drift.map((alarm) => `${alarm.event} ${alarm.role} ${alarm.check}`).sort(),
+    ['StopFailure observer decode', 'StopFailure observer liveDelivery', 'StopFailure observer nativeReply', 'UserPromptSubmit guard liveDelivery',
+      'UserPromptSubmit guard nativeReply', 'UserPromptSubmit notice liveDelivery', 'UserPromptSubmit notice nativeReply']);
+  const failure = drift.find((alarm) => alarm.event === 'StopFailure' && alarm.check === 'liveDelivery');
+  assert.match(failure.text, /route StopFailure \(observer\): liveDelivery drifted/);
+  assert.match(failure.text, new RegExp(`${settings.replaceAll('/', '\\/')} wires StopFailure: roll back cutover /home/u/cutover-1\\.json`));
+  assert.ok(failure.text.includes(recovery), 'the frozen recovery command');
+  assert.ok(failure.text.includes(`restores ${settings}, /home/u/.claude/other.json`), 'the files a rollback restores');
+  assert.match(failure.text, /An observer route cannot block the harness/);
+  const ups = drift.find((alarm) => alarm.event === 'UserPromptSubmit' && alarm.role === 'notice' && alarm.check === 'liveDelivery');
+  assert.match(ups.text, /No settings file read wires a relay hook for UserPromptSubmit/);
+
+  const before = fixture.notices.length;
+  fixture.clock.now = new Date('2026-12-04T11:00:00Z');
+  await watchPass(fixture.host, { detect, preflight: () => ({ ok: false, cause: 'tmux is not on PATH', established: true }) });
+  assert.equal(fixture.launches.length, 1, 'the completed mode launches nothing');
+  assert.ok(fixture.notices.slice(before).some((alarm) => alarm.id === failure.id), 'its drift alarm is re-raised');
+  assert.ok(!fixture.notices.slice(before).some((alarm) => alarm.id === ups.id), 'an alarm for a route no file wires has recovered and is cleared');
+
+  const refused = await recoverAlarm(fixture.host, { id: failure.id, detect });
+  assert.equal(refused.recovered, false);
+  assert.match(refused.reason, /still wires StopFailure/);
+  writeFileSync(settings, JSON.stringify({ model: 'opus', hooks: { StopFailure: [{ hooks: [{ type: 'command', command: '/usr/bin/native-failure' }] }] } }));
+  const cleared = await recoverAlarm(fixture.host, { id: failure.id, detect });
+  assert.equal(cleared.recovered, true, cleared.reason);
+  const alarm = (await readStore(storePath('claude-code', fixture.env), 'claude-code')).alarms.find((entry) => entry.id === failure.id);
+  assert.match(alarm.cleared.reason, /no relay hook for StopFailure remains/);
+});
+
+test('recovered also clears a drift alarm once the installed version has the check observed', async (t) => {
+  // Break caught: holding the harness at a version where the check is observed is the other way out of a drift alarm.
+  const dir = scratch(t), blockFile = join(dir, 'block.json'), settings = join(dir, 'settings.json');
+  writeFileSync(blockFile, JSON.stringify(printBlock()));
+  writeFileSync(settings, JSON.stringify({ hooks: { StopFailure: [{ hooks: [{ type: 'command', command: relayHook('StopFailure') }] }] } }));
+  const fixture = fixtureHost({ root: dir, behaviour: { args: ['block', blockFile] }, settings: [settings] });
+  await runAttempt(fixture.host, { harness: 'claude-code', version: VERSION, mode: 'print', binary: '/usr/bin/true', by: 'watch', preflight: { ok: true } });
+  const id = fixture.notices.find((alarm) => alarm.event === 'StopFailure' && alarm.check === 'decode').id;
+  const older = printBlock('2.1.335', '2026-12-03T10:00:00.000Z');
+  older.routes.find((route) => route.event === 'StopFailure').decode = { status: 'passed', at: '2026-12-03T10:00:00.000Z', evidence: ['decoded'] };
+  await updateStore(storePath('claude-code', fixture.env), 'claude-code', (store) => ({ ...store, observations: [...store.observations, { attempt: 'older-attempt', at: '2026-12-03T10:00:00Z', block: older }] }));
+  assert.equal((await recoverAlarm(fixture.host, { id, detect: () => [{ harness: 'claude-code', binary: '/usr/bin/true', version: VERSION }] })).recovered, false);
+  const back = await recoverAlarm(fixture.host, { id, detect: () => [{ harness: 'claude-code', binary: '/usr/bin/true', version: '2.1.335' }] });
+  assert.equal(back.recovered, true, back.reason);
+  assert.match(back.reason, /2\.1\.335 has decode observed passed/);
+});
+
+test('a run past its deadline is killed with its process group and recorded as deadline', async (t) => {
+  // Break caught: a hung harness must not outlive the run's limit, nor leave a grandchild behind.
+  const dir = scratch(t), fixture = fixtureHost({ root: dir, behaviour: { args: ['hang'] }, deadlineMs: 1500 });
+  const result = await runAttempt(fixture.host, { harness: 'codex', version: '0.173.0', mode: 'interactive', binary: '/usr/bin/true', by: 'watch', preflight: { ok: true } });
+  assert.equal(result.outcome, 'deadline');
+  const attempt = (await readStore(storePath('codex', fixture.env), 'codex')).attempts['0.173.0'].interactive[0];
+  assert.match(attempt.cause, /passed its 0\.025-minute deadline and its process group was killed/);
+  assert.equal(attempt.established, false);
+  const grandchild = Number(readFileSync(join(attempt.runDir, 'grandchild.pid'), 'utf8'));
+  const state = existsSync(`/proc/${grandchild}/stat`) ? readFileSync(`/proc/${grandchild}/stat`, 'utf8').replace(/^.*\) /s, '')[0] : 'gone';
+  assert.ok(['gone', 'Z'].includes(state), `the grandchild in the run's process group is gone, not ${state}`);
+});
+
+test('a pass killed after it reserves and launches leaves an interrupted attempt that counts and is not relaunched', async (t) => {
+  // Break caught: a crash between launch and record must still use up the attempt and raise the cannot-run alarm.
+  const dir = scratch(t);
+  const killed = spawnSync(process.execPath, [join(root, 'test/fixtures/contract-watch-pass.mjs'), dir, '0.173.0'], { encoding: 'utf8', timeout: 30000,
+    env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: dir } });
+  assert.equal(killed.signal, 'SIGKILL', killed.stderr);
+  const fixture = fixtureHost({ root: dir, behaviour: { args: ['crash'] } });
+  const before = await readStore(storePath('codex', fixture.env), 'codex');
+  assert.equal(before.attempts['0.173.0'].interactive[0].outcome, 'running', 'the reservation was on disk before the launch');
+  const detect = () => [{ harness: 'codex', binary: '/usr/bin/true', version: '0.173.0' }];
+  for (const n of [1, 2]) {
+    fixture.clock.now = new Date(Date.parse('2026-12-04T10:00:00Z') + n * 3600000);
+    await watchPass(fixture.host, { detect, preflight: () => ({ ok: true }) });
+  }
+  assert.equal(fixture.launches.length, 0, 'not relaunched');
+  const attempts = (await readStore(storePath('codex', fixture.env), 'codex')).attempts['0.173.0'].interactive;
+  assert.deepEqual(attempts.map((a) => [a.outcome, a.established]), [['interrupted', false]]);
+  assert.match(attempts[0].cause, /the process that reserved it \(pid \d+\) is gone/);
+  assert.equal(fixture.notices.filter((alarm) => alarm.kind === 'cannot-run').length, 2, 'raised, then repeated');
+  assert.match(fixture.notices[0].text, /interrupted/);
+});
+
+test('a manual run beyond the cap is refused without a reset, and a reset records its authority', async (t) => {
+  // Break caught: --reset-attempts exceeds the standing grant, so it needs fresh authority recorded in the store.
+  const dir = scratch(t), fixture = fixtureHost({ root: dir, behaviour: { args: ['fail', 'the harness exited 1', 'no'] } });
+  const run = (extra = {}) => runAttempt(fixture.host, { harness: 'codex', version: '0.173.0', mode: 'interactive', binary: '/usr/bin/true', by: 'manual: verify the fix', preflight: { ok: true }, ...extra });
+  assert.equal((await run()).outcome, 'failed-to-run');
+  const refused = await run();
+  assert.equal(refused.attempt, null);
+  assert.match(refused.reason, /without an established cause, so it is not retried/);
+  assert.equal(fixture.launches.length, 1);
+  const reset = await run({ reset: { authority: 'the user, 2026-12-04, relay-81fdf1 session' } });
+  assert.equal(reset.outcome, 'failed-to-run');
+  assert.equal(fixture.launches.length, 2);
+  const store = await readStore(storePath('codex', fixture.env), 'codex');
+  assert.deepEqual(store.resets.map(({ version, mode, authority, by, attempts }) => ({ version, mode, authority, by, attempts })),
+    [{ version: '0.173.0', mode: 'interactive', authority: 'the user, 2026-12-04, relay-81fdf1 session', by: 'manual: verify the fix', attempts: [store.attempts['0.173.0'].interactive[0].id] }]);
+  await assert.rejects(updateStore(storePath('codex', fixture.env), 'codex', (value) => ({ ...value, resets: [] })), { code: 'INVALID_STORE', message: /append-only/ });
+
+  const usage = spawnSync(process.execPath, [CONTRACT, 'run', '--harness', 'codex', '--mode', 'interactive', '--reason', 'x', '--reset-attempts'],
+    { encoding: 'utf8', env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: dir, RELAY_STATE_DIR: join(dir, 'state') } });
+  assert.equal(usage.status, 2);
+  assert.match(usage.stderr, /--reset-attempts needs --authority/);
+});
+
+test('an overlapping pass skips while another holds the watch lock', async (t) => {
+  // Break caught: two timer passes at once could each reserve and launch.
+  const dir = scratch(t), fixture = fixtureHost({ root: dir, behaviour: { args: ['hang'] }, deadlineMs: 2000 });
+  const detect = () => [{ harness: 'codex', binary: '/usr/bin/true', version: '0.173.0' }], preflight = () => ({ ok: true });
+  const first = watchPass(fixture.host, { detect, preflight });
+  while (!fixture.launches.length) await new Promise((done) => setTimeout(done, 20));
+  const second = await watchPass(fixture.host, { detect, preflight });
+  assert.match(second.skipped, /holds the watch lock/);
+  assert.equal((await first).skipped, null);
+  assert.equal(fixture.launches.length, 1);
+});
+
+test('run directories past 14 days are pruned by their stamp; others stay', (t) => {
+  const dir = scratch(t);
+  for (const name of ['claude-code-2.1.336-print-20261119T095959Z', 'claude-code-2.1.336-print-20261120T100001Z', 'notes']) mkdirSync(join(dir, name));
+  assert.deepEqual(pruneRuns(dir, new Date('2026-12-04T10:00:00Z')), ['claude-code-2.1.336-print-20261119T095959Z']);
+  assert.deepEqual(readdirSync(dir).sort(), ['claude-code-2.1.336-print-20261120T100001Z', 'notes']);
+});
+
+test('the wiring scan finds relay hooks by route key and never reads a run file reader as a survivor', (t) => {
+  const hooks = { Notification: [{ matcher: 'idle_prompt', hooks: [{ type: 'command', command: relayHook('Notification:idle_prompt') }] }],
+    PreToolUse: [{ matcher: 'AskUserQuestion', hooks: [{ type: 'command', command: "'/usr/bin/node' '/opt/relay/bin/relay.js' ask --harness claude-code --handback PreToolUse" }] }] };
+  assert.equal(wiresRoute(hooks, 'Notification:idle_prompt'), true);
+  assert.equal(wiresRoute(hooks, 'Notification:permission_prompt'), false);
+  assert.equal(wiresRoute(hooks, 'PreToolUse'), false, 'the ask hook is not a dispatch binding');
+  const dir = scratch(t);
+  assert.deepEqual(survivorsOf({ runDir: dir, pgid: null }), []);
+});
+
+test('the desktop notice is sent only when a session bus is available', () => {
+  const calls = [];
+  const run = (...args) => { calls.push(args); return { status: 0 }; };
+  const alarm = { kind: 'drift', text: 'relay contract drift' };
+  assert.equal(desktopNotifier({ PATH: '/usr/bin', HOME: '/home/u' }, run)(alarm), false);
+  assert.equal(calls.length, 0);
+  assert.equal(desktopNotifier({ PATH: '/usr/bin', HOME: '/home/u', DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus' }, run)(alarm), true);
+  assert.equal(calls[0][0], 'notify-send');
+  assert.deepEqual(Object.keys(calls[0][2].env).sort(), ['DBUS_SESSION_BUS_ADDRESS', 'HOME', 'PATH']);
+});
+
+test('the routes a run observes are the bindings with the roles the delivery probe exercises', () => {
+  const routes = routesFor('claude-code', claude, bindingsFor('claude-code')).map(({ event, role }) => `${event}/${role}`);
+  assert.deepEqual(routes, ['SessionStart/notice', 'SessionStart/observer', 'UserPromptSubmit/guard', 'UserPromptSubmit/notice', 'UserPromptSubmit/observer',
+    'PreToolUse/guard', 'PreToolUse/observer', 'Notification:idle_prompt/observer', 'Notification:permission_prompt/observer', 'Stop/guard', 'Stop/observer',
+    'StopFailure/observer', 'SessionEnd/observer']);
+  assert.equal(existsSync(join(root, 'scripts/hook-qualification/systemd/relay-contract-watch.timer')), true);
+});

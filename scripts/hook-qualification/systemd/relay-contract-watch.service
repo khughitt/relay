@@ -1,0 +1,19 @@
+# One harness contract detection pass (scripts/hook-qualification/contract.mjs watch), run by
+# relay-contract-watch.timer. Repository text only: activation is a separate, approved host change.
+# Before installing it as a user unit, replace each @PLACEHOLDER@:
+#   @CHECKOUT@      the relay checkout the probe runs from (it must be clean)
+#   @NODE@          the node executable (Node 22 or later)
+#   @PATH@          a PATH that finds claude, codex, bwrap and tmux
+#   @MANIFEST_SET@  the benchmark's timed inputs, SET[=FIXTURE]
+# The pass reserves at most 2 attempts per harness version and mode and gives each run a hard
+# 20-minute deadline, so one pass takes at most about 20 minutes per mode it runs.
+[Unit]
+Description=relay harness contract detection pass
+
+[Service]
+Type=oneshot
+WorkingDirectory=@CHECKOUT@
+Environment=PATH=@PATH@
+ExecStart=@NODE@ @CHECKOUT@/scripts/hook-qualification/contract.mjs watch --manifest-set @MANIFEST_SET@
+TimeoutStartSec=90min
+KillMode=control-group

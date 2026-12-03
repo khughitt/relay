@@ -1,0 +1,152 @@
+// @ts-check
+// The detection pass the timer runs, and the alarm operations around it: re-raise outstanding alarms (and
+// clear recovered drift), detect installed harness versions, run each eligible mode once, raise alarms.
+// One pass at a time: an overlapping pass finds the watch lock held and skips.
+import { join } from 'node:path';
+import { performance } from 'node:perf_hooks';
+import { paths } from '../../../src/bus/paths.js';
+import { withLock } from '../../../src/bus/lock.js';
+import { readStore, storePath, updateStore } from '../../../src/qualification/index.js';
+import { activeAlarms, clearAlarm, driftText, mergedFor, recoveredCheck, upsertAlarm, wiringOf } from './alarms.mjs';
+import { runAttempt } from './attempt.mjs';
+import { PROBED } from './host.mjs';
+
+/**
+ * @typedef {import('./attempt.mjs').Host} Host
+ * @typedef {{harness: string, binary: string, version: string|null, error?: string}} Detected
+ */
+
+/** @param {NodeJS.ProcessEnv} env */
+export const watchLockPath = (env) => join(paths(env).stateDir, 'qualification', 'watch.lock');
+
+/**
+ * Re-checks a drift alarm against freshly read hook tables and the installed version: clears it when the
+ * route has recovered, else refreshes its text and the files it names.
+ * @param {Host} host @param {import("../../../src/types.js").ContractStore} store @param {import('./alarms.mjs').Alarm} alarm @param {string|null} installed @param {string} now
+ */
+function recheck(host, store, alarm, installed, now) {
+  const files = [...new Set([...(alarm.files ?? []), ...host.settingsFiles(alarm.harness, store)])];
+  const wiring = wiringOf(/** @type {string} */ (alarm.event), files, host.readSettings);
+  const check = recoveredCheck({ alarm, wiring, installed, merged: mergedFor(alarm.harness, host.committed(alarm.harness), store), platform: host.platform });
+  if (check.recovered) { clearAlarm(store, alarm.id, now, check.reason); return check; }
+  alarm.files = wiring.filter((entry) => entry.wired !== false).map((entry) => entry.file);
+  alarm.text = driftText(alarm, wiring, store.cutovers);
+  return check;
+}
+
+/**
+ * Step 1 of a pass: every outstanding alarm is re-raised as a desktop notice; each drift alarm is first
+ * re-checked and cleared when its route has recovered. Returns the alarms re-raised and those cleared.
+ * @param {Host} host @param {Detected[]} detected
+ */
+export async function reraiseAlarms(host, detected) {
+  /** @type {import('./alarms.mjs').Alarm[]} */
+  const raised = [], cleared = [];
+  for (const harness of Object.keys(PROBED)) {
+    const file = storePath(harness, host.env);
+    if (!activeAlarms(await readStore(file, harness)).length) continue;
+    const installed = detected.find((entry) => entry.harness === harness)?.version ?? null;
+    await updateStore(file, harness, (store) => {
+      const now = host.now().toISOString();
+      for (const alarm of activeAlarms(store)) {
+        if (alarm.kind === 'drift' && recheck(host, store, alarm, installed, now).recovered) { cleared.push(alarm); continue; }
+        alarm.lastRaised = now;
+        raised.push(alarm);
+      }
+      return store;
+    });
+  }
+  for (const alarm of cleared) host.log(`cleared ${alarm.id}: ${alarm.cleared?.reason}`);
+  for (const alarm of raised) { host.notify(alarm); host.log(alarm.text); }
+  return { raised, cleared };
+}
+
+/**
+ * A harness whose version cannot be read cannot be probed: one cannot-run alarm per harness, cleared once
+ * its version reads again.
+ * @param {Host} host @param {Detected} found
+ */
+async function versionAlarm(host, found) {
+  const file = storePath(found.harness, host.env), id = `cannot-run-${found.harness}-version`, now = host.now().toISOString();
+  /** @type {import('./alarms.mjs').Alarm|null} */
+  let fresh = null;
+  await updateStore(file, found.harness, (store) => {
+    const active = activeAlarms(store).find((alarm) => alarm.id === id);
+    if (found.version !== null) { if (active) clearAlarm(store, id, now, `the version reads again (${found.version})`); return store; }
+    /** @type {import('./alarms.mjs').Alarm} */
+    const alarm = { id, kind: 'cannot-run', harness: found.harness, version: 'unknown', mode: 'any', attempt: 'none', outcome: 'failed-to-run', cause: found.error ?? 'no version',
+      retry: 'Detection reads it again on every pass.', raised: now, lastRaised: now, cleared: null,
+      text: `relay contract probe cannot run: ${found.harness} at ${found.binary}: its version cannot be read: ${found.error}` };
+    if (upsertAlarm(store, alarm)) fresh = alarm;
+    return store;
+  });
+  if (fresh) { host.notify(fresh); host.log(/** @type {import('./alarms.mjs').Alarm} */ (fresh).text); }
+}
+
+/** A cannot-run alarm for a version the harness has moved on from no longer applies. @param {Host} host @param {Detected} found */
+async function clearOtherVersions(host, found) {
+  const file = storePath(found.harness, host.env), now = host.now().toISOString();
+  if (!activeAlarms(await readStore(file, found.harness)).some((alarm) => alarm.kind === 'cannot-run' && alarm.version !== found.version && alarm.version !== 'unknown')) return;
+  await updateStore(file, found.harness, (store) => {
+    for (const alarm of activeAlarms(store)) {
+      if (alarm.kind === 'cannot-run' && alarm.version !== found.version && alarm.version !== 'unknown') clearAlarm(store, alarm.id, now, `${found.harness} is now at ${found.version}`);
+    }
+    return store;
+  });
+}
+
+/**
+ * One detection pass, every step on every pass: alarms first, then detection, then each eligible mode of
+ * each detected harness reserved and run one at a time, with alarms raised after each. Skips (returning
+ * `skipped`) when another pass holds the watch lock.
+ * @param {Host} host @param {{detect: () => Detected[], preflight: (run: {harness: string, mode: string, binary: string}) => import('./attempts.mjs').Preflight}} steps
+ */
+export async function watchPass(host, { detect, preflight }) {
+  try {
+    const { value } = await withLock(watchLockPath(host.env), async () => {
+      const detected = detect();
+      const alarms = await reraiseAlarms(host, detected);
+      const runs = [];
+      for (const found of detected) {
+        await versionAlarm(host, found);
+        if (found.version === null) continue;
+        await clearOtherVersions(host, found);
+        for (const mode of PROBED[/** @type {keyof typeof PROBED} */ (found.harness)].modes) {
+          const result = await runAttempt(host, { harness: found.harness, version: found.version, mode, binary: found.binary, by: 'watch', preflight: preflight({ harness: found.harness, mode, binary: found.binary }) });
+          if (!result.launched && result.attempt === null) host.log(`${found.harness} ${found.version} ${mode}: no run (${result.reason})`);
+          runs.push({ harness: found.harness, version: found.version, mode, ...result });
+        }
+      }
+      return { skipped: null, detected, alarms, runs };
+    }, { deadline: performance.now() + 250 });
+    return value;
+  } catch (error) {
+    if (/** @type {any} */ (error)?.code === 'LOCK_TIMEOUT') return { skipped: 'another detection pass holds the watch lock', detected: [], alarms: { raised: [], cleared: [] }, runs: [] };
+    throw error;
+  }
+}
+
+/**
+ * `recovered --alarm ID`: rereads the hook tables the drift alarm names and clears it only when no relay hook
+ * carrying the route key remains, or the installed version now has the check observed.
+ * @param {Host} host @param {{id: string, detect: () => Detected[]}} options @returns {Promise<{recovered: boolean, reason: string}>}
+ */
+export async function recoverAlarm(host, { id, detect }) {
+  for (const harness of Object.keys(PROBED)) {
+    const file = storePath(harness, host.env);
+    const alarm = activeAlarms(await readStore(file, harness)).find((entry) => entry.id === id);
+    if (!alarm) continue;
+    if (alarm.kind !== 'drift') return { recovered: false, reason: `${id} is a cannot-run alarm: it clears when its mode completes an attempt at that version, not by recovered` };
+    const installed = detect().find((entry) => entry.harness === harness)?.version ?? null;
+    /** @type {{recovered: boolean, reason: string}} */
+    let check = { recovered: false, reason: '' };
+    await updateStore(file, harness, (store) => {
+      const current = activeAlarms(store).find((entry) => entry.id === id);
+      if (!current) throw new Error(`alarm ${id} was cleared meanwhile`);
+      check = recheck(host, store, current, installed, host.now().toISOString());
+      return store;
+    });
+    return check;
+  }
+  return { recovered: false, reason: `no active alarm ${id}` };
+}
