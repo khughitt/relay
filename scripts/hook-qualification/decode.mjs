@@ -72,8 +72,8 @@ export function coverage(live, timed) {
   return found;
 }
 
-/** @param {any} event */
-const decodedOf = (event) => ({ kind: event.kind, cwd: event.cwd, identity: event.identity, facts: event.facts, tool: event.tool, private: event.private });
+/** The decoded fields a timed input and a live payload are compared on. @param {any} event */
+export const decodedOf = (event) => ({ kind: event.kind, cwd: event.cwd, identity: event.identity, facts: event.facts, tool: event.tool, private: event.private });
 
 /**
  * The raw payloads one selection run recorded for a route's native event, one per distinct byte string

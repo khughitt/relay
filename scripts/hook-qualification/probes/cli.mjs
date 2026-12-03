@@ -1,10 +1,11 @@
 // @ts-check
-// Repeatable agent-driven live hook probes: a real interactive harness in a private tmux server, a
-// scratch home, an allowlisted environment, a loopback stub model, and relay at an explicit checkout
-// on the installer's own bindings. Each run writes its raw evidence and verdict.json into a new run
-// directory; nothing outside it changes, and no host hook, setting, PATH entry or service is touched.
+// Repeatable agent-driven live hook probes: a real harness (interactive in a private tmux server, or a
+// probe's `-p` turns through the print driver), a scratch home, an allowlisted environment, a loopback
+// stub model, and relay at an explicit checkout on the installer's own bindings. Each run writes its raw
+// evidence and verdict.json into a new run directory; nothing outside it changes, and no host hook,
+// setting, PATH entry or service is touched.
 //
-//   node cli.mjs run --harness claude-code|codex --probe NAME --output DIR [--relay CHECKOUT] [--harness-bin PATH]
+//   node cli.mjs run --harness claude-code|codex --probe NAME --output DIR [--mode interactive|print] [--relay CHECKOUT] [--harness-bin PATH]
 //   node cli.mjs verdict DIR...
 //   node cli.mjs list
 //
@@ -14,7 +15,7 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { STUB, delay, ownedProcesses, privateTmux } from '../live.mjs';
+import { STUB, delay, ownedProcesses, printTurns, privateTmux } from '../live.mjs';
 import { loadRun, judgeRun } from './verdict.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -162,15 +163,19 @@ const HARNESSES = {
 
 /**
  * Run one probe. The harness module supplies the subscribers, natives, model program, expectations
- * and keystroke flow; this function owns the run directory, relay wiring, monitoring and cleanup.
- * @param {{harness: string, probe: string, output: string, relay?: string, harnessBin?: string, node?: string}} options
+ * and keystroke flow (or, in print mode, the probe's `print` turns and expectations); this function owns
+ * the run directory, relay wiring, monitoring and cleanup. `network` lists the visible interfaces.
+ * @param {{harness: string, probe: string, output: string, mode?: string, relay?: string, harnessBin?: string, node?: string, network?: () => string[]}} options
  */
-export async function runProbe({ harness, probe, output, relay = ROOT, harnessBin, node = process.execPath }) {
-  const visible = interfaces();
+export async function runProbe({ harness, probe, output, mode = 'interactive', relay = ROOT, harnessBin, node = process.execPath, network = interfaces }) {
+  const visible = network();
   if (visible.length !== 1 || visible[0] !== 'lo') fail(`refusing to run: interfaces ${visible.join(', ')} are visible; run under bwrap --unshare-net so only loopback exists`);
   if (!Object.hasOwn(HARNESSES, harness)) fail(`unknown harness ${harness}`);
+  if (!['interactive', 'print'].includes(mode)) fail(`unknown session mode ${mode}; choose interactive or print`);
   const module = await HARNESSES[harness]();
   const definition = module.PROBES[probe] ?? fail(`unknown ${harness} probe ${probe}; choose from ${Object.keys(module.PROBES).join(', ')}`);
+  const print = mode === 'print' ? definition.print ?? fail(`the ${harness} ${probe} probe has no print-mode program`) : null;
+  const expect = print ? print.expect : definition.expect;
   const checkout = resolve(relay), relayBin = join(checkout, 'bin/relay.js');
   if (!existsSync(relayBin)) fail(`${checkout} is not a relay checkout`);
   const identity = checkoutIdentity(checkout, ['bin', 'src', 'package.json']);
@@ -206,16 +211,20 @@ export async function runProbe({ harness, probe, output, relay = ROOT, harnessBi
   let session = null, terminal = null, failure = null;
   try {
     session = await module.prepare({ ...ctx, harnessBin, settings, owner, log, definition });
-    writeFileSync(join(root, 'probe.json'), `${JSON.stringify({ schema: 1, harness, probe, marker, version: session.version, sessionMode: 'interactive',
+    writeFileSync(join(root, 'probe.json'), `${JSON.stringify({ schema: 1, harness, probe, marker, version: session.version, sessionMode: mode,
       platform: process.platform, relay: { checkout, ...identity }, tool, node: { path: node, version: spawnSync(node, ['--version'], { encoding: 'utf8' }).stdout.trim() },
-      network: 'loopback-only', started: new Date().toISOString(), expect: definition.expect(ctx) }, null, 2)}\n`, { mode: 0o600 });
-    log(`probe ${harness} ${probe} marker ${marker} version ${session.version} relay ${identity.commit}${identity.dirty ? ' (dirty)' : ''}`);
-    terminal = privateTmux({ root, label: `relay-probe-${probe}`, owner, log });
-    await terminal.start(session.command, dirs.work);
-    await definition.flow({ ...ctx, terminal, session, log, has: (/** @type {string} */ text) => async () => (await terminal.pane()).includes(text),
-      seen: (/** @type {RegExp} */ pattern) => () => readdirSync(dirs.subs).some((file) => pattern.test(file)),
-      mentions: (/** @type {string} */ text) => () => readdirSync(dirs.subs).some((file) => readFileSync(join(dirs.subs, file), 'utf8').includes(text)) });
-    await terminal.waitFor('session exit', async () => !(await terminal.alive()), 90000);
+      network: 'loopback-only', started: new Date().toISOString(), expect: expect(ctx) }, null, 2)}\n`, { mode: 0o600 });
+    log(`probe ${harness} ${probe} ${mode} marker ${marker} version ${session.version} relay ${identity.commit}${identity.dirty ? ' (dirty)' : ''}`);
+    if (print) {
+      await printTurns({ executable: session.executable, args: [...session.printArgs, ...print.args], env: session.env, cwd: dirs.work, root, owner, log, turns: print.turns(ctx) });
+    } else {
+      terminal = privateTmux({ root, label: `relay-probe-${probe}`, owner, log });
+      await terminal.start(session.command, dirs.work);
+      await definition.flow({ ...ctx, terminal, session, log, has: (/** @type {string} */ text) => async () => (await terminal.pane()).includes(text),
+        seen: (/** @type {RegExp} */ pattern) => () => readdirSync(dirs.subs).some((file) => pattern.test(file)),
+        mentions: (/** @type {string} */ text) => () => readdirSync(dirs.subs).some((file) => readFileSync(join(dirs.subs, file), 'utf8').includes(text)) });
+      await terminal.waitFor('session exit', async () => !(await terminal.alive()), 90000);
+    }
   } catch (error) {
     failure = error;
     log(`failed: ${error instanceof Error ? error.message : error}`);
@@ -262,13 +271,16 @@ async function main(argv) {
     if (rest[i].startsWith('--')) { options[rest[i].slice(2)] = rest[i + 1] ?? fail(`${rest[i]} needs a value`); i++; } else positional.push(rest[i]);
   }
   if (command === 'list') {
-    for (const [harness, load] of Object.entries(HARNESSES)) console.log(`${harness}: ${Object.keys((await load()).PROBES).join(', ')}`);
+    for (const [harness, load] of Object.entries(HARNESSES)) {
+      const probes = (await load()).PROBES;
+      console.log(`${harness}: ${Object.keys(probes).join(', ')}; print mode: ${Object.keys(probes).filter((name) => probes[name].print).join(', ') || 'none'}`);
+    }
     return 0;
   }
   if (command === 'run') {
-    const { harness, probe, output, relay } = options;
+    const { harness, probe, output, relay, mode } = options;
     if (!harness || !probe || !output) fail('run needs --harness, --probe and --output');
-    const verdict = await runProbe({ harness, probe, output, relay, harnessBin: options['harness-bin'] });
+    const verdict = await runProbe({ harness, probe, output, mode, relay, harnessBin: options['harness-bin'] });
     console.log(formatVerdict(verdict));
     return verdict.passed ? 0 : 1;
   }

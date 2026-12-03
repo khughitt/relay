@@ -265,10 +265,12 @@ const PAYLOAD_NAME = /^([A-Za-z][A-Za-z0-9:_]*)-(\d+)-(\d+)(?:-(\d+))?\.json$/;
 /**
  * Judge one relay route's native selection per matcher case, at one harness version and session mode.
  * Every invocation of the route's native event is checked against the entries its matcher value selects,
- * so an entry fired for another matcher's invocation fails; every case of the route must be shown.
- * @param {string[]} runDirs @param {{route: string, version: string, mode: string, sleep?: number}} options
+ * so an entry fired for another matcher's invocation fails; every case of the route must be shown, except
+ * a case the caller names as one the mode cannot show (`notApplicable`), which is reported as such when
+ * unshown. Each report lists the cases it showed.
+ * @param {string[]} runDirs @param {{route: string, version: string, mode: string, sleep?: number, notApplicable?: string[]}} options
  */
-export function judgeRoute(runDirs, { route: routeKey, version, mode, sleep = 0 }) {
+export function judgeRoute(runDirs, { route: routeKey, version, mode, sleep = 0, notApplicable = [] }) {
   const route = routeOf(routeKey);
   requireThat(typeof version === 'string' && version.length > 0, 'a route verdict needs --version');
   requireThat(['interactive', 'print'].includes(mode), 'a route verdict needs --mode interactive or print');
@@ -343,11 +345,13 @@ export function judgeRoute(runDirs, { route: routeKey, version, mode, sleep = 0 
       if (good) checks.push(`${line} PASS`); else fail(line);
     }
     for (const [name, count] of shown) {
-      if (count > 0) checks.push(`case ${name}: ${count} invocations PASS`); else fail(`case ${name}: not shown`);
+      if (count > 0) checks.push(`case ${name}: ${count} invocations PASS`);
+      else if (notApplicable.includes(name)) checks.push(`case ${name}: not applicable in ${mode} mode`);
+      else fail(`case ${name}: not shown`);
     }
     const shapes = invocations.filter((item) => caseOf(route, cases, item.payload.value)).map((item) => ({
       case: caseOf(route, cases, item.payload.value)?.name, bytes: item.payload.bytes, keys: Object.keys(item.payload.value).sort() }));
-    reports.push({ runDir, version: recorded, mode: probe.mode ?? null, checks,
+    reports.push({ runDir, version: recorded, mode: probe.mode ?? null, checks, cases: [...shown].filter(([, count]) => count > 0).map(([name]) => name),
       payloads: [...new Map(shapes.map((shape) => [JSON.stringify(shape), shape])).values()] });
   }
   return { ok, reports };
@@ -391,6 +395,25 @@ export const PROGRAMS = {
   },
 };
 
+/**
+ * Prepare a selection run from a settings file and drive the harness through it: the default program (one
+ * startup turn and one resumed turn) or a named program, in one session mode. probe.json records the side,
+ * sleep, mode and program.
+ * @param {{settings: string, output: string, side: string, mode: string, program?: string|null, sleep?: number, claude?: string}} options
+ */
+export async function runSelection({ settings, output, side, mode, program: name = null, sleep = 0, claude }) {
+  requireThat(['interactive', 'print'].includes(mode), 'run needs --mode interactive or print');
+  requireThat(name === null || Object.hasOwn(PROGRAMS, name), `unknown --program; choose from ${Object.keys(PROGRAMS).join(', ')}`);
+  const result = prepareSelection({ settings: resolve(settings), output, side, sleep });
+  const program = name === null ? null : PROGRAMS[/** @type {keyof typeof PROGRAMS} */ (name)];
+  writeJson(join(result.runDir, 'probe.json'), { side, sleep, mode, program: name ?? 'default' });
+  const { runClaudeTurns } = await import('./live.mjs');
+  await runClaudeTurns({ runDir: result.runDir, mode, claude, label: side,
+    replies: program?.replies ?? [{ text: 'selection first turn done' }, { text: 'selection resumed turn done' }, { text: 'unexpected third answer' }],
+    ...(program ? { program } : {}), sleep });
+  return result;
+}
+
 async function main() {
   const [command, ...argv] = process.argv.slice(2);
   if (command === 'record') { recordSelection(argv); return 0; }
@@ -398,19 +421,10 @@ async function main() {
     const { values } = parseArgs({ args: argv, options: { settings: { type: 'string' }, output: { type: 'string' }, side: { type: 'string' }, sleep: { type: 'string' },
       ...(command === 'run' ? { mode: { type: 'string' }, claude: { type: 'string' }, program: { type: 'string' } } : {}) } });
     requireThat(values.settings && values.output && values.side, `${command} needs --settings, --output and --side`);
-    if (command === 'run') {
-      requireThat(['interactive', 'print'].includes(values.mode), 'run needs --mode interactive or print');
-      requireThat(values.program === undefined || Object.hasOwn(PROGRAMS, values.program), `unknown --program; choose from ${Object.keys(PROGRAMS).join(', ')}`);
-    }
-    const result = prepareSelection({ settings: resolve(values.settings), output: values.output, side: values.side, sleep: Number(values.sleep ?? 0) });
-    if (command === 'run') {
-      const program = values.program === undefined ? null : PROGRAMS[/** @type {keyof typeof PROGRAMS} */ (values.program)];
-      writeJson(join(result.runDir, 'probe.json'), { side: values.side, sleep: Number(values.sleep ?? 0), mode: values.mode, program: values.program ?? 'default' });
-      const { runClaudeTurns } = await import('./live.mjs');
-      await runClaudeTurns({ runDir: result.runDir, mode: values.mode, claude: values.claude, label: values.side,
-        replies: program?.replies ?? [{ text: 'selection first turn done' }, { text: 'selection resumed turn done' }, { text: 'unexpected third answer' }],
-        ...(program ? { program } : {}), sleep: Number(values.sleep ?? 0) });
-    }
+    const sleep = Number(values.sleep ?? 0);
+    const result = command === 'run'
+      ? await runSelection({ settings: values.settings, output: values.output, side: values.side, mode: values.mode, program: values.program ?? null, sleep, claude: values.claude })
+      : prepareSelection({ settings: resolve(values.settings), output: values.output, side: values.side, sleep });
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
     return 0;
   }

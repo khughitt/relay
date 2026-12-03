@@ -505,3 +505,35 @@ test('the combined donor faults require the exact denial, an untouched pending r
     if (suffix === 'service-late') assert.equal(judgeDonor({ ...facts, delivery: { ...delivery, lateQuery: false } }).passed, false);
   }
 });
+
+test('a print-mode probe runs its -p turns through the print driver, resuming the first session, and records the mode', async (t) => {
+  // Break caught: the contract probe's print column needs delivery, stop-retry and outer-failure runs without a terminal.
+  const path = scratch(t), fake = join(path, 'fake-claude.mjs');
+  writeFileSync(fake, `#!/usr/bin/env node
+import { appendFileSync } from 'node:fs';
+import { join } from 'node:path';
+const argv = process.argv.slice(2);
+if (argv.includes('--version')) { console.log('2.1.336 (Claude Code)'); process.exit(0); }
+appendFileSync(join(process.env.HOME, 'argv.log'), JSON.stringify(argv) + '\\n');
+process.stdout.write(JSON.stringify({ session_id: 'fake-print-session', is_error: argv.includes('--resume') }));
+process.exit(argv.includes('--resume') ? 1 : 0);
+`, { mode: 0o755 });
+  const { runProbe } = await load('cli.mjs');
+  const output = join(path, 'run');
+  const verdict = await runProbe({ harness: 'claude-code', probe: 'delivery', output, mode: 'print', harnessBin: fake, network: () => ['lo'] });
+  const record = JSON.parse(readFileSync(join(output, 'probe.json'), 'utf8'));
+  assert.equal(record.sessionMode, 'print');
+  assert.equal(record.version, '2.1.336');
+  const turns = readFileSync(join(output, 'home', 'argv.log'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  assert.equal(turns.length, 3);
+  for (const turn of turns) {
+    assert.equal(turn[0], '-p');
+    assert.deepEqual(turn.slice(1, 7), ['--setting-sources', 'user', '--model', 'claude-haiku-5-5', '--allowedTools', 'Bash']);
+  }
+  assert.equal(turns[0].includes('--resume'), false);
+  for (const turn of turns.slice(1)) assert.deepEqual(turn.slice(turn.indexOf('--resume'), turn.indexOf('--resume') + 2), ['--resume', 'fake-print-session']);
+  assert.match(turns[1].at(-1), new RegExp(`^blockme please ${record.marker}$`));
+  assert.equal(verdict.passed, false, 'a harness that fires no hooks delivers nothing');
+  await assert.rejects(runProbe({ harness: 'claude-code', probe: 'schedule', output: join(path, 'schedule'), mode: 'print', harnessBin: fake, network: () => ['lo'] }),
+    /the claude-code schedule probe has no print-mode program/);
+});

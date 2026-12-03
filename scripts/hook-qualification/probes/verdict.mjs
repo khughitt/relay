@@ -126,6 +126,7 @@ export function judgeRun(run) {
   if (expect.observed) {
     const seen = new Set(run.subs.filter((record) => record.mode === 'observe').map((record) => record.kind));
     const missing = expect.observed.filter((/** @type {string} */ kind) => !seen.has(kind));
+    findings.observed = { seen: expect.observed.filter((/** @type {string} */ kind) => seen.has(kind)), missing };
     check('observers', missing.length === 0, missing.length ? `missing ${missing.join(', ')}` : `received ${expect.observed.join(', ')}`);
   }
   for (const { event, reason, turns } of expect.retry ?? []) {
@@ -145,7 +146,8 @@ export function judgeRun(run) {
     const missing = events.filter((/** @type {string} */ event) => !reached.has(event));
     const longest = Math.max(0, ...(run.lifetimes ?? []).map((/** @type {any} */ life) => life.lastSeen - life.firstSeen));
     const behaviour = run.work.includes(file) ? 'proceeds: the guarded tool call ran' : 'blocks: the guarded tool call did not run';
-    findings.outerFailure = { mode, behaviour, longestSubscriberMs: longest, kills: run.kills.map((/** @type {any} */ kill) => kill.event) };
+    findings.outerFailure = { mode, behaviour, longestSubscriberMs: longest, kills: run.kills.map((/** @type {any} */ kill) => kill.event),
+      reached: events.filter((/** @type {string} */ event) => reached.has(event)) };
     check(`outer ${mode} events`, missing.length === 0, missing.length ? `no dispatch reached ${missing.join(', ')}` : `every route dispatched (${events.join(', ')})`);
     check(`outer ${mode} containment`, run.lifetimes !== null && longest <= maxLifetimeMs, `longest observed subscriber lifetime ${longest} ms (bound ${maxLifetimeMs} ms)`);
     if (mode === 'kill') check('outer kill delivered', run.kills.length > 0, `${run.kills.length} relay hook processes killed: ${[...new Set(run.kills.map((/** @type {any} */ kill) => kill.event))].join(', ')}`);

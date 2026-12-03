@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { commandWords } from '../scripts/hook-qualification/hook-settings.mjs';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -409,6 +409,19 @@ test('the route verdict leaves a case that was not shown unestablished', (t) => 
   assert.match(pre.stdout, /case other: 1 invocations PASS/);
   assert.equal(routeVerdict(run, 'Notification:idle_prompt').status, 1);
   assert.equal(routeVerdict(run, 'Notification:permission_prompt').status, 0);
+});
+
+test('a case the mode cannot show is excused only by name, and the report lists the cases shown', async (t) => {
+  // Break caught: the contract probe must record AskUserQuestion not-applicable in print mode without passing an unshown case it did not name.
+  const run = routeRun(t, { mode: 'print', cases: ['prompt', 'bash', 'failure', 'end'] });
+  const { judgeRoute } = await import(pathToFileURL(selection).href);
+  const excused = judgeRoute([run], { route: 'PreToolUse', version: '2.1.335', mode: 'print', notApplicable: ['AskUserQuestion'] });
+  assert.equal(excused.ok, true, excused.reports[0].checks.join(' | '));
+  assert.deepEqual(excused.reports[0].cases, ['other']);
+  assert.ok(excused.reports[0].checks.includes('case AskUserQuestion: not applicable in print mode'));
+  const named = judgeRoute([run], { route: 'PreToolUse', version: '2.1.335', mode: 'print' });
+  assert.equal(named.ok, false);
+  assert.ok(named.reports[0].checks.includes('case AskUserQuestion: not shown FAIL'));
 });
 
 test('the route verdict fails an entry fired for another matcher\'s invocation', (t) => {

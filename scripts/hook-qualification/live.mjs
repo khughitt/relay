@@ -207,6 +207,37 @@ export function payloadSeen(root, event, fields) {
  */
 
 /**
+ * The print driver: `-p` turns of one Claude Code session. A turn may resume the first turn's session, and
+ * one expected to fail may say so (its session id is then null). Each turn leaves result-N.json,
+ * stderr-N.log and its hooks debug log debug-N.log in root.
+ * @param {{executable: string, args: string[], env: Record<string, string>, cwd: string, root: string,
+ *   owner: ReturnType<typeof ownedProcesses>, log: (message: string) => void, turns: PrintTurn[]}} options
+ * @returns {Promise<(string|null)[]>}
+ */
+export async function printTurns({ executable, args, env, cwd, root, owner, log, turns }) {
+  requireThat(turns.length > 0 && !turns[0].resume, 'the first print turn starts the session');
+  /** @type {string|null} */
+  let session = null;
+  const ids = [];
+  for (const [offset, turn] of turns.entries()) {
+    const number = offset + 1, resume = turn.resume ? session : null;
+    const argv = ['-p', ...args, ...(resume ? ['--resume', resume] : []), '--output-format', 'json',
+      '--debug', 'hooks', '--debug-file', join(root, `debug-${number}.log`), turn.prompt];
+    const result = await owner.run(executable, argv, { cwd, env });
+    writeFileSync(join(root, `result-${number}.json`), result.stdout, { mode: 0o600 });
+    writeFileSync(join(root, `stderr-${number}.log`), result.stderr, { mode: 0o600 });
+    log(`print turn ${number} rc=${result.code ?? result.signal}`);
+    if (turn.allowFailure === true && result.code !== 0) { ids.push(null); continue; }
+    requireThat(result.code === 0, `print turn ${number} failed; see stderr-${number}.log`);
+    const output = JSON.parse(result.stdout);
+    requireThat(typeof output.session_id === 'string', `print turn ${number} returned no session id`);
+    session ??= output.session_id;
+    ids.push(output.session_id);
+  }
+  return ids;
+}
+
+/**
  * Run one startup session and one resumed session against a private Claude Code home. A caller program
  * replaces those default turns: `print` is a list of `-p` turns (each may resume the first turn's session,
  * and one expected to fail may say so), and `interactive` drives one startup session through its context
@@ -239,29 +270,8 @@ export async function runClaudeTurns({ runDir, mode, claude, label, replies, sle
     const common = ['--setting-sources', 'user', '--model', model];
 
     if (mode === 'print') {
-      const printTurn = async (/** @type {number} */ number, /** @type {string} */ prompt, /** @type {string|null} */ resume, allowFailure = false) => {
-        const args = ['-p', ...common, ...(resume ? ['--resume', resume] : []), '--output-format', 'json',
-          '--debug', 'hooks', '--debug-file', join(root, `debug-${number}.log`), prompt];
-        const result = await owner.run(executable, args, { cwd: work, env });
-        writeFileSync(join(root, `result-${number}.json`), result.stdout, { mode: 0o600 });
-        writeFileSync(join(root, `stderr-${number}.log`), result.stderr, { mode: 0o600 });
-        driver(`print turn ${number} rc=${result.code ?? result.signal}`);
-        if (allowFailure && result.code !== 0) return null;
-        requireThat(result.code === 0, `print turn ${number} failed; see stderr-${number}.log`);
-        const output = JSON.parse(result.stdout);
-        requireThat(typeof output.session_id === 'string', `print turn ${number} returned no session id`);
-        return output.session_id;
-      };
-      if (program?.print) {
-        let session = null;
-        for (const [offset, turn] of program.print.entries()) {
-          const id = await printTurn(offset + 1, turn.prompt, turn.resume ? session : null, turn.allowFailure === true);
-          session ??= id;
-        }
-      } else {
-        const session = await printTurn(1, firstPrompt, null);
-        await printTurn(2, resumePrompt, session);
-      }
+      await printTurns({ executable, args: common, env, cwd: work, root, owner, log: driver,
+        turns: program?.print ?? [{ prompt: firstPrompt }, { prompt: resumePrompt, resume: true }] });
     } else if (mode === 'interactive' && program?.interactive) {
       const terminal = privateTmux({ root, label, owner, log: driver });
       try {

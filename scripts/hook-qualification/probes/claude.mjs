@@ -1,5 +1,6 @@
 // @ts-check
-// Claude Code live probes for cli.mjs: a real interactive session against the local Messages stub.
+// Claude Code live probes for cli.mjs: a real session against the local Messages stub, interactive in a
+// private tmux server, or as `-p` turns through the print driver for the probes that define `print`.
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { delay, harnessPath, liveEnvironment, seedClaudeHome, shellQuote, startStubModel } from '../live.mjs';
@@ -8,6 +9,8 @@ import { delay, harnessPath, liveEnvironment, seedClaudeHome, shellQuote, startS
 export const KINDS = { SessionStart: 'session-start', UserPromptSubmit: 'prompt', PreToolUse: 'before-tool', 'Notification:idle_prompt': 'needs-input',
   'Notification:permission_prompt': 'needs-approval', Stop: 'turn-end', StopFailure: 'turn-error', SessionEnd: 'session-end' };
 const ALL = Object.values(KINDS);
+// Claude Code -p shows no idle or permission prompt, so print mode never dispatches these kinds.
+const PRINT = ALL.filter((kind) => kind !== 'needs-input' && kind !== 'needs-approval');
 const native = (/** @type {any} */ ctx, /** @type {string} */ label) => [ctx.node, ctx.sub, ctx.dirs.native, 'native', label].map(shellQuote).join(' ');
 const sleeper = (/** @type {any} */ ctx, /** @type {string} */ label, /** @type {number} */ seconds) => [ctx.node, ctx.sub, ctx.dirs.native, 'sleep', label, String(seconds)].map(shellQuote).join(' ');
 
@@ -36,6 +39,12 @@ const outer = (mode) => ({
   replies: (/** @type {any} */ ctx) => [{ tool: 'Bash', input: { command: `touch outer-${ctx.marker}.txt`, description: 'probe outer' } }, { text: 'outer turn done' }, { error: 400 }],
   expect: (/** @type {any} */ ctx) => ({ outer: { mode, file: `outer-${ctx.marker}.txt`, maxLifetimeMs: mode === 'timeout' ? 5000 : 3000,
     events: ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'Notification', 'Stop', 'StopFailure', 'SessionEnd'] } }),
+  print: {
+    args: ['--allowedTools', 'Bash'],
+    turns: (/** @type {any} */ ctx) => [{ prompt: `probe outer ${ctx.marker}: run the command` }, { prompt: `probe outer error ${ctx.marker}`, resume: true, allowFailure: true }],
+    expect: (/** @type {any} */ ctx) => ({ outer: { mode, file: `outer-${ctx.marker}.txt`, maxLifetimeMs: mode === 'timeout' ? 5000 : 3000,
+      events: ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'Stop', 'StopFailure', 'SessionEnd'] } }),
+  },
   async flow(/** @type {any} */ ctx) {
     await ready(ctx);
     await ctx.terminal.submit(`probe outer ${ctx.marker}: run the command`);
@@ -65,6 +74,15 @@ export const PROBES = {
     expect: (/** @type {any} */ ctx) => ({
       contexts: [{ label: 'SessionStart', marker: `SS${ctx.marker}`, size: 10000 }, { label: 'UserPromptSubmit', marker: `UPS${ctx.marker}`, size: 10000 }],
       blocked: { prompt: `blockme please ${ctx.marker}` }, toolAllow: { file: `allowme-${ctx.marker}.txt` }, toolDeny: { word: 'denyme', file: `denyme-${ctx.marker}.txt` }, observed: ALL }),
+    print: {
+      args: ['--allowedTools', 'Bash'],
+      turns: (/** @type {any} */ ctx) => [{ prompt: `probe one ${ctx.marker}: run the allow command, then the deny command` },
+        { prompt: `blockme please ${ctx.marker}`, resume: true, allowFailure: true },
+        { prompt: `probe three ${ctx.marker}: fail this request`, resume: true, allowFailure: true }],
+      expect: (/** @type {any} */ ctx) => ({
+        contexts: [{ label: 'SessionStart', marker: `SS${ctx.marker}`, size: 10000 }, { label: 'UserPromptSubmit', marker: `UPS${ctx.marker}`, size: 10000 }],
+        blocked: { prompt: `blockme please ${ctx.marker}` }, toolAllow: { file: `allowme-${ctx.marker}.txt` }, toolDeny: { word: 'denyme', file: `denyme-${ctx.marker}.txt` }, observed: PRINT }),
+    },
     async flow(/** @type {any} */ ctx) {
       await ready(ctx);
       await ctx.terminal.submit(`probe one ${ctx.marker}: run the allow command, then the deny command`);
@@ -88,6 +106,8 @@ export const PROBES = {
     natives: (/** @type {any} */ ctx) => ({ Stop: [{ command: native(ctx, 'Stop') }] }),
     replies: () => [{ text: 'first answer' }, { text: 'second answer after the refused stop' }, { text: 'unexpected third answer' }],
     expect: () => ({ retry: [{ event: 'Stop', reason: 'EXECUTABLE_NOT_FOUND', turns: 1 }], requests: { exact: 2 } }),
+    print: { args: [], turns: (/** @type {any} */ ctx) => [{ prompt: `probe stop retry ${ctx.marker}` }],
+      expect: () => ({ retry: [{ event: 'Stop', reason: 'EXECUTABLE_NOT_FOUND', turns: 1 }], requests: { exact: 2 } }) },
     async flow(/** @type {any} */ ctx) {
       await ready(ctx);
       await ctx.terminal.submit(`probe stop retry ${ctx.marker}`);
@@ -129,9 +149,10 @@ export async function prepare(ctx) {
     const env = { ...liveEnvironment({ home, port: stub.port, terminal: true }), RELAY_STATE_DIR: dirs.state };
     const version = await owner.run(executable, ['--version'], { cwd: dirs.work, env, timeout: 10000 });
     if (version.code !== 0) throw new Error(`claude --version failed: ${version.stderr}`);
-    const command = ['env', '-i', ...Object.entries(env).map(([key, value]) => `${key}=${value}`), executable,
-      '--setting-sources', 'user', '--model', 'claude-haiku-5-5', '--permission-mode', 'default'].map(shellQuote).join(' ');
-    return { version: version.stdout.trim().split(/\s+/)[0], command, stop: () => stub.stop() };
+    const common = ['--setting-sources', 'user', '--model', 'claude-haiku-5-5'];
+    const command = ['env', '-i', ...Object.entries(env).map(([key, value]) => `${key}=${value}`), executable, ...common, '--permission-mode', 'default'].map(shellQuote).join(' ');
+    // printArgs: what every `-p` turn of a print-mode probe passes before the probe's own arguments.
+    return { version: version.stdout.trim().split(/\s+/)[0], command, executable, env, printArgs: common, stop: () => stub.stop() };
   } catch (error) {
     await stub.stop();
     throw error;
