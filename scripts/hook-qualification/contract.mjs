@@ -28,6 +28,7 @@ import { readStore, storePath } from '../../src/qualification/index.js';
 import { activeAlarms, desktopNotifier } from './contract/alarms.mjs';
 import { runAttempt } from './contract/attempt.mjs';
 import { committedRecord, detectHarnesses, preflight, PROBED, readVersion, which } from './contract/host.mjs';
+import { retryCause } from './contract/attempts.mjs';
 import { probeMain } from './contract/probe.mjs';
 import { DEADLINE_MS } from './contract/supervisor.mjs';
 import { createProcessOps } from '../../src/bus/proc.js';
@@ -98,8 +99,9 @@ async function main(argv) {
     if ('error' in found) usage(`cannot read the ${harness} version: ${found.error}`);
     const version = /** @type {{version: string}} */ (found).version;
     const host = realHost(env, { wrapped: false, settings, manifestSets, workload });
+    const cause = values.authority ? null : retryCause(await readStore(storePath(harness, env), harness), version, mode);
     const result = await runAttempt(host, { harness, version, mode, binary, by: `manual: ${reason}`,
-      preflight: preflight({ harness, mode, binary, path: env.PATH, checkout: ROOT, wrapped: false }), reset: values.authority ? { authority: values.authority } : null });
+      preflight: preflight({ harness, mode, binary, path: env.PATH, checkout: ROOT, wrapped: false, cause }), reset: values.authority ? { authority: values.authority } : null });
     if (result.attempt === null) {
       process.stdout.write(`refused: ${harness} ${version} ${mode}: ${result.reason}. A run beyond the cap needs --reset-attempts --authority "<who approved, when, where>".\n`);
       return 1;
@@ -109,7 +111,7 @@ async function main(argv) {
   if (command === 'watch') {
     const host = realHost(env, { wrapped: true, settings, manifestSets, workload });
     const pass = await watchPass(host, { detect: () => detectHarnesses(env),
-      preflight: ({ harness, mode, binary }) => preflight({ harness, mode, binary, path: env.PATH, checkout: ROOT, wrapped: true }) });
+      preflight: ({ harness, mode, binary, cause }) => preflight({ harness, mode, binary, path: env.PATH, checkout: ROOT, wrapped: true, cause }) });
     if (pass.skipped) host.log(`skipped: ${pass.skipped}`);
     return 0;
   }

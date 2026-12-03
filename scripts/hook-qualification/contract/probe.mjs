@@ -12,7 +12,7 @@ import { checkoutIdentity, interfaces, runProbe } from '../probes/cli.mjs';
 import { buildTimedInput } from '../run.mjs';
 import { judgeRoute, runSelection } from '../selection.mjs';
 import { contractBlock, decodeFinding, selectionFinding } from './cells.mjs';
-import { readVersion } from './host.mjs';
+import { HARNESS_ERROR, readVersion } from './host.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../../..');
 /** The live probes each mode runs, in order. */
@@ -122,7 +122,7 @@ export async function probeRun({ harness, mode, version, runDir, binary, setting
   if (visible.length !== 1 || visible[0] !== 'lo') throw new ProbeFailure(`interfaces ${visible.join(', ')} are visible; the probe runs only under bwrap --unshare-net`, true);
   const read = (/** @type {string} */ when) => {
     const found = readVersion(binary, process.env.PATH);
-    if ('error' in found) throw new ProbeFailure(`harness error ${when}: ${found.error}`, true);
+    if ('error' in found) throw new ProbeFailure(`${HARNESS_ERROR} ${when}: ${found.error}`, true);
     if (found.version !== version) throw new ProbeFailure(`${binary} is now ${found.version}, not the reserved ${version}`, false);
   };
   read('at start');

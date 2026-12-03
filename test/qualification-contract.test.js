@@ -16,6 +16,7 @@ import { desktopNotifier, wiresRoute } from '../scripts/hook-qualification/contr
 import * as claude from '../scripts/hook-qualification/probes/claude.mjs';
 import { fixtureHost } from './helpers/contract-host.js';
 import { createProcessOps } from '../src/bus/proc.js';
+import { harnessErrorHolds, HARNESS_ERROR } from '../scripts/hook-qualification/contract/host.mjs';
 import { relayHook } from './fixtures/six-routes.mjs';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -133,6 +134,39 @@ test('tmux missing: one refused attempt, an alarm every pass, one retry once it 
   assert.equal(last.kind, 'cannot-run');
   assert.match(last.text, /Attempts exhausted \(2 of 2\)/);
   assert.equal(fixture.notices.filter((alarm) => alarm.kind === 'cannot-run').length, 5, 'one notice per pass, the retry pass included');
+});
+
+test('a retry rechecks the recorded cause: a harness --version error still present launches nothing', async (t) => {
+  // Break caught (review M2): an established cause the preflight does not look at must not be retried while it
+  // still holds, using up the cap.
+  const dir = scratch(t), binary = join(dir, 'codex');
+  const broken = '#!/bin/sh\necho "config.toml: unknown field" >&2\nexit 1\n', fixed = '#!/bin/sh\necho "codex-cli 0.173.0"\n';
+  writeFileSync(binary, broken, { mode: 0o755 });
+  const cause = `${HARNESS_ERROR} at start: ${binary} --version exited 1: config.toml: unknown field`;
+  const fixture = fixtureHost({ root: dir, behaviour: { args: ['fail', cause, 'yes'] } });
+  const detect = () => [{ harness: 'codex', binary, version: '0.173.0' }];
+  const preflight = ({ binary: bin, cause: recorded }) => (recorded !== null && harnessErrorHolds({ cause: recorded, binary: bin, path: '/usr/bin:/bin' })
+    ? { ok: false, cause: `the recorded cause still holds: ${recorded}`, established: true } : { ok: true });
+  const pass = async (n) => { fixture.clock.now = new Date(Date.parse('2026-12-04T10:00:00Z') + n * 3600000); await watchPass(fixture.host, { detect, preflight }); };
+  await pass(1);
+  assert.equal(fixture.launches.length, 1);
+  await pass(2);
+  assert.equal(fixture.launches.length, 1, 'the --version error still holds: no second launch');
+  const alarm = (await readStore(storePath('codex', fixture.env), 'codex')).alarms.find((entry) => entry.kind === 'cannot-run');
+  assert.match(alarm.text, /A retry runs once the cause clears \(waiting for: the recorded cause still holds: harness error at start/);
+  writeFileSync(binary, fixed, { mode: 0o755 });
+  await pass(3);
+  assert.equal(fixture.launches.length, 2, 'retried once --version reads again');
+});
+
+test('harnessErrorHolds reads --version again only for a recorded harness error', (t) => {
+  const dir = scratch(t), binary = join(dir, 'claude');
+  writeFileSync(binary, '#!/bin/sh\nexit 3\n', { mode: 0o755 });
+  const path = '/usr/bin:/bin';
+  assert.equal(harnessErrorHolds({ cause: `${HARNESS_ERROR} at the end: boom`, binary, path }), true);
+  writeFileSync(binary, '#!/bin/sh\necho "2.1.336 (Claude Code)"\n', { mode: 0o755 });
+  assert.equal(harnessErrorHolds({ cause: `${HARNESS_ERROR} at the end: boom`, binary, path }), false);
+  assert.equal(harnessErrorHolds({ cause: 'tmux is not on PATH', binary, path }), false, 'other causes are the preflight\'s');
 });
 
 test('a completed version with a drift cell launches nothing more, re-raises its drift alarm, and names the cutover', async (t) => {

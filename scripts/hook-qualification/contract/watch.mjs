@@ -9,6 +9,7 @@ import { withLock } from '../../../src/bus/lock.js';
 import { readStore, storePath, updateStore } from '../../../src/qualification/index.js';
 import { activeAlarms, clearAlarm, driftText, mergedFor, namedFiles, recoveredCheck, upsertAlarm, wiringOf } from './alarms.mjs';
 import { runAttempt } from './attempt.mjs';
+import { retryCause } from './attempts.mjs';
 import { PROBED } from './host.mjs';
 
 /**
@@ -100,7 +101,9 @@ async function clearOtherVersions(host, found) {
  * One detection pass, every step on every pass: alarms first, then detection, then each eligible mode of
  * each detected harness reserved and run one at a time, with alarms raised after each. Skips (returning
  * `skipped`) when another pass holds the watch lock.
- * @param {Host} host @param {{detect: () => Detected[], preflight: (run: {harness: string, mode: string, binary: string}) => import('./attempts.mjs').Preflight}} steps
+ * The preflight is given the established cause a retry must find gone (null for a first attempt), so it
+ * rechecks that cause as well as every prerequisite.
+ * @param {Host} host @param {{detect: () => Detected[], preflight: (run: {harness: string, mode: string, binary: string, cause: string|null}) => import('./attempts.mjs').Preflight}} steps
  */
 export async function watchPass(host, { detect, preflight }) {
   try {
@@ -113,7 +116,9 @@ export async function watchPass(host, { detect, preflight }) {
         if (found.version === null) continue;
         await clearOtherVersions(host, found);
         for (const mode of PROBED[/** @type {keyof typeof PROBED} */ (found.harness)].modes) {
-          const result = await runAttempt(host, { harness: found.harness, version: found.version, mode, binary: found.binary, by: 'watch', preflight: preflight({ harness: found.harness, mode, binary: found.binary }) });
+          const cause = retryCause(await readStore(storePath(found.harness, host.env), found.harness), found.version, mode);
+          const result = await runAttempt(host, { harness: found.harness, version: found.version, mode, binary: found.binary, by: 'watch',
+            preflight: preflight({ harness: found.harness, mode, binary: found.binary, cause }) });
           if (!result.launched && result.attempt === null) host.log(`${found.harness} ${found.version} ${mode}: no run (${result.reason})`);
           runs.push({ harness: found.harness, version: found.version, mode, ...result });
         }

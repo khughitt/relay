@@ -30,6 +30,17 @@ export function countedAttempts(store, version, mode) {
 }
 
 /**
+ * The established cause a retry of this version and mode must find gone: the cause of its single counted
+ * attempt when that attempt failed on an established cause, else null. The preflight rechecks it.
+ * @param {import("../../../src/types.js").ContractStore} store @param {string} version @param {string} mode @returns {string|null}
+ */
+export function retryCause(store, version, mode) {
+  const counted = countedAttempts(store, version, mode);
+  const [only] = counted;
+  return counted.length === 1 && only.established && only.outcome === 'failed-to-run' ? only.cause : null;
+}
+
+/**
  * Whether a mode at a version may run now, from its counted attempts and the current preflight: no
  * completed or running attempt, fewer than two attempts, and a single earlier attempt only when it failed
  * on an established cause that no longer holds (the preflight passes again).

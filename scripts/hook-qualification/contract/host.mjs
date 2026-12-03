@@ -42,6 +42,18 @@ export function readVersion(binary, path) {
   }
 }
 
+/** How the probe's cause begins when the harness's own `--version` fails (an established cause). */
+export const HARNESS_ERROR = 'harness error';
+
+/**
+ * Whether a recorded harness error still holds: `--version` is read again and still fails. Any other cause is
+ * the preflight's to recheck, so this answers false for it.
+ * @param {{cause: string, binary: string, path: string|undefined}} options
+ */
+export function harnessErrorHolds({ cause, binary, path }) {
+  return cause.startsWith(`${HARNESS_ERROR} `) && 'error' in readVersion(binary, path);
+}
+
 /**
  * Each probed harness on PATH with its version (or the verbatim error reading it). A harness not on PATH is
  * not listed: there is nothing installed to probe.
@@ -58,16 +70,19 @@ export function detectHarnesses(env) {
 
 /**
  * The preflight before a run: every prerequisite the run needs, the first one missing named as an
- * established cause. `wrapped` runs launch the probe under bwrap themselves (the timer's pass).
- * @param {{harness: string, mode: string, binary: string, path: string|undefined, checkout: string, wrapped: boolean}} options
+ * established cause, then the recorded cause of the attempt a retry follows (`cause`), rechecked: a
+ * harness `--version` error is read again. `wrapped` runs launch the probe under bwrap themselves (the
+ * timer's pass).
+ * @param {{harness: string, mode: string, binary: string, path: string|undefined, checkout: string, wrapped: boolean, cause: string|null}} options
  * @returns {import('./attempts.mjs').Preflight}
  */
-export function preflight({ harness, mode, binary, path, checkout, wrapped }) {
+export function preflight({ harness, mode, binary, path, checkout, wrapped, cause }) {
   const refuse = (/** @type {string} */ cause) => /** @type {const} */ ({ ok: false, cause, established: true });
   if (wrapped && which('bwrap', path) === null) return refuse('bwrap is not on PATH');
   if (mode === 'interactive' && which('tmux', path) === null) return refuse('tmux is not on PATH');
   try { accessSync(binary, constants.X_OK); } catch { return refuse(`the ${harness} binary ${binary} is not executable`); }
   if (checkoutIdentity(checkout, ['bin', 'src', 'package.json']).dirty) return refuse(`the relay checkout ${checkout} has uncommitted runtime changes (bin, src or package.json)`);
+  if (cause !== null && harnessErrorHolds({ cause, binary, path })) return refuse(`the recorded cause still holds: ${cause}`);
   return { ok: true };
 }
 
