@@ -1,6 +1,8 @@
 // @ts-check
 // Read-only per-host deployment wiring check for latency support across versions and modes.
 //   node wiring.mjs --hq HQ_CHECKOUT --snapshot FROZEN_SETTINGS MANIFEST_SET...
+// A manifest's event is its relay route key: `Notification:idle_prompt` binds the relay command under the
+// native Notification event whose group matcher selects idle_prompt and whose last argument is that key.
 // The harness settings link is deliberately not an argument: callers may run this over SSH where that
 // protected link cannot be named. Git reads use an isolated environment and never refresh the index.
 import { spawnSync } from 'node:child_process';
@@ -66,7 +68,7 @@ export function checkWiring({ hq, snapshot, manifests }) {
       ];
       for (const [name, got, want] of checks) if (got !== want) ok = false;
       reports.push({ file, host: manifest.host, event: manifest.event, version: manifest.version, mode: manifest.mode,
-        info: `raw blob sha256 ${sha(content).slice(0, 16)}; snapshot keys beyond the blob's: ${JSON.stringify(Object.keys(snapshotValue).filter((key) => !(key in blobValue)))}`,
+        info: `binding ${binding.event} matcher ${JSON.stringify(binding.matcher)} timeout ${JSON.stringify(binding.timeout)}; raw blob sha256 ${sha(content).slice(0, 16)}; snapshot keys beyond the blob's: ${JSON.stringify(Object.keys(snapshotValue).filter((key) => !(key in blobValue)))}`,
         checks });
     }
   }

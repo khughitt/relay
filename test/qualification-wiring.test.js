@@ -14,7 +14,14 @@ const readJson = (file) => JSON.parse(readFileSync(file, 'utf8'));
 const childEnv = (home) => ({ PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: home,
   GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_OPTIONAL_LOCKS: '0' });
 
-function fixture(t, host = hostname()) {
+const relayLine = (entry, config, route, outerMs = 600000) =>
+  `'${process.execPath}' '${entry}' hook --harness claude-code --outer-ms ${outerMs} --subscribers '${config}' ${route}`;
+const stopHooks = (entry, config) => ({ Stop: [{ hooks: [
+  { type: 'command', command: '/usr/bin/true' },
+  { type: 'command', timeout: 600, command: relayLine(entry, config, 'Stop') },
+] }] });
+
+function fixture(t, host = hostname(), { event = 'Stop', hooks = stopHooks } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'relay-wiring-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const env = childEnv(dir);
@@ -39,10 +46,7 @@ function fixture(t, host = hostname()) {
   const configBytes = '{"schema":2,"subscribers":[]}\n';
   writeFileSync(config, configBytes);
   const entry = join(installed, 'bin', 'relay.js');
-  const settingsValue = { hooks: { Stop: [{ hooks: [
-    { type: 'command', command: '/usr/bin/true' },
-    { type: 'command', timeout: 600, command: `'${process.execPath}' '${entry}' hook --harness claude-code --outer-ms 600000 --subscribers '${config}' Stop` },
-  ] }] }, model: 'claude-haiku-5-5', effortLevel: 'high', modelSettings: { effort: 'high' } };
+  const settingsValue = { hooks: hooks(entry, config), model: 'claude-haiku-5-5', effortLevel: 'high', modelSettings: { effort: 'high' } };
   const json = (value) => `${JSON.stringify(value, null, 2)}\n`;
   writeFileSync(live, json(settingsValue));
   writeFileSync(join(repo, '.gitattributes'), `${relative} filter=harness-state\n`);
@@ -64,7 +68,7 @@ function fixture(t, host = hostname()) {
   const files = ['bin/relay.js', 'package.json', 'src/index.js'];
   const listing = files.map((file) => `${sha(readFileSync(join(installed, file)))}  ${file}\n`).join('');
   const manifestFile = join(dir, 'stop-manifest.json');
-  const manifest = { host, event: 'Stop', version: '2.1.331', mode: 'interactive',
+  const manifest = { host, event, version: '2.1.331', mode: 'interactive',
     settings: { repository: 'hq', commit: git('rev-parse', 'HEAD'), path: relative, blob: git('rev-parse', `HEAD:${relative}`), liveSha256: sha(readFileSync(snapshot)) },
     deployed: { packageSha256: sha(listing), configSha256: sha(configBytes), outerMs: 600000 } };
   writeFileSync(manifestFile, JSON.stringify({ schema: 1, host, manifests: [manifest] }));
@@ -119,4 +123,40 @@ test('wiring fails closed when the installed subscriber composition changed', (t
   assert.match(result.stdout, /SOME FAIL/);
   const before = readFileSync(f.manifestFile);
   assert.deepEqual(readFileSync(f.manifestFile), before, 'a failed check does not rewrite its manifest');
+});
+
+// The deployed shape of the six other routes: Notification's two routes share one native event under
+// distinct matchers, and PreToolUse's wildcard relay hook sits beside a separate AskUserQuestion ask hook.
+const sixRouteHooks = (entry, config) => ({
+  PreToolUse: [
+    { matcher: '*', hooks: [{ type: 'command', timeout: 600, command: relayLine(entry, config, 'PreToolUse') }] },
+    { matcher: '*', hooks: [{ type: 'command', timeout: 5, command: '~/hq/tools/turn-pause --harness claude-code PreToolUse' }] },
+    { matcher: 'AskUserQuestion', hooks: [{ type: 'command', timeout: 86400, command: `'${process.execPath}' '/opt/relay/v0.7.0/bin/relay.js' ask --harness claude-code --handback PreToolUse` }] },
+  ],
+  Notification: [
+    { matcher: 'idle_prompt', hooks: [{ type: 'command', timeout: 600, command: relayLine(entry, config, 'Notification:idle_prompt') }] },
+    { matcher: 'permission_prompt', hooks: [{ type: 'command', timeout: 600, command: relayLine(entry, config, 'Notification:permission_prompt') }] },
+  ],
+});
+
+test('wiring binds each Notification route by its native event and matcher', (t) => {
+  // Break caught: indexing the hooks table by the route key finds zero commands for Notification:idle_prompt.
+  for (const event of ['Notification:idle_prompt', 'Notification:permission_prompt', 'PreToolUse']) {
+    const f = fixture(t, hostname(), { event, hooks: sixRouteHooks });
+    const result = f.check();
+    assert.equal(result.status, 0, `${event}: ${result.stderr || result.stdout}`);
+    assert.match(result.stdout, /ALL PASS/);
+    assert.match(result.stdout, event === 'PreToolUse' ? /binding PreToolUse matcher "\*" timeout 600/ : new RegExp(`binding Notification matcher "${event.split(':')[1]}"`));
+  }
+});
+
+test('wiring refuses a Notification relay command filed under the other matcher', (t) => {
+  // Break caught: a route bound under the wrong matcher would be timed but never selected for its case.
+  const swapped = (entry, config) => ({ Notification: [
+    { matcher: 'permission_prompt', hooks: [{ type: 'command', timeout: 600, command: relayLine(entry, config, 'Notification:idle_prompt') }] },
+  ] });
+  const f = fixture(t, hostname(), { event: 'Notification:idle_prompt', hooks: swapped });
+  const result = f.check();
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /group matcher "permission_prompt" does not select idle_prompt/);
 });

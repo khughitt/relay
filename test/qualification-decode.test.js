@@ -93,3 +93,87 @@ test('decode.mjs reports an invalid padded SessionStart scratchpad directory wit
   assert.equal(result.decoded.private.transcriptPath.status, 'valid');
   assert.equal(result.decoded.facts.model.status, 'valid');
 });
+
+// Live payload comparison for the six other routes: each shown case decodes with the measured checkout and
+// may carry nothing relay decodes that the reconstructed timed input lacks.
+const { fireHooks } = await import('./fixtures/hook-harness.mjs');
+const { livePayloads, sixRouteManifestSet, sixRouteSettings } = await import('./fixtures/six-routes.mjs');
+const selection = join(root, 'scripts/hook-qualification/selection.mjs');
+
+function liveRun(dir, name, { mode = 'interactive', cases, edit = (value) => value } = {}) {
+  const source = join(dir, 'settings.json'), runDir = join(dir, name);
+  writeFileSync(source, JSON.stringify(sixRouteSettings()));
+  const prepared = spawnSync(process.execPath, [selection, 'prepare', '--settings', source, '--output', runDir, '--side', 'baseline'], { encoding: 'utf8', env: childEnv(dir) });
+  assert.equal(prepared.status, 0, prepared.stderr);
+  writeFileSync(join(runDir, 'probe.json'), JSON.stringify({ side: 'baseline', sleep: 0, mode, program: 'routes' }));
+  writeFileSync(join(runDir, 'claude-version.txt'), '2.1.335 (Claude Code)\n');
+  const live = livePayloads(join(runDir, 'work'));
+  for (const key of cases ?? Object.keys(live)) fireHooks(join(runDir, 'home/.claude/settings.json'), edit(live[key]));
+  return runDir;
+}
+
+function sixSet(dir) {
+  mkdirSync(join(dir, 'fixture', 'cwd'), { recursive: true });
+  const file = join(dir, 'six-manifest.json');
+  writeFileSync(file, JSON.stringify(sixRouteManifestSet()));
+  return file;
+}
+const decodeLive = (dir, set, runs, routes = []) => spawnSync(process.execPath, [decoder, '--candidate', root, '--workload', workload,
+  ...routes.flatMap((route) => ['--route', route]), ...runs.flatMap((run) => ['--live', run]), '--version', '2.1.335', set], { encoding: 'utf8', env: childEnv(dir) });
+
+test('decode.mjs --live covers each shown case of the plain and Notification routes', (t) => {
+  // Break caught: without the live comparison, the input condition rests on decoded envelopes alone.
+  const dir = scratch(t), set = sixSet(dir), run = liveRun(dir, 'interactive');
+  const result = decodeLive(dir, set, [run], ['UserPromptSubmit', 'Notification:idle_prompt', 'Notification:permission_prompt', 'StopFailure', 'SessionEnd']);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.results.length, 5);
+  for (const item of report.results) {
+    assert.equal(item.live.length, 1);
+    assert.equal(item.live[0].mode, 'interactive');
+    assert.equal(item.live[0].version, '2.1.335');
+    assert.ok(item.live[0].cases.every((entry) => entry.ok && entry.payloads === 1), JSON.stringify(item.live[0].cases));
+  }
+});
+
+test('decode.mjs --live fails a decoded field or entry shape the timed input lacks', (t) => {
+  // Break caught: a live AskUserQuestion input or an extra decoded field must not pass on the Bash benchmark.
+  const dir = scratch(t), set = sixSet(dir), run = liveRun(dir, 'interactive');
+  const pre = decodeLive(dir, set, [run], ['PreToolUse']);
+  assert.equal(pre.status, 1);
+  const cases = JSON.parse(pre.stdout).results[0].live[0].cases;
+  assert.deepEqual(cases.map((entry) => [entry.case, entry.ok]), [['AskUserQuestion', false], ['other', true]]);
+  assert.ok(cases[0].problems.some((problem) => /toolInput\.questions: absent from the timed input/.test(problem)), JSON.stringify(cases[0].problems));
+  const grown = liveRun(dir, 'grown', { cases: ['bash'], edit: (value) => ({ ...value, tool_input: { ...value.tool_input, timeout: 120000 } }) });
+  const bash = decodeLive(dir, set, [grown], ['PreToolUse']);
+  assert.equal(bash.status, 1, bash.stdout);
+  const other = JSON.parse(bash.stdout).results[0].live[0].cases.find((entry) => entry.case === 'other');
+  assert.deepEqual(other.problems.map((problem) => problem.replace(/^[^:]+: /, '')), ['decoded.private.toolInput.timeout: absent from the timed input']);
+  const invalid = liveRun(dir, 'invalid-prompt', { cases: ['prompt'], edit: (value) => ({ ...value, prompt: { text: 'not a string' } }) });
+  assert.equal(decodeLive(dir, set, [invalid], ['UserPromptSubmit']).status, 0, 'an invalid live field the timed input carries is covered');
+});
+
+test('decode.mjs --live leaves an unshown case or mismatched version unestablished', (t) => {
+  // Break caught: print mode cannot show a Notification prompt, so its rows must not pass on absence.
+  const dir = scratch(t), set = sixSet(dir), run = liveRun(dir, 'print', { mode: 'print', cases: ['prompt', 'bash', 'failure', 'end'] });
+  const idle = decodeLive(dir, set, [run], ['Notification:idle_prompt']);
+  assert.equal(idle.status, 1);
+  assert.deepEqual(JSON.parse(idle.stdout).results[0].live[0].cases[0].problems, ['case not shown']);
+  const other = spawnSync(process.execPath, [decoder, '--candidate', root, '--workload', workload, '--route', 'UserPromptSubmit',
+    '--live', run, '--version', '2.1.334', set], { encoding: 'utf8', env: childEnv(dir) });
+  assert.equal(other.status, 1);
+  assert.equal(JSON.parse(other.stdout).results[0].live[0].versionOk, false);
+  const unpaired = spawnSync(process.execPath, [decoder, '--candidate', root, '--workload', workload, '--live', run, set], { encoding: 'utf8', env: childEnv(dir) });
+  assert.equal(unpaired.status, 2);
+});
+
+test('the coverage walk compares decoded list entries by shape, not by length or count', async () => {
+  // Break caught: a live Stop with a background-task kind the benchmark never decoded must not pass.
+  const { cover } = await import(pathToFileURL(decoder).href);
+  const timed = { status: 'valid', value: [{ kind: 'subagent', state: 'running' }, { kind: 'shell', state: 'completed', exit: 0 }] };
+  assert.deepEqual(cover({ status: 'valid', value: [{ kind: 'shell', state: 'running' }, { kind: 'subagent', state: 'x'.repeat(500) }] }, timed, 'tasks').problems, []);
+  assert.deepEqual(cover({ status: 'valid', value: [{ kind: 'shell', state: 'completed', exit: 0, signal: 'TERM' }] }, timed, 'tasks').problems,
+    ['tasks[0]: no timed entry has this decoded shape']);
+  assert.deepEqual(cover({ status: 'valid', value: [] }, { status: 'valid', value: [] }, 'tasks').problems, []);
+  assert.deepEqual(cover({ status: 'valid', value: '/abs' }, { status: 'invalid' }, 'dir').notes, ['dir: valid live, invalid in the timed input']);
+});

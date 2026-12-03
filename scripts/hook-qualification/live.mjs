@@ -185,16 +185,45 @@ export function seedClaudeHome(home, work) {
 }
 
 /**
- * Run one startup session and one resumed session against a private Claude Code home.
- * @param {{runDir: string, mode: string, claude?: string, label: string, replies: unknown[], sleep?: number,
+ * A predicate over the raw hook payloads a selection recorder wrote (`payloads/<event>-<index>-...json`):
+ * true once one of the event's payloads carries every given top-level field value.
+ * @param {string} root @param {string} event @param {Record<string, unknown>} fields
+ */
+export function payloadSeen(root, event, fields) {
+  return () => {
+    let files;
+    try { files = readdirSync(join(root, 'payloads')); } catch { return false; }
+    return files.filter((file) => file.startsWith(`${event}-`) && file.endsWith('.json')).some((file) => {
+      let value;
+      try { value = JSON.parse(readFileSync(join(root, 'payloads', file), 'utf8')); } catch { return false; }
+      return Object.entries(fields).every(([key, expected]) => value?.[key] === expected);
+    });
+  };
+}
+
+/**
+ * @typedef {{prompt: string, resume?: boolean, allowFailure?: boolean}} PrintTurn
+ * @typedef {{print?: PrintTurn[], interactive?: (ctx: any) => Promise<void>}} SessionProgram
+ */
+
+/**
+ * Run one startup session and one resumed session against a private Claude Code home. A caller program
+ * replaces those default turns: `print` is a list of `-p` turns (each may resume the first turn's session,
+ * and one expected to fail may say so), and `interactive` drives one startup session through its context
+ * (waitFor, has, payload, submit, keys, delay) before the driver exits it.
+ * @param {{runDir: string, mode: string, claude?: string, label: string, replies: unknown[], sleep?: number, program?: SessionProgram,
  *   firstPrompt?: string, resumePrompt?: string, firstAnswer?: string, resumedAnswer?: string, model?: string, timeoutMs?: number}} options
  */
-export async function runClaudeTurns({ runDir, mode, claude, label, replies, sleep = 0,
+export async function runClaudeTurns({ runDir, mode, claude, label, replies, sleep = 0, program,
   firstPrompt = 'selection first', resumePrompt = 'selection resumed',
   firstAnswer = 'selection first turn done', resumedAnswer = 'selection resumed turn done',
   model = 'claude-haiku-5-5', timeoutMs = 120000 }) {
   requireThat(typeof label === 'string' && label.length > 0, 'runClaudeTurns needs a caller-supplied label');
   requireThat(Array.isArray(replies) && replies.length > 0, 'runClaudeTurns needs a caller-supplied stub reply program');
+  if (program !== undefined) {
+    requireThat(mode === 'print' ? Array.isArray(program.print) && program.print.length > 0 && !program.print[0].resume
+      : typeof program.interactive === 'function', `the caller program has no ${mode} session`);
+  }
   const root = resolve(runDir), home = join(root, 'home'), work = join(root, 'work');
   const executable = harnessPath(claude);
   const stub = await startStubModel({ runDir: root, replies });
@@ -210,20 +239,43 @@ export async function runClaudeTurns({ runDir, mode, claude, label, replies, sle
     const common = ['--setting-sources', 'user', '--model', model];
 
     if (mode === 'print') {
-      const printTurn = async (/** @type {number} */ number, /** @type {string} */ prompt, /** @type {string|null} */ resume) => {
+      const printTurn = async (/** @type {number} */ number, /** @type {string} */ prompt, /** @type {string|null} */ resume, allowFailure = false) => {
         const args = ['-p', ...common, ...(resume ? ['--resume', resume] : []), '--output-format', 'json',
           '--debug', 'hooks', '--debug-file', join(root, `debug-${number}.log`), prompt];
         const result = await owner.run(executable, args, { cwd: work, env });
         writeFileSync(join(root, `result-${number}.json`), result.stdout, { mode: 0o600 });
         writeFileSync(join(root, `stderr-${number}.log`), result.stderr, { mode: 0o600 });
         driver(`print turn ${number} rc=${result.code ?? result.signal}`);
+        if (allowFailure && result.code !== 0) return null;
         requireThat(result.code === 0, `print turn ${number} failed; see stderr-${number}.log`);
         const output = JSON.parse(result.stdout);
         requireThat(typeof output.session_id === 'string', `print turn ${number} returned no session id`);
         return output.session_id;
       };
-      const session = await printTurn(1, firstPrompt, null);
-      await printTurn(2, resumePrompt, session);
+      if (program?.print) {
+        let session = null;
+        for (const [offset, turn] of program.print.entries()) {
+          const id = await printTurn(offset + 1, turn.prompt, turn.resume ? session : null, turn.allowFailure === true);
+          session ??= id;
+        }
+      } else {
+        const session = await printTurn(1, firstPrompt, null);
+        await printTurn(2, resumePrompt, session);
+      }
+    } else if (mode === 'interactive' && program?.interactive) {
+      const terminal = privateTmux({ root, label, owner, log: driver });
+      try {
+        const args = [common, '--permission-mode', 'default', '--debug', 'hooks', '--debug-file', join(root, 'debug-1.log')].flat();
+        await terminal.start(['env', '-i', ...Object.entries(env).map(([key, value]) => `${key}=${value}`), executable, ...args].map(shellQuote).join(' '), work);
+        const has = (/** @type {string} */ text) => async () => (await terminal.pane()).includes(text);
+        await program.interactive({ waitFor: terminal.waitFor, has, payload: (/** @type {string} */ event, /** @type {Record<string, unknown>} */ fields) => payloadSeen(root, event, fields),
+          submit: terminal.submit, keys: terminal.keys, delay, snapshot: terminal.snapshot });
+        await delay(Math.round(sleep * 1000) + 4000);
+        await terminal.submit('/exit');
+        await terminal.waitFor('session exit', async () => !(await terminal.alive()));
+      } finally {
+        terminal.close();
+      }
     } else if (mode === 'interactive') {
       const terminal = privateTmux({ root, label, owner, log: driver });
       try {

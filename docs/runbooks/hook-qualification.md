@@ -102,7 +102,7 @@ node scripts/hook-qualification/wiring.mjs \
 
 This verifies a nonempty manifest set, that the executing hostname equals each set's and manifest's recorded host, hq HEAD and the settings blob, the filtered live-to-index and index-to-HEAD diffs, snapshot and blob hooks-table identity, the installed package listing and subscriber config digests, and the relay entry's outer budget. It does not read or name the harness settings link, `git status` or a raw live-settings hash, and uses `GIT_OPTIONAL_LOCKS=0`. Run it read-only on the other host through the ordinary authorized SSH route. The settings-link `readlink -f` check, when required, is a separate operator command rather than part of this tool.
 
-For the selection probe, use a private run directory for each side and mode. The `run` command writes the expected entries before starting the harness, replaces every command in the input settings' `hooks` table while preserving its event/group/matcher/timeout structure, and loads only that hook table into the scratch home. Plugin-provided hooks and non-hook settings are not part of this check. `live.mjs` supplies the shared private-home, stub-model and two-turn driver used by this probe and the other live qualification probes; callers provide the run label and arbitrary stub reply program (text, tool call or API error), not a selection `probe.json`. Do not add a selection-specific second driver.
+For the selection probe, use a private run directory for each side and mode. The `run` command writes the expected entries before starting the harness, replaces every command in the input settings' `hooks` table while preserving its event/group/matcher/timeout structure, and loads only that hook table into the scratch home. Plugin-provided hooks and non-hook settings are not part of this check. `live.mjs` supplies the shared private-home, stub-model and two-turn driver used by this probe and the other live qualification probes; callers provide the run label and arbitrary stub reply program (text, tool call or API error), not a selection `probe.json`, and may replace the default turns with a session program (a list of print turns, or one interactive session driven through bounded pane and payload waits). Do not add a selection-specific second driver.
 
 ```sh
 umask 077
@@ -136,6 +136,47 @@ node scripts/hook-qualification/selection.mjs verdict --sleep 8 "$RUNS/baseline-
 ```
 
 The timing verdict requires recorder starts and ends for longer/default entries on both turns, plus each turn's own harness debug log carrying the exact timeout diagnostic (for example `timed out after 5000ms`) for each short entry. Two diagnostics from one turn cannot stand in for the other turn. It exercises the short timeout exactly; longer/default entries establish only a lower bound, not their exact expiry. `null` and absent timeout fields both mean the harness default.
+
+#### Routes with matchers and other events
+
+The same commands cover the other Claude Code routes (`UserPromptSubmit`, `PreToolUse`, `Notification:idle_prompt`, `Notification:permission_prompt`, `StopFailure`, `SessionEnd`). A manifest's `event` is its relay route key. `wiring.mjs` resolves it to the native event and matcher: `Notification:idle_prompt` binds the one relay `hook` command under the native `Notification` event whose last argument is the route key and whose group matcher selects `idle_prompt`; a command filed under another matcher is refused. Other relay subcommands, such as the native `ask` hook under `PreToolUse`'s `AskUserQuestion` matcher, are never the binding. The report's `(info)` line names the bound event, matcher and hook timeout.
+
+A route's **matcher cases** come from the expected entries of its native event: one case per literal alternative of a group matcher (`AskUserQuestion`, `startup`, `resume`), plus `other` for invocations no literal names when a wildcard group (`*`, empty or absent) exists, or the single case `all` when no group names a literal. A route key naming a matcher (`Notification:idle_prompt`) has that one case. The matcher field per event is `source` (SessionStart), `reason` (SessionEnd), `notification_type` (Notification) and `tool_name` (PreToolUse, PostToolUse, PostToolUseFailure); any other event must use only wildcard matchers, and regular-expression matchers other than `a|b` alternatives are refused rather than interpreted.
+
+Elicit every case with the `routes` program, once per side and mode, on the same binary at version V:
+
+```sh
+for SIDE in baseline candidate; do
+  if [ "$SIDE" = baseline ]; then SETTINGS=$BASELINE_SETTINGS; else SETTINGS=$CANDIDATE_SETTINGS; fi
+  for MODE in interactive print; do
+    node scripts/hook-qualification/selection.mjs run --program routes \
+      --settings "$SETTINGS" --output "$RUNS/$SIDE-$MODE-routes" \
+      --side "$SIDE" --mode "$MODE" --claude "$CLAUDE"
+  done
+done
+```
+
+The interactive program runs one startup session in the private tmux server. It submits a prompt; the stub asks for `Bash` (`true`), and the driver waits for the permission dialog and the recorded `permission_prompt` payload, then approves. It waits up to 300 s for the recorded `idle_prompt` payload, submits a second prompt whose `AskUserQuestion` call it dismisses with Escape once the `PreToolUse` payload is recorded, submits a third prompt that the stub answers with HTTP 400 (`StopFailure`), and exits (`SessionEnd`). Every wait is bounded and leaves a pane snapshot on timeout. The print program runs one `-p` turn (prompt, denied `Bash`, answer) and resumes it for a turn whose `AskUserQuestion` call and 400 reply end it nonzero, which the program expects. Print mode shows no permission or idle prompt, so its Notification cases stay unshown; whether it shows `AskUserQuestion` is for the run to establish. `probe.json` records the side, mode and program, and `claude-version.txt` the binary's version. The same host-use approval as the default probe applies.
+
+Judge each route per run, at the version and mode the row claims:
+
+```sh
+node scripts/hook-qualification/selection.mjs verdict --route ROUTE --version V --mode MODE "$RUNS/SIDE-MODE-routes"
+node scripts/hook-qualification/selection.mjs map MANIFEST_SET "$RUNS/baseline-MODE-routes" "$RUNS/candidate-MODE-routes" ROUTE
+```
+
+The route verdict requires current-format payload filenames, pairs each recorder start with the one payload its own process wrote, and groups every invocation of the native event by the matcher value its payload carried. Each group must fire exactly the entries that value selects, the same number of times each, with no duplicate command among them: an entry fired for the other Notification matcher's invocation, or the ask hook fired for `Bash`, fails. Every case of the route must be shown at least once, the recorded version must equal `--version` and `probe.json`'s mode `--mode`. With `--sleep`, each entry whose timeout is below the sleep needs no end record and as many harness timeout diagnostics across `debug-*.log` as it fired. `map` reports each case separately (`ROUTE [case] baseline: ...`) and passes only when every case's selected baseline entries map onto the manifest's branches and back, and its candidate entries are the candidate relay plus the retained natives. A `PreToolUse` manifest that timed the `Bash` case only therefore fails its `AskUserQuestion` case: the ask hook is selected there and no branch timed it, whatever the manifest's `unselectedEntries` note says.
+
+Compare the recorded payloads with the timed inputs using the measured checkout:
+
+```sh
+node scripts/hook-qualification/decode.mjs --candidate MEASURED_CHECKOUT --workload MEASURED_WORKLOAD \
+  --version V --live "$RUNS/baseline-MODE-routes" [--route ROUTE]... HOST_SET=HOST_MEASUREMENT_FIXTURE > decode-live-MODE.json
+```
+
+Each result gains `live`, one entry per run with its recorded version and mode, `versionOk`, and per case the number of distinct payloads, `problems` and `notes`. Each payload is decoded with the route key and compared with the decoded timed input field by field: a field relay decodes as present (valid or invalid) must be present in the timed input, a valid object or list must be covered by the timed one (an object key it lacks, a type change, or a list entry whose decoded shape no timed entry has is a problem), and string lengths are ignored. A valid live scalar against an invalid timed one (the padded `scratchpadDir`) is a note, not a problem. A case with no payload is `case not shown`. The exit is nonzero on any problem, unshown case, version mismatch or decode error; `--route` limits a run to the routes its mode can show.
+
+Outputs and handoff: `wiring-HOST.out`, the per-route `verdict` and `map` outputs, `decode-timed-inputs.json` and `decode-live-MODE.json` per host are the evidence for the wiring and input conditions at V and M. The remeasurement's owner runs the live probes (after host-use approval), cites these outputs in the row's per-host support lines, and leaves latency `unknown` for any route and mode where a case is unshown or fails; a failed `AskUserQuestion` case leaves the `PreToolUse` row unsupported unless the remeasurement times the ask hook.
 
 Payload size and list lengths are benchmark parameters: a passed row qualifies the binding's transport cost as timed on the benchmark, and install enforces no payload limit. The row keeps the measured hosts' `evidence` lines and adds the expected decoded event, the candidate digest and one line per host naming its recorded version and mode and how each condition was established. Those per-host support lines must not use the `host=` token: install reads every `host=` line as a measured result and requires its `outerMs=`. If any condition fails or cannot be established for either host, latency stays `unknown` with an open owner until both hosts are remeasured. Never support one host and remeasure the other. Support covers latency only: every column that needs a live probe still needs one at the exact version and mode.
 

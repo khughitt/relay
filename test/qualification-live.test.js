@@ -94,3 +94,108 @@ process.stdout.write(JSON.stringify({ session_id: 'fake-session' }));
   assert.match(verdict.stdout, /SessionStart .*PASS/);
   assert.match(verdict.stdout, /Stop .*PASS/);
 });
+
+test('selection run --program routes drives print turns and leaves print-only gaps to the verdict', async (t) => {
+  // Break caught: a driver that only runs the fixed startup/resume pair cannot elicit the six other routes.
+  const dir = scratch(t);
+  const fixture = pathToFileURL(join(root, 'test/fixtures/hook-harness.mjs')).href;
+  const fake = join(dir, 'fake-claude.mjs');
+  writeFileSync(fake, `#!/usr/bin/env node
+import { appendFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fireHooks } from ${JSON.stringify(fixture)};
+const argv = process.argv.slice(2);
+if (argv.includes('--version')) { console.log('2.1.335 (Claude Code)'); process.exit(0); }
+appendFileSync(join(process.env.HOME, 'argv.log'), JSON.stringify(argv) + '\\n');
+const settings = join(process.env.CLAUDE_CONFIG_DIR, 'settings.json'), resume = argv.includes('--resume');
+const common = { session_id: 'fake-session', transcript_path: '/t/fake-session.jsonl', cwd: process.cwd() };
+const fire = (payload) => fireHooks(settings, { ...common, ...payload });
+fire({ hook_event_name: 'SessionStart', source: resume ? 'resume' : 'startup' });
+fire({ hook_event_name: 'UserPromptSubmit', prompt: argv.at(-1) });
+if (!resume) {
+  fire({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 'toolu_1', tool_input: { command: 'true', description: 'selection probe' } });
+  fire({ hook_event_name: 'Stop', stop_hook_active: false });
+} else {
+  fire({ hook_event_name: 'StopFailure', error: 'invalid_request' });
+}
+fire({ hook_event_name: 'SessionEnd', reason: 'other' });
+process.stdout.write(JSON.stringify({ session_id: 'fake-session', is_error: resume }));
+process.exit(resume ? 1 : 0);
+`, { mode: 0o755 });
+  const { sixRouteSettings } = await import(pathToFileURL(join(root, 'test/fixtures/six-routes.mjs')).href);
+  const settings = join(dir, 'settings.json');
+  writeFileSync(settings, JSON.stringify(sixRouteSettings()));
+  const runDir = join(dir, 'run'), env = childEnv(dir);
+  const run = spawnSync(process.execPath, [selection, 'run', '--settings', settings, '--output', runDir, '--side', 'baseline',
+    '--mode', 'print', '--program', 'routes', '--claude', fake], { encoding: 'utf8', env, timeout: 60000 });
+  assert.equal(run.status, 0, run.stderr || run.stdout);
+  assert.deepEqual(JSON.parse(readFileSync(join(runDir, 'probe.json'), 'utf8')), { side: 'baseline', sleep: 0, mode: 'print', program: 'routes' });
+  const turns = readFileSync(join(runDir, 'home', 'argv.log'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  assert.equal(turns.length, 2);
+  assert.deepEqual(turns[1].slice(turns[1].indexOf('--resume'), turns[1].indexOf('--resume') + 2), ['--resume', 'fake-session']);
+  assert.match(readFileSync(join(runDir, 'driver.log'), 'utf8'), /print turn 2 rc=1/);
+  const verdict = (route) => spawnSync(process.execPath, [selection, 'verdict', '--route', route, '--version', '2.1.335', '--mode', 'print', runDir], { encoding: 'utf8', env });
+  for (const route of ['UserPromptSubmit', 'StopFailure', 'SessionEnd']) assert.equal(verdict(route).status, 0, `${route}: ${verdict(route).stdout}`);
+  assert.match(verdict('PreToolUse').stdout, /case AskUserQuestion: not shown FAIL/);
+  assert.match(verdict('Notification:idle_prompt').stdout, /case idle_prompt: not shown FAIL/);
+  const unknown = spawnSync(process.execPath, [selection, 'run', '--settings', settings, '--output', join(dir, 'other'), '--side', 'baseline',
+    '--mode', 'print', '--program', 'nonesuch', '--claude', fake], { encoding: 'utf8', env });
+  assert.equal(unknown.status, 2);
+  assert.match(unknown.stderr, /unknown --program; choose from routes/);
+});
+
+const tmux = spawnSync('/bin/sh', ['-c', 'command -v tmux'], { encoding: 'utf8' }).status === 0;
+
+test('selection run --program routes drives one interactive session through its prompts', { skip: tmux ? false : 'tmux is not installed' }, async (t) => {
+  // Break caught: the interactive program's permission, idle, Escape and exit steps must reach a real terminal.
+  const dir = scratch(t);
+  const fixture = pathToFileURL(join(root, 'test/fixtures/hook-harness.mjs')).href;
+  const fake = join(dir, 'fake-tui.mjs');
+  writeFileSync(fake, `#!/usr/bin/env node
+import { join } from 'node:path';
+import { fireHooks } from ${JSON.stringify(fixture)};
+if (process.argv.includes('--version')) { console.log('2.1.335 (Claude Code)'); process.exit(0); }
+const settings = join(process.env.CLAUDE_CONFIG_DIR, 'settings.json');
+const fire = (payload) => fireHooks(settings, { session_id: 'tui', transcript_path: '/t/tui.jsonl', cwd: process.cwd(), ...payload });
+const say = (text) => process.stdout.write(text + '\\r\\n');
+let state = 'prompt', line = '';
+fire({ hook_event_name: 'SessionStart', source: 'startup' });
+say('? for shortcuts');
+process.stdin.setRawMode(true);
+process.stdin.on('data', (chunk) => {
+  for (const ch of chunk.toString('utf8')) {
+    if (ch === '\\u001b' && state === 'ask') { state = 'prompt'; say('Interrupted'); continue; }
+    if (ch !== '\\r') { line += ch; continue; }
+    const text = line; line = '';
+    if (state === 'permission') {
+      state = 'prompt'; fire({ hook_event_name: 'Stop', stop_hook_active: false }); say('selection routes turn done');
+      fire({ hook_event_name: 'Notification', notification_type: 'idle_prompt', message: 'Claude is waiting for your input' });
+      continue;
+    }
+    if (text === '/exit') { fire({ hook_event_name: 'SessionEnd', reason: 'prompt_input_exit' }); process.exit(0); }
+    fire({ hook_event_name: 'UserPromptSubmit', prompt: text });
+    if (text.endsWith('run the command')) {
+      fire({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 'toolu_1', tool_input: { command: 'true', description: 'selection probe' } });
+      say('Do you want to proceed?'); state = 'permission';
+      fire({ hook_event_name: 'Notification', notification_type: 'permission_prompt', message: 'Claude needs your permission to use Bash' });
+    } else if (text.endsWith('ask')) {
+      fire({ hook_event_name: 'PreToolUse', tool_name: 'AskUserQuestion', tool_use_id: 'toolu_2', tool_input: { questions: [] } }); state = 'ask';
+    } else if (text.endsWith('fail')) {
+      fire({ hook_event_name: 'StopFailure', error: 'invalid_request' }); say('API Error: 400');
+    }
+  }
+});
+`, { mode: 0o755 });
+  const { sixRouteSettings } = await import(pathToFileURL(join(root, 'test/fixtures/six-routes.mjs')).href);
+  const settings = join(dir, 'settings.json');
+  writeFileSync(settings, JSON.stringify(sixRouteSettings()));
+  const runDir = join(dir, 'run'), env = childEnv(dir);
+  const run = spawnSync(process.execPath, [selection, 'run', '--settings', settings, '--output', runDir, '--side', 'baseline',
+    '--mode', 'interactive', '--program', 'routes', '--claude', fake], { encoding: 'utf8', env, timeout: 90000 });
+  assert.equal(run.status, 0, `${run.stderr || run.stdout}\n${readFileSync(join(runDir, 'driver.log'), 'utf8')}`);
+  const verdict = (route) => spawnSync(process.execPath, [selection, 'verdict', '--route', route, '--version', '2.1.335', '--mode', 'interactive', runDir], { encoding: 'utf8', env });
+  for (const route of ['UserPromptSubmit', 'PreToolUse', 'Notification:idle_prompt', 'Notification:permission_prompt', 'StopFailure', 'SessionEnd']) {
+    const result = verdict(route);
+    assert.equal(result.status, 0, `${route}: ${result.stdout}`);
+  }
+});

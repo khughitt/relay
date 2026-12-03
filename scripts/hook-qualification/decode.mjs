@@ -1,29 +1,141 @@
 // @ts-check
-// Rebuild and decode the exact synthetic inputs timed by run.mjs for latency-support evidence.
+// Rebuild and decode the exact synthetic inputs timed by run.mjs for latency-support evidence, and compare
+// the raw native payloads a selection run recorded with them.
 //
-//   node decode.mjs --candidate CHECKOUT --workload FILE MANIFEST_SET...
+//   node decode.mjs --candidate CHECKOUT --workload FILE [--route ROUTE]... [--live RUN_DIR... --version V] MANIFEST_SET...
 //
 // A manifest's fixture is resolved relative to its set file, exactly as the runner resolves it.
 // The JSON report keeps decoded status objects (including invalid fields) intact for the row evidence.
-import { readFileSync, realpathSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+// With --live, every matcher case of each route must be shown in each run, and each of its payloads,
+// decoded by the same checkout, may carry no decoded field and no shape of decoded entry the timed input
+// lacks. --route limits the report to the named routes.
+import { readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { caseOf, routeCases, routeOf } from './hook-settings.mjs';
 import { buildTimedInput } from './run.mjs';
 
-function requireThat(ok, message) { if (!ok) throw new Error(message); }
+function requireThat(/** @type {unknown} */ ok, /** @type {string} */ message) { if (!ok) throw new Error(message); }
+
+const STATUSES = ['valid', 'missing', 'invalid'];
+const isFact = (/** @type {any} */ node) => node !== null && typeof node === 'object' && !Array.isArray(node) && STATUSES.includes(node.status);
+const typeOf = (/** @type {unknown} */ value) => value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value;
+
+/**
+ * Problems where a decoded live value carries what the decoded timed one lacks, at any depth. A fact
+ * (`{status, value}`) relay decodes as present (valid or invalid) must be present in the timed input, and
+ * a valid one is compared by value; an object key, a type, or an array entry no timed entry covers is a
+ * problem. A valid live scalar against an invalid timed one is a note: the timed path decoded the field
+ * and rejected it. String lengths are benchmark parameters, not shapes.
+ * @param {unknown} live @param {unknown} timed @param {string} path @returns {{problems: string[], notes: string[]}}
+ */
+export function cover(live, timed, path) {
+  /** @type {string[]} */
+  const problems = [], notes = [];
+  const a = /** @type {any} */ (live), b = /** @type {any} */ (timed);
+  if (isFact(a)) {
+    if (a.status === 'missing') return { problems, notes };
+    if (!isFact(b) || b.status === 'missing') return { problems: [`${path}: decoded ${a.status} live, missing from the timed input`], notes };
+    if (a.status === 'invalid') return { problems, notes };
+    if (b.status === 'invalid') {
+      if (['array', 'object'].includes(typeOf(a.value))) problems.push(`${path}: a valid ${typeOf(a.value)} live, invalid in the timed input`);
+      else notes.push(`${path}: valid live, invalid in the timed input`);
+      return { problems, notes };
+    }
+    return cover(a.value, b.value, path);
+  }
+  if (typeOf(a) !== typeOf(b)) return { problems: [`${path}: live ${typeOf(a)}, timed ${typeOf(b)}`], notes };
+  if (Array.isArray(a)) {
+    a.forEach((entry, index) => {
+      if (!b.some((/** @type {unknown} */ candidate) => cover(entry, candidate, '').problems.length === 0)) problems.push(`${path}[${index}]: no timed entry has this decoded shape`);
+    });
+  } else if (typeOf(a) === 'object') {
+    for (const key of Object.keys(a)) {
+      if (!Object.hasOwn(b, key)) {
+        if (!(isFact(a[key]) && a[key].status === 'missing')) problems.push(`${path}.${key}: absent from the timed input`);
+        continue;
+      }
+      const found = cover(a[key], b[key], `${path}.${key}`);
+      problems.push(...found.problems); notes.push(...found.notes);
+    }
+  }
+  return { problems, notes };
+}
+
+/** Compare one decoded live event with the decoded timed input. @param {any} live @param {any} timed */
+export function coverage(live, timed) {
+  const found = cover({ identity: live.identity, facts: live.facts, tool: live.tool, private: live.private },
+    { identity: timed.identity, facts: timed.facts, tool: timed.tool, private: timed.private }, 'decoded');
+  if (live.kind !== timed.kind) found.problems.unshift(`kind: live ${live.kind}, timed ${timed.kind}`);
+  return found;
+}
+
+/** @param {any} event */
+const decodedOf = (event) => ({ kind: event.kind, cwd: event.cwd, identity: event.identity, facts: event.facts, tool: event.tool, private: event.private });
+
+/**
+ * The raw payloads one selection run recorded for a route's native event, one per distinct byte string
+ * (every selected entry of one invocation receives the same bytes), with the run's version and mode.
+ * @param {string} runDir @param {string} event
+ */
+function livePayloads(runDir, event) {
+  const files = readdirSync(join(runDir, 'payloads')).filter((file) => file.startsWith(`${event}-`) && file.endsWith('.json')).sort();
+  const distinct = new Map(files.map((file) => { const raw = readFileSync(join(runDir, 'payloads', file), 'utf8'); return [raw, file]; }));
+  return [...distinct].map(([raw, file]) => ({ raw, file, value: JSON.parse(raw) }));
+}
+
+/**
+ * @param {{runDir: string, manifest: any, timed: any, version: string, normalizeHookEvent: Function}} options
+ */
+export function compareLive({ runDir, manifest, timed, version, normalizeHookEvent }) {
+  const route = routeOf(manifest.event);
+  const probe = JSON.parse(readFileSync(join(runDir, 'probe.json'), 'utf8'));
+  const recorded = readFileSync(join(runDir, 'claude-version.txt'), 'utf8').trim().split(/\s+/)[0];
+  const entries = JSON.parse(readFileSync(join(runDir, 'expected-entries.json'), 'utf8'))[route.event];
+  requireThat(Array.isArray(entries) && entries.length > 0, `${runDir}: expected entries lack ${route.event}`);
+  const cases = routeCases(route, entries);
+  const work = join(runDir, 'work');
+  const byCase = new Map(cases.map((item) => [item.name, /** @type {any[]} */ ([])]));
+  for (const payload of livePayloads(runDir, route.event)) {
+    const item = caseOf(route, cases, payload.value);
+    if (item) byCase.get(item.name)?.push(payload);
+  }
+  const results = [...byCase].map(([name, payloads]) => {
+    /** @type {string[]} */
+    const problems = payloads.length ? [] : ['case not shown'], notes = [];
+    for (const payload of payloads) {
+      try {
+        const cwd = isAbsolute(payload.value?.cwd ?? '') ? payload.value.cwd : work;
+        const decoded = decodedOf(normalizeHookEvent(manifest.harness, manifest.event, payload.raw, { invokingCwd: cwd }));
+        const found = coverage(decoded, timed);
+        problems.push(...found.problems.map((problem) => `${payload.file}: ${problem}`));
+        notes.push(...found.notes.map((note) => `${payload.file}: ${note}`));
+      } catch (error) {
+        problems.push(`${payload.file}: decode failed: ${/** @type {any} */ (error).code ?? ''} ${/** @type {Error} */ (error).message}`);
+      }
+    }
+    return { case: name, payloads: payloads.length, ok: problems.length === 0, problems, notes };
+  });
+  const versionOk = recorded === version;
+  return { runDir, version: recorded, mode: probe.mode ?? null, versionOk,
+    ok: versionOk && typeof probe.mode === 'string' && results.every((item) => item.ok), cases: results };
+}
 
 async function main() {
   const { values, positionals } = parseArgs({ allowPositionals: true, options: {
-    candidate: { type: 'string' }, workload: { type: 'string' },
+    candidate: { type: 'string' }, workload: { type: 'string' }, route: { type: 'string', multiple: true },
+    live: { type: 'string', multiple: true }, version: { type: 'string' },
   } });
   requireThat(values.candidate && values.workload && positionals.length > 0,
-    'usage: node decode.mjs --candidate CHECKOUT --workload FILE (MANIFEST_SET[=ORIGINAL_FIXTURE])...');
-  const candidate = resolve(values.candidate);
-  const workload = JSON.parse(readFileSync(resolve(values.workload), 'utf8'));
+    'usage: node decode.mjs --candidate CHECKOUT --workload FILE [--route ROUTE]... [--live RUN_DIR... --version V] (MANIFEST_SET[=ORIGINAL_FIXTURE])...');
+  requireThat((values.live === undefined) === (values.version === undefined), '--live and --version go together');
+  const candidate = resolve(/** @type {string} */ (values.candidate));
+  const workload = JSON.parse(readFileSync(resolve(/** @type {string} */ (values.workload)), 'utf8'));
   const payloadBytes = workload.qualification.payloadBytes;
   requireThat(Number.isSafeInteger(payloadBytes) && payloadBytes > 0, 'the workload needs a positive qualification.payloadBytes');
   const { normalizeHookEvent } = await import(pathToFileURL(join(candidate, 'src/adapters/hook-event.js')).href);
+  const routes = values.route ?? null;
   const results = [];
   let failed = false;
   for (const argument of positionals) {
@@ -35,8 +147,10 @@ async function main() {
     const manifests = set.manifests ?? [set];
     requireThat(Array.isArray(manifests) && manifests.length > 0, `${file}: the manifest set names no routes`);
     for (const manifest of manifests) {
+      if (routes !== null && !routes.includes(manifest.event)) continue;
       const fixture = originalFixture === null ? resolve(dirname(file), manifest.fixture) : resolve(originalFixture);
       const built = buildTimedInput(manifest, { fixture, payloadBytes });
+      /** @type {any} */
       const result = {
         host: manifest.host ?? set.host, event: manifest.event, cwd: built.cwd,
         bytes: Buffer.byteLength(built.input), padField: built.padField, paddedBytes: built.paddedBytes,
@@ -44,18 +158,24 @@ async function main() {
       try {
         const event = normalizeHookEvent(manifest.harness, manifest.event, built.input, { invokingCwd: built.cwd });
         result.decoded = { kind: event.kind, cwd: event.cwd, identity: event.identity, facts: event.facts, private: event.private };
+        if (values.live) {
+          result.live = values.live.map((runDir) => compareLive({ runDir: resolve(runDir), manifest, timed: decodedOf(event),
+            version: /** @type {string} */ (values.version), normalizeHookEvent }));
+          if (!result.live.every((/** @type {any} */ item) => item.ok)) failed = true;
+        }
       } catch (error) {
         failed = true;
-        result.decoded = { error: { code: error.code ?? null, message: error.message } };
+        result.decoded = { error: { code: /** @type {any} */ (error).code ?? null, message: /** @type {Error} */ (error).message } };
       }
       results.push(result);
     }
   }
+  requireThat(results.length > 0, 'no manifest matched --route');
   process.stdout.write(`${JSON.stringify({ schema: 1, results }, null, 2)}\n`);
   return failed ? 1 : 0;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   try { process.exitCode = await main(); }
-  catch (error) { process.stderr.write(`decode.mjs: ${error.message}\n`); process.exitCode = 2; }
+  catch (error) { process.stderr.write(`decode.mjs: ${/** @type {Error} */ (error).message}\n`); process.exitCode = 2; }
 }

@@ -367,3 +367,109 @@ test('the mapping reports a declared candidate-only guard inside the candidate r
     assert.match(refused.stderr, /candidateOnly|candidate-only/);
   }
 });
+
+// Route verdicts and per-case mapping for the six other routes, driven through the real recorder by a
+// stand-in harness that selects hooks by matcher.
+const { fireHooks } = await import('./fixtures/hook-harness.mjs');
+const { SIX_ROUTES, livePayloads, sixRouteManifestSet, sixRouteSettings } = await import('./fixtures/six-routes.mjs');
+
+function routeRun(t, { side = 'baseline', mode = 'interactive', version = '2.1.335', cases = null, ignoreMatchers = false } = {}) {
+  const dir = scratch(t), source = join(dir, 'settings.json'), runDir = join(dir, `${side}-run`);
+  writeFileSync(source, JSON.stringify(sixRouteSettings()));
+  const prepared = invoke(dir, ['prepare', '--settings', source, '--output', runDir, '--side', side]);
+  assert.equal(prepared.status, 0, prepared.stderr);
+  writeJson(join(runDir, 'probe.json'), { side, sleep: 0, mode, program: 'routes' });
+  writeFileSync(join(runDir, 'claude-version.txt'), `${version} (Claude Code)\n`);
+  const live = livePayloads(join(runDir, 'work'));
+  for (const name of cases ?? Object.keys(live)) fireHooks(join(runDir, 'home/.claude/settings.json'), live[name], { ignoreMatchers });
+  return runDir;
+}
+const routeVerdict = (runDir, route, extra = []) => invoke(dirname(runDir), ['verdict', '--route', route, '--version', '2.1.335', '--mode', 'interactive', ...extra, runDir]);
+
+test('the route verdict passes every matcher case of the six routes, ask hook included', (t) => {
+  // Break caught: a verdict limited to SessionStart and Stop leaves these routes' selection unestablished.
+  const run = routeRun(t);
+  for (const route of SIX_ROUTES) {
+    const result = routeVerdict(run, route);
+    assert.equal(result.status, 0, `${route}: ${result.stderr || result.stdout}`);
+    assert.match(result.stdout, /ALL PASS/);
+  }
+  const pre = routeVerdict(run, 'PreToolUse').stdout;
+  assert.match(pre, /tool_name=AskUserQuestion expected \[0,1,2\] fired \{"0":1,"1":1,"2":1\} case AskUserQuestion PASS/);
+  assert.match(pre, /tool_name=Bash expected \[0,1\] fired \{"0":1,"1":1,"2":0\} case other PASS/);
+  assert.match(routeVerdict(run, 'Notification:idle_prompt').stdout, /notification_type=permission_prompt .*\(outside the route\) PASS/);
+});
+
+test('the route verdict leaves a case that was not shown unestablished', (t) => {
+  // Break caught: a run that never elicited AskUserQuestion or idle_prompt must not pass those cases.
+  const run = routeRun(t, { cases: ['prompt', 'bash', 'permission', 'failure', 'end'] });
+  const pre = routeVerdict(run, 'PreToolUse');
+  assert.equal(pre.status, 1);
+  assert.match(pre.stdout, /case AskUserQuestion: not shown FAIL/);
+  assert.match(pre.stdout, /case other: 1 invocations PASS/);
+  assert.equal(routeVerdict(run, 'Notification:idle_prompt').status, 1);
+  assert.equal(routeVerdict(run, 'Notification:permission_prompt').status, 0);
+});
+
+test('the route verdict fails an entry fired for another matcher\'s invocation', (t) => {
+  // Break caught: counting only the route's own case misses a hook the harness selects for the other matcher.
+  const run = routeRun(t, { ignoreMatchers: true });
+  for (const route of ['PreToolUse', 'Notification:idle_prompt', 'Notification:permission_prompt']) {
+    const result = routeVerdict(run, route);
+    assert.equal(result.status, 1, route);
+  }
+  assert.match(routeVerdict(run, 'PreToolUse').stdout, /tool_name=Bash expected \[0,1\] fired \{"0":1,"1":1,"2":1\} case other FAIL/);
+  assert.equal(routeVerdict(run, 'StopFailure').status, 0, 'an event without matchers is unaffected');
+});
+
+test('the route verdict fails a missing entry, another version and another mode', (t) => {
+  // Break caught: per-version and per-mode evidence must come from a run at that version and mode.
+  const run = routeRun(t);
+  assert.equal(routeVerdict(run, 'UserPromptSubmit', ['--version', '2.1.334']).status, 1);
+  const print = invoke(dirname(run), ['verdict', '--route', 'UserPromptSubmit', '--version', '2.1.335', '--mode', 'print', run]);
+  assert.equal(print.status, 1);
+  assert.match(print.stdout, /session mode interactive \(expected print\) FAIL/);
+  const log = readFileSync(join(run, 'selection.log'), 'utf8').split('\n').filter((line) => !line.startsWith('baseline UserPromptSubmit 1 '));
+  writeFileSync(join(run, 'selection.log'), log.join('\n'));
+  const missing = routeVerdict(run, 'UserPromptSubmit');
+  assert.equal(missing.status, 1);
+  assert.match(missing.stdout, /payload has no recorder start FAIL/);
+  assert.match(missing.stdout, /event=\* expected \[0,1\] fired \{"0":1,"1":0\}/);
+});
+
+test('the route timing verdict needs the short timeout logged for every timed-out invocation', (t) => {
+  // Break caught: a missing end record alone does not prove the harness applied turn-pause's 5 s timeout.
+  const run = routeRun(t, { cases: ['end'] });
+  const log = readFileSync(join(run, 'selection.log'), 'utf8').split('\n').filter((line) => !(line.startsWith('baseline SessionEnd 1 ') && line.includes(' end ')));
+  writeFileSync(join(run, 'selection.log'), log.join('\n'));
+  const refused = routeVerdict(run, 'SessionEnd', ['--sleep', '8']);
+  assert.equal(refused.status, 1);
+  assert.match(refused.stdout, /SessionEnd 1 timed out 0 of 1 times/);
+  writeFileSync(join(run, 'debug-1.log'), `[DEBUG] Hooks: SessionEnd ['/usr/bin/node' '/x/selection.mjs' 'record' '/run' 'baseline' 'SessionEnd' '1' '8'] timed out after 5000ms (5012ms)\n`);
+  const passed = routeVerdict(run, 'SessionEnd', ['--sleep', '8']);
+  assert.equal(passed.status, 0, passed.stdout);
+  assert.match(passed.stdout, /SessionEnd 1 timed out after 5000ms/);
+});
+
+test('the per-case mapping accounts for each route\'s timed branches and keeps the ask hook distinct', (t) => {
+  // Break caught: naming the ask hook `relay` or ignoring matcher cases credits an untimed hook to the binding.
+  const baseline = routeRun(t, { cases: [] }), candidate = routeRun(t, { side: 'candidate', cases: [] });
+  const manifest = join(dirname(baseline), 'six-manifest.json');
+  const set = sixRouteManifestSet();
+  writeJson(manifest, set);
+  for (const route of SIX_ROUTES.filter((item) => item !== 'PreToolUse')) {
+    const result = invoke(dirname(baseline), ['map', manifest, baseline, candidate, route]);
+    assert.equal(result.status, 0, `${route}: ${result.stderr || result.stdout}`);
+  }
+  const pre = invoke(dirname(baseline), ['map', manifest, baseline, candidate, 'PreToolUse']);
+  assert.equal(pre.status, 1);
+  assert.match(pre.stdout, /PreToolUse \[other\] baseline: .* -> branches relay=deployed-relay turn-pause=turn-pause PASS/);
+  assert.match(pre.stdout, /PreToolUse \[AskUserQuestion\] baseline: .*"name":"relay-ask".* FAIL/);
+  assert.match(pre.stdout, /SOME FAIL/);
+  const idle = invoke(dirname(baseline), ['map', manifest, baseline, candidate, 'Notification:idle_prompt']).stdout;
+  assert.match(idle, /\[idle_prompt\] baseline: entries \[\{"name":"relay","timeout":600,"matcher":"idle_prompt"/);
+  set.manifests[0].branches = set.manifests[0].branches.filter((branch) => branch.name !== 'turn-pause');
+  writeJson(manifest, set);
+  const lost = invoke(dirname(baseline), ['map', manifest, baseline, candidate, 'UserPromptSubmit']);
+  assert.equal(lost.status, 1, 'a selected native entry with no timed branch fails');
+});

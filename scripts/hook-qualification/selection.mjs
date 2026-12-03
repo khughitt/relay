@@ -1,17 +1,19 @@
 // @ts-check
 // Claude Code native hook selection probe and offline verdicts for latency-support evidence.
 //   node selection.mjs prepare --settings FILE --output NEW_RUN_DIR --side baseline|candidate [--sleep SEC]
-//   node selection.mjs run --settings FILE --output NEW_RUN_DIR --side baseline|candidate --mode interactive|print [--sleep SEC] [--claude PATH]
+//   node selection.mjs run --settings FILE --output NEW_RUN_DIR --side baseline|candidate --mode interactive|print [--program routes] [--sleep SEC] [--claude PATH]
 //   node selection.mjs verdict [--sleep SEC] RUN_DIR...
-//   node selection.mjs map MANIFEST_SET BASELINE_RUN CANDIDATE_RUN EVENT
-// The recorder subcommand is invoked by the harness, not by operators.
+//   node selection.mjs verdict --route ROUTE --version V --mode interactive|print [--sleep SEC] RUN_DIR...
+//   node selection.mjs map MANIFEST_SET BASELINE_RUN CANDIDATE_RUN ROUTE
+// The recorder subcommand is invoked by the harness, not by operators. Without --route, verdict judges the
+// SessionStart startup/resume and Stop runs of the default program; with it, one relay route per matcher case.
 import { createHash } from 'node:crypto';
 import { appendFileSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { candidateAddition } from './baseline.mjs';
-import { commandWords } from './hook-settings.mjs';
+import { caseOf, commandWords, entrySelects, matcherSelects, routeCases, routeOf } from './hook-settings.mjs';
 
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const quote = (value) => `'${String(value).replaceAll("'", "'\\''")}'`;
@@ -210,20 +212,25 @@ export function judgeSelection(runDirs, { sleep = 0 } = {}) {
   return { ok, reports };
 }
 
+// A relay `hook` command is the binding the manifest times; any other relay subcommand (the native ask hook)
+// is a distinct entry and never stands in for it.
 function entryName(expectedEntry) {
   const words = commandWords(expectedEntry.command);
-  return basename(words[0]) === 'node' && words.some((word) => basename(word) === 'relay.js') ? 'relay' : basename(words[0]);
+  const relay = words.findIndex((word) => basename(word) === 'relay.js');
+  if (basename(words[0]) !== 'node' || relay < 0) return basename(words[0]);
+  return words[relay + 1] === 'hook' ? 'relay' : `relay-${words[relay + 1] ?? 'bare'}`;
 }
 const same = (left, right) => JSON.stringify([...left].sort()) === JSON.stringify([...right].sort());
 
 export function mapSelection({ manifest, baselineRun, candidateRun, event }) {
   const set = readJson(manifest), route = (set.manifests ?? [set]).find((item) => item.event === event);
   requireThat(route, `${manifest}: no ${event} manifest`);
+  const native = routeOf(event);
   // A declared addition runs inside the candidate relay's own entry, so it adds no settings entry.
   const candidateOnly = candidateAddition(route);
-  const entries = (run) => (readJson(join(run, 'expected-entries.json'))[event] ?? []).map((item) => ({
+  const entries = (run) => (readJson(join(run, 'expected-entries.json'))[native.event] ?? []).map((item) => ({
     name: entryName(item), timeout: item.timeout ?? null, matcher: item.matcher ?? null, command: item.command }));
-  const baseline = entries(baselineRun), candidate = entries(candidateRun);
+  const baselineAll = entries(baselineRun), candidateAll = entries(candidateRun);
   const mapping = {};
   for (const branch of route.branches) {
     const name = branch.role === 'deployed-relay' ? 'relay' : branch.settingsEntry ?? branch.name.split('.')[0];
@@ -233,40 +240,195 @@ export function mapSelection({ manifest, baselineRun, candidateRun, event }) {
   const branchNames = new Set(route.branches.map((branch) => branch.name));
   const missingReplacements = (route.replacementMap ?? []).map((item) => item.baseline)
     .filter((name) => typeof name === 'string' && !name.includes(':') && !branchNames.has(name));
-  const baselineGood = same(baseline.map((entry) => entry.name), Object.keys(mapping)) && missingReplacements.length === 0;
-  const retainedGood = retained.every((name) => {
-    const before = baseline.filter((entry) => entry.name === name), after = candidate.filter((entry) => entry.name === name);
-    return before.length === 1 && after.length === 1
-      && ['command', 'matcher', 'timeout'].every((key) => isDeepStrictEqual(before[0][key], after[0][key]));
+  const unique = (list) => new Set(list.map((entry) => entry.command)).size === list.length;
+  // Every matcher case the binding has: each must select exactly the entries the timed branches account for.
+  const cases = routeCases(native, [...baselineAll, ...candidateAll]).map((item) => {
+    const baseline = baselineAll.filter((entry) => entrySelects(entry, item)), candidate = candidateAll.filter((entry) => entrySelects(entry, item));
+    const baselineGood = same(baseline.map((entry) => entry.name), Object.keys(mapping)) && missingReplacements.length === 0 && unique(baseline);
+    const retainedGood = retained.every((name) => {
+      const before = baseline.filter((entry) => entry.name === name), after = candidate.filter((entry) => entry.name === name);
+      return before.length === 1 && after.length === 1
+        && ['command', 'matcher', 'timeout'].every((key) => isDeepStrictEqual(before[0][key], after[0][key]));
+    });
+    const candidateGood = same(candidate.map((entry) => entry.name), ['relay', ...retained]) && retainedGood && unique(candidate);
+    return { case: item.name, ok: baselineGood && candidateGood,
+      baseline: { entries: baseline, mapping, ok: baselineGood },
+      candidate: { entries: candidate, expected: ['relay', ...retained], ok: candidateGood } };
   });
-  const candidateGood = same(candidate.map((entry) => entry.name), ['relay', ...retained]) && retainedGood;
-  return { ok: baselineGood && candidateGood, candidateOnly,
-    baseline: { entries: baseline, mapping, ok: baselineGood },
-    candidate: { entries: candidate, expected: ['relay', ...retained], ok: candidateGood } };
+  requireThat(cases.length > 0, `${event}: the binding has no matcher case`);
+  return { ok: cases.every((item) => item.ok), candidateOnly, cases };
 }
+
+const PAYLOAD_NAME = /^([A-Za-z][A-Za-z0-9:_]*)-(\d+)-(\d+)(?:-(\d+))?\.json$/;
+
+/**
+ * Judge one relay route's native selection per matcher case, at one harness version and session mode.
+ * Every invocation of the route's native event is checked against the entries its matcher value selects,
+ * so an entry fired for another matcher's invocation fails; every case of the route must be shown.
+ * @param {string[]} runDirs @param {{route: string, version: string, mode: string, sleep?: number}} options
+ */
+export function judgeRoute(runDirs, { route: routeKey, version, mode, sleep = 0 }) {
+  const route = routeOf(routeKey);
+  requireThat(typeof version === 'string' && version.length > 0, 'a route verdict needs --version');
+  requireThat(['interactive', 'print'].includes(mode), 'a route verdict needs --mode interactive or print');
+  const reports = [];
+  let ok = true;
+  for (const runDir of runDirs) {
+    const checks = [], fail = (/** @type {string} */ text) => { checks.push(`${text} FAIL`); ok = false; };
+    const probe = readJson(join(runDir, 'probe.json'));
+    const recorded = readFileSync(join(runDir, 'claude-version.txt'), 'utf8').trim().split(/\s+/)[0];
+    if (recorded !== version) fail(`harness version ${recorded} (expected ${version})`);
+    if (probe.mode !== mode) fail(`session mode ${probe.mode ?? 'unrecorded'} (expected ${mode})`);
+    const entries = readJson(join(runDir, 'expected-entries.json'))[route.event];
+    requireThat(Array.isArray(entries) && entries.length > 0, `${runDir}: expected entries lack ${route.event}`);
+    const cases = routeCases(route, entries);
+    const records = logs(runDir);
+    for (const record of records) if (!record.valid) fail(`invalid recorder record at ordinal ${record.ordinal}`);
+    const starts = records.filter((r) => r.valid && r.event === route.event && r.what === 'start');
+    const ends = records.filter((r) => r.valid && r.event === route.event && r.what === 'end');
+    const payloads = [];
+    for (const file of readdirSync(join(runDir, 'payloads'))) {
+      const match = PAYLOAD_NAME.exec(file);
+      if (!match || match[4] === undefined) { fail(`payload filename ${file} is not in the recorder's current format`); continue; }
+      if (match[1] !== route.event) continue;
+      const path = join(runDir, 'payloads', file);
+      payloads.push({ index: Number(match[2]), pid: Number(match[4]), value: readJson(path), bytes: readFileSync(path).byteLength });
+    }
+    const indices = new Set(entries.map((entry) => entry.index));
+    for (const item of [...starts, ...ends, ...payloads]) if (!indices.has(item.index)) fail(`${route.event} index ${item.index} is not an expected entry`);
+    // Pair each recorder start with the raw payload its own process wrote.
+    const invocations = [];
+    for (const start of starts) {
+      const own = payloads.filter((p) => p.index === start.index && p.pid === start.pid);
+      if (own.length !== 1) { fail(`${route.event} ${start.index} pid ${start.pid} has ${own.length} payloads`); continue; }
+      invocations.push({ start, payload: own[0] });
+    }
+    for (const payload of payloads) {
+      if (!starts.some((start) => start.index === payload.index && start.pid === payload.pid)) fail(`${route.event} ${payload.index} pid ${payload.pid} payload has no recorder start`);
+    }
+    const timesOut = (/** @type {any} */ entry) => sleep > 0 && entry.timeout !== undefined && entry.timeout !== null && entry.timeout < sleep;
+    const debug = readdirSync(runDir).filter((file) => /^debug-\d+\.log$/.test(file)).map((file) => readFileSync(join(runDir, file), 'utf8')).join('\n');
+    for (const { start } of invocations) {
+      const entry = entries.find((item) => item.index === start.index);
+      if (!entry) continue;
+      const own = ends.filter((end) => end.index === start.index && end.pid === start.pid).length;
+      if (own !== (timesOut(entry) ? 0 : 1)) fail(`${route.event} ${start.index} pid ${start.pid} has ${own} end records`);
+    }
+    for (const entry of entries.filter(timesOut)) {
+      const fired = starts.filter((start) => start.index === entry.index).length;
+      const evidence = `${[probe.side, route.event, entry.index, sleep].map(quote).join(' ')}] timed out after ${timeoutMilliseconds(entry.timeout)}ms`;
+      const logged = debug.split(evidence).length - 1;
+      if (fired > 0 && logged < fired) fail(`${route.event} ${entry.index} timed out ${logged} of ${fired} times in the debug logs`);
+      else if (fired > 0) checks.push(`${route.event} ${entry.index} timed out after ${timeoutMilliseconds(entry.timeout)}ms`);
+    }
+    // Group invocations by the matcher value they carried; each group fires exactly its selected entries.
+    const groups = new Map();
+    for (const invocation of invocations) {
+      const value = route.field === null ? '*' : invocation.payload.value?.[route.field];
+      const key = typeof value === 'string' ? value : `<${typeof value}>`;
+      (groups.get(key) ?? groups.set(key, []).get(key)).push(invocation);
+    }
+    const shown = new Map(cases.map((item) => [item.name, 0]));
+    for (const [value, group] of [...groups].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) {
+      const selected = entries.filter((entry) => route.field === null || matcherSelects(entry.matcher, value));
+      const counts = Object.fromEntries(entries.map((entry) => [entry.index, group.filter((item) => item.start.index === entry.index).length]));
+      const firings = selected.map((entry) => counts[entry.index]);
+      const good = selected.length > 0 && firings[0] > 0 && firings.every((count) => count === firings[0])
+        && entries.every((entry) => selected.includes(entry) || counts[entry.index] === 0)
+        && new Set(selected.map((entry) => entry.command)).size === selected.length;
+      const item = caseOf(route, cases, group[0].payload.value);
+      if (item && good) shown.set(item.name, shown.get(item.name) + firings[0]);
+      const line = `${route.event} ${route.field ?? 'event'}=${value} expected ${JSON.stringify(selected.map((entry) => entry.index))} fired ${JSON.stringify(counts)}${item ? ` case ${item.name}` : ' (outside the route)'}`;
+      if (good) checks.push(`${line} PASS`); else fail(line);
+    }
+    for (const [name, count] of shown) {
+      if (count > 0) checks.push(`case ${name}: ${count} invocations PASS`); else fail(`case ${name}: not shown`);
+    }
+    const shapes = invocations.filter((item) => caseOf(route, cases, item.payload.value)).map((item) => ({
+      case: caseOf(route, cases, item.payload.value)?.name, bytes: item.payload.bytes, keys: Object.keys(item.payload.value).sort() }));
+    reports.push({ runDir, version: recorded, mode: probe.mode ?? null, checks,
+      payloads: [...new Map(shapes.map((shape) => [JSON.stringify(shape), shape])).values()] });
+  }
+  return { ok, reports };
+}
+
+/**
+ * Stub reply and session programs for `run --program`. `routes` elicits the six other Claude routes in one
+ * startup session: UserPromptSubmit, PreToolUse for Bash and AskUserQuestion, Notification permission_prompt
+ * and idle_prompt, StopFailure (a 400 from the stub) and SessionEnd. Print mode cannot show a permission or
+ * idle prompt, so its Notification cases stay unshown and their verdicts fail.
+ */
+export const PROGRAMS = {
+  routes: {
+    replies: [
+      { tool: 'Bash', input: { command: 'true', description: 'selection probe' } },
+      { text: 'selection routes turn done' },
+      { tool: 'AskUserQuestion', input: { questions: [{ question: 'Which selection option?', header: 'Selection',
+        options: [{ label: 'First', description: 'the first option' }, { label: 'Second', description: 'the second option' }], multiSelect: false }] } },
+      { error: 400 },
+    ],
+    print: [{ prompt: 'selection routes: run the command' }, { prompt: 'selection routes: ask, then fail', resume: true, allowFailure: true }],
+    /** @param {any} ctx */
+    async interactive(ctx) {
+      await ctx.waitFor('prompt ready', ctx.has('for shortcuts'), 60000);
+      await ctx.submit('selection routes: run the command');
+      await ctx.waitFor('permission prompt', ctx.has('Do you want to proceed'), 90000);
+      await ctx.waitFor('permission_prompt payload', ctx.payload('Notification', { notification_type: 'permission_prompt' }), 60000);
+      await ctx.keys('Enter');
+      await ctx.waitFor('turn done', ctx.has('selection routes turn done'), 90000);
+      await ctx.waitFor('idle_prompt payload', ctx.payload('Notification', { notification_type: 'idle_prompt' }), 300000);
+      await ctx.waitFor('prompt ready', ctx.has('for shortcuts'), 120000);
+      await ctx.submit('selection routes: ask');
+      await ctx.waitFor('AskUserQuestion payload', ctx.payload('PreToolUse', { tool_name: 'AskUserQuestion' }), 90000);
+      await ctx.delay(2000);
+      await ctx.keys('Escape');
+      await ctx.waitFor('prompt ready', ctx.has('for shortcuts'), 120000);
+      await ctx.submit('selection routes: fail');
+      await ctx.waitFor('StopFailure payload', ctx.payload('StopFailure', {}), 120000);
+      await ctx.waitFor('prompt ready', ctx.has('for shortcuts'), 120000);
+    },
+  },
+};
 
 async function main() {
   const [command, ...argv] = process.argv.slice(2);
   if (command === 'record') { recordSelection(argv); return 0; }
   if (command === 'prepare' || command === 'run') {
     const { values } = parseArgs({ args: argv, options: { settings: { type: 'string' }, output: { type: 'string' }, side: { type: 'string' }, sleep: { type: 'string' },
-      ...(command === 'run' ? { mode: { type: 'string' }, claude: { type: 'string' } } : {}) } });
+      ...(command === 'run' ? { mode: { type: 'string' }, claude: { type: 'string' }, program: { type: 'string' } } : {}) } });
     requireThat(values.settings && values.output && values.side, `${command} needs --settings, --output and --side`);
-    const result = prepareSelection({ settings: resolve(values.settings), output: values.output, side: values.side, sleep: Number(values.sleep ?? 0) });
     if (command === 'run') {
       requireThat(['interactive', 'print'].includes(values.mode), 'run needs --mode interactive or print');
+      requireThat(values.program === undefined || Object.hasOwn(PROGRAMS, values.program), `unknown --program; choose from ${Object.keys(PROGRAMS).join(', ')}`);
+    }
+    const result = prepareSelection({ settings: resolve(values.settings), output: values.output, side: values.side, sleep: Number(values.sleep ?? 0) });
+    if (command === 'run') {
+      const program = values.program === undefined ? null : PROGRAMS[/** @type {keyof typeof PROGRAMS} */ (values.program)];
+      writeJson(join(result.runDir, 'probe.json'), { side: values.side, sleep: Number(values.sleep ?? 0), mode: values.mode, program: values.program ?? 'default' });
       const { runClaudeTurns } = await import('./live.mjs');
       await runClaudeTurns({ runDir: result.runDir, mode: values.mode, claude: values.claude, label: values.side,
-        replies: [{ text: 'selection first turn done' }, { text: 'selection resumed turn done' }, { text: 'unexpected third answer' }],
-        sleep: Number(values.sleep ?? 0) });
+        replies: program?.replies ?? [{ text: 'selection first turn done' }, { text: 'selection resumed turn done' }, { text: 'unexpected third answer' }],
+        ...(program ? { program } : {}), sleep: Number(values.sleep ?? 0) });
     }
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
     return 0;
   }
   if (command === 'verdict') {
-    const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: { sleep: { type: 'string' } } });
+    const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: {
+      sleep: { type: 'string' }, route: { type: 'string' }, version: { type: 'string' }, mode: { type: 'string' } } });
     requireThat(positionals.length > 0, 'verdict needs RUN_DIR...');
-    const report = judgeSelection(positionals.map((dir) => resolve(dir)), { sleep: Number(values.sleep ?? 0) });
+    const runDirs = positionals.map((dir) => resolve(dir)), sleep = Number(values.sleep ?? 0);
+    if (values.route !== undefined) {
+      const report = judgeRoute(runDirs, { route: values.route, version: values.version ?? '', mode: values.mode ?? '', sleep });
+      for (const run of report.reports) {
+        process.stdout.write(`${basename(run.runDir)} (${values.route}, ${run.version} ${run.mode}) | ${run.checks.join(' | ')}\n`);
+        process.stdout.write(`  payloads ${JSON.stringify(run.payloads)}\n`);
+      }
+      process.stdout.write(`${report.ok ? 'ALL PASS' : 'SOME FAIL'}\n`);
+      return report.ok ? 0 : 1;
+    }
+    requireThat(values.version === undefined && values.mode === undefined, '--version and --mode need --route');
+    const report = judgeSelection(runDirs, { sleep });
     for (const run of report.reports) {
       process.stdout.write(`${basename(run.runDir)} | ${run.checks.join(' | ')}\n`);
       process.stdout.write(`  SessionStart payloads ${JSON.stringify(run.payloads)}\n`);
@@ -275,13 +437,16 @@ async function main() {
     return report.ok ? 0 : 1;
   }
   if (command === 'map') {
-    requireThat(argv.length === 4, 'map needs MANIFEST_SET BASELINE_RUN CANDIDATE_RUN EVENT');
+    requireThat(argv.length === 4, 'map needs MANIFEST_SET BASELINE_RUN CANDIDATE_RUN ROUTE');
     const [manifest, baselineRun, candidateRun, event] = argv;
     const report = mapSelection({ manifest: resolve(manifest), baselineRun: resolve(baselineRun), candidateRun: resolve(candidateRun), event });
-    const mapping = Object.entries(report.baseline.mapping).map(([name, branches]) => `${name}=${branches.join(',')}`).join(' ');
-    process.stdout.write(`${event} baseline: entries ${JSON.stringify(report.baseline.entries)} -> branches ${mapping} ${report.baseline.ok ? 'PASS' : 'FAIL'}\n`);
-    process.stdout.write(`${event} candidate: entries ${JSON.stringify(report.candidate.entries)} -> candidate relay + retained ${JSON.stringify(report.candidate.expected)} ${report.candidate.ok ? 'PASS' : 'FAIL'}\n`);
+    for (const item of report.cases) {
+      const mapping = Object.entries(item.baseline.mapping).map(([name, branches]) => `${name}=${branches.join(',')}`).join(' ');
+      process.stdout.write(`${event} [${item.case}] baseline: entries ${JSON.stringify(item.baseline.entries)} -> branches ${mapping} ${item.baseline.ok ? 'PASS' : 'FAIL'}\n`);
+      process.stdout.write(`${event} [${item.case}] candidate: entries ${JSON.stringify(item.candidate.entries)} -> candidate relay + retained ${JSON.stringify(item.candidate.expected)} ${item.candidate.ok ? 'PASS' : 'FAIL'}\n`);
+    }
     if (report.candidateOnly !== null) process.stdout.write(`${event} candidate-only: ${report.candidateOnly} inside the candidate relay\n`);
+    process.stdout.write(`${report.ok ? 'ALL PASS' : 'SOME FAIL'}\n`);
     return report.ok ? 0 : 1;
   }
   throw new Error('expected prepare, run, verdict, map or record');
