@@ -499,17 +499,109 @@ harness, and explicit receipt and attributed answer at that binding.
 
 ### Route status
 
-Claude Code 2.1.331 SessionStart and Stop, interactive and print, for hq's donor-2 composition at relay v0.5.0 are the only qualified routes; qualification is not activation, which needs its own grant. The current rows, per harness version and session mode with each check's status and open owner, are recorded in the repository at `docs/evidence/hook-transport/route-status.json`:
+The committed evidence is one schema-2 record per harness in the repository at `docs/evidence/hook-transport/route-status.json`; the tables below are generated from it (`node scripts/hook-qualification/route-status.mjs write`), and each record's notes and evidence lines say what was run where. Qualified for their recorded compositions: Claude Code SessionStart and Stop at 2.1.331, interactive and print (hq's donor-2 composition at relay v0.5.0 `1f1c28da`), and UserPromptSubmit, both Notifications, StopFailure and SessionEnd at 2.1.335 interactive (the deployed v0.5.0 subscriber config `8b6b51ee`). PreToolUse at 2.1.335 is refused because its latency covers only the `other` case, not `AskUserQuestion`. At 2.1.335 in print mode the Notification cases cannot arise, and the delivery, reply and outer-failure cells stay `unknown` until print probes run. Qualification is not activation, which needs its own grant. Rows from the schema-1 matrix for Claude Code 2.1.325 and 2.1.323 and Codex name no composition, so their build entries match no installation; their contract cells still count as earlier observations for later versions. In the tables, `n/a` is not-applicable and a parenthesized task owns an open or failed cell.
 
-| Harness, version, mode | Installer routes | Status |
-| --- | --- | --- |
-| Claude Code 2.1.331, interactive | SessionStart, Stop (hq donor-2 composition, relay v0.5.0 `1f1c28da`) | Qualified (SessionStart and Stop). Policy equivalence passes in both modes: hq-a83688 passed every hq-owned policy, familiar is unchanged from the deployed relay line, and tasks-d41ccb's owner replay passed the claim guard and the halt notice. When SessionStart's cwd is missing or is a file, relay runs no subscriber, as `docs/api.md` (Subscriber commands) requires, so the halt notice's uncertainty text never reaches Claude; tasks-d41ccb confirmed that refusal and accepted it. No live Claude session has been seen sending such a cwd. The synthetic live probes pass delivery, native replies, the 10,000-character SessionStart context, Stop retry and outer failure. donor-2's full composition ran live with its real commands, with familiar's ownership proven. Two-host latency passes: Stop at a 20 s outer budget and SessionStart at 30 s (plan amendment 2); both deploy at 600 s. The hosts recorded 2.1.331 and 2.1.304, and each host's support conditions under design revision 7 are established. The live probes also pass on the other six installer routes. Their latency was measured at `aa56101`, a different relay commit, so revision 7 cannot support it here and their rows are not written; relay-83c40a owns their remeasure. |
-| Claude Code 2.1.331, print (`-p`) | SessionStart, Stop (hq donor-2 composition, relay v0.5.0 `1f1c28da`) | Qualified (SessionStart and Stop). Live delivery (the 10,000-character SessionStart context and the full donor-2 composition), Stop retry and outer failure pass. Latency passes on the same two-host measurement, supported under design revision 7 for each host at 2.1.331 in `-p` mode (hook selection, scheduling and input established in print mode). Policy equivalence passes for both on the same owner evidence as in interactive mode, including the halt notice's unusable-cwd refusal. |
-| Claude Code 2.1.325, interactive | SessionStart, UserPromptSubmit, PreToolUse, Notification:idle_prompt, Notification:permission_prompt, Stop, StopFailure, SessionEnd | Unqualified. Agent-driven live probes (a real interactive session against a local stub model) pass live delivery, native replies, the 10,000-character SessionStart context, Stop retry and outer failure on every route. On a timed-out or killed relay, Claude Code proceeds, so a guarded tool call runs. Latency is unknown at this version. The two-host result measured at `aa56101` cannot support it under design revision 7: it ran at a different relay commit, both hosts' deployments have since moved, and no live 2.1.325 payloads were recorded. Policy equivalence is open. SessionStart and Stop are not admitted at the 20 s measurement budget. |
-| Claude Code 2.1.323, interactive | SessionStart, UserPromptSubmit, PreToolUse, Notification:idle_prompt, Notification:permission_prompt, Stop, StopFailure, SessionEnd | Unqualified. Decode, native reply, failure and cleanup fixtures pass. Latency is unknown on the six measured routes (unavailable for SessionStart and Stop). The two-host results for UserPromptSubmit, PreToolUse, both Notifications, StopFailure and SessionEnd at a 20 s outer budget (measured at `aa56101`) are kept as the record, but design revision 7's conditions cannot be established for them: the fixtures ran at a different commit, both hosts' deployments have since changed, and no live 2.1.323 payloads exist. Live delivery, outer-failure, Stop retry and policy-equivalence proofs are open. SessionStart and Stop, with every native line migrated, are not admitted at the 20 s measurement budget and were not measured. |
-| Codex 0.172.0, interactive | SessionStart, SubagentStart, UserPromptSubmit, PreToolUse, PermissionRequest, Stop, SubagentStop, SessionEnd | Unqualified. Agent-driven live probes (a real TUI session against a local scripted model) pass live delivery and native replies on every route, and Stop and SubagentStop retry. Codex runs matching hooks in parallel (live scheduling probe), so latency is measurable and relay-2da1aa owns it. On an externally killed relay Codex proceeds and nothing survives. On its own hook timeout Codex kills relay's dispatcher and supervisor together and leaves running subscribers behind (Codex sends `SIGKILL` to the hook's whole process group, as relay-e200ec records), so cleanup and outer failure fail; relay-e200ec owns containment. Codex keeps 10,000 bytes of context, fewer than relay's 10,000 characters for non-ASCII text, so no row records a context limit; relay-afc909 owns it. Policy equivalence is open. |
-| Codex 0.168.0, interactive | SessionStart, SubagentStart, UserPromptSubmit, PreToolUse, PermissionRequest, Stop, SubagentStop, SessionEnd | Unqualified. No verified hook-handler scheduling evidence, so no latency measurement; SessionEnd's 3 s native cap admits at most one observer, of up to 50 ms. |
-| agy 1.5.7, interactive | generated outside relay | Unqualified; live facts open. |
+<!-- route-status:begin (generated by scripts/hook-qualification/route-status.mjs) -->
+| Harness | Version, mode | Route | selection | decode | nativeReply | liveDelivery | retryFlag | outerFailure |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Claude Code | 2.1.335, interactive (linux, 1f1c28da) | UserPromptSubmit (observer) | passed: all | passed | passed | passed | n/a | passed |
+| Claude Code | 2.1.335, interactive (linux, 1f1c28da) | PreToolUse (observer) | passed: AskUserQuestion, other | passed | passed | passed | n/a | passed |
+| Claude Code | 2.1.335, interactive (linux, 1f1c28da) | Notification:idle_prompt (observer) | passed: idle_prompt | passed | passed | passed | n/a | passed |
+| Claude Code | 2.1.335, interactive (linux, 1f1c28da) | Notification:permission_prompt (observer) | passed: permission_prompt | passed | passed | passed | n/a | passed |
+| Claude Code | 2.1.335, interactive (linux, 1f1c28da) | StopFailure (observer) | passed: all | passed | passed | passed | n/a | passed |
+| Claude Code | 2.1.335, interactive (linux, 1f1c28da) | SessionEnd (observer) | passed: all | passed | passed | passed | n/a | passed |
+| Claude Code | 2.1.335, print (linux, 1f1c28da) | UserPromptSubmit (observer) | passed: all | passed | unknown (relay-81fdf1) | unknown (relay-81fdf1) | n/a | unknown (relay-81fdf1) |
+| Claude Code | 2.1.335, print (linux, 1f1c28da) | PreToolUse (observer) | passed: other | unknown (relay-81fdf1) | unknown (relay-81fdf1) | unknown (relay-81fdf1) | n/a | unknown (relay-81fdf1) |
+| Claude Code | 2.1.335, print (linux, 1f1c28da) | Notification:idle_prompt (observer) | n/a | n/a | n/a | n/a | n/a | n/a |
+| Claude Code | 2.1.335, print (linux, 1f1c28da) | Notification:permission_prompt (observer) | n/a | n/a | n/a | n/a | n/a | n/a |
+| Claude Code | 2.1.335, print (linux, 1f1c28da) | StopFailure (observer) | passed: all | passed | unknown (relay-81fdf1) | unknown (relay-81fdf1) | n/a | unknown (relay-81fdf1) |
+| Claude Code | 2.1.335, print (linux, 1f1c28da) | SessionEnd (observer) | passed: all | passed | unknown (relay-81fdf1) | unknown (relay-81fdf1) | n/a | unknown (relay-81fdf1) |
+| Claude Code | 2.1.331, interactive (linux, 1f1c28da) | SessionStart (notice) | passed: startup, resume | passed | passed | passed | n/a | passed |
+| Claude Code | 2.1.331, interactive (linux, 1f1c28da) | SessionStart (observer) | passed: startup, resume | passed | passed | passed | n/a | passed |
+| Claude Code | 2.1.331, interactive (linux, 1f1c28da) | Stop (guard) | passed: all | passed | passed | passed | passed | passed |
+| Claude Code | 2.1.331, interactive (linux, 1f1c28da) | Stop (observer) | passed: all | passed | passed | passed | passed | passed |
+| Claude Code | 2.1.331, print (linux, 1f1c28da) | SessionStart (notice) | passed: startup, resume | passed | passed | passed | n/a | passed |
+| Claude Code | 2.1.331, print (linux, 1f1c28da) | SessionStart (observer) | passed: startup, resume | passed | passed | passed | n/a | passed |
+| Claude Code | 2.1.331, print (linux, 1f1c28da) | Stop (guard) | passed: all | passed | passed | passed | passed | passed |
+| Claude Code | 2.1.331, print (linux, 1f1c28da) | Stop (observer) | passed: all | passed | passed | passed | passed | passed |
+| Claude Code | 2.1.325, interactive (linux, aa56101b) | SessionStart (observer) | unknown (relay-81fdf1) | passed | passed | passed | n/a | passed |
+| Claude Code | 2.1.325, interactive (linux, aa56101b) | UserPromptSubmit (observer) | unknown (relay-81fdf1) | passed | passed | passed | n/a | passed |
+| Claude Code | 2.1.325, interactive (linux, aa56101b) | PreToolUse (observer) | unknown (relay-81fdf1) | passed | passed | passed | n/a | passed |
+| Claude Code | 2.1.325, interactive (linux, aa56101b) | Notification:idle_prompt (observer) | unknown (relay-81fdf1) | passed | passed | passed | n/a | passed |
+| Claude Code | 2.1.325, interactive (linux, aa56101b) | Notification:permission_prompt (observer) | unknown (relay-81fdf1) | passed | passed | passed | n/a | passed |
+| Claude Code | 2.1.325, interactive (linux, aa56101b) | Stop (observer) | unknown (relay-81fdf1) | passed | passed | passed | passed | passed |
+| Claude Code | 2.1.325, interactive (linux, aa56101b) | StopFailure (observer) | unknown (relay-81fdf1) | passed | passed | passed | n/a | passed |
+| Claude Code | 2.1.325, interactive (linux, aa56101b) | SessionEnd (observer) | unknown (relay-81fdf1) | passed | passed | passed | n/a | passed |
+| Claude Code | 2.1.323, interactive (linux, 16cf7dae) | SessionStart (observer) | unknown (relay-81fdf1) | passed | passed | unknown (relay-d487c1) | n/a | unknown (relay-d487c1) |
+| Claude Code | 2.1.323, interactive (linux, 16cf7dae) | UserPromptSubmit (observer) | unknown (relay-81fdf1) | passed | passed | unknown (relay-d487c1) | n/a | unknown (relay-d487c1) |
+| Claude Code | 2.1.323, interactive (linux, 16cf7dae) | PreToolUse (observer) | unknown (relay-81fdf1) | passed | passed | unknown (relay-d487c1) | n/a | unknown (relay-d487c1) |
+| Claude Code | 2.1.323, interactive (linux, 16cf7dae) | Notification:idle_prompt (observer) | unknown (relay-81fdf1) | passed | passed | unknown (relay-d487c1) | n/a | unknown (relay-d487c1) |
+| Claude Code | 2.1.323, interactive (linux, 16cf7dae) | Notification:permission_prompt (observer) | unknown (relay-81fdf1) | passed | passed | unknown (relay-d487c1) | n/a | unknown (relay-d487c1) |
+| Claude Code | 2.1.323, interactive (linux, 16cf7dae) | Stop (observer) | unknown (relay-81fdf1) | passed | passed | unknown (relay-d487c1) | unknown (relay-d487c1) | unknown (relay-d487c1) |
+| Claude Code | 2.1.323, interactive (linux, 16cf7dae) | StopFailure (observer) | unknown (relay-81fdf1) | passed | passed | unknown (relay-d487c1) | n/a | unknown (relay-d487c1) |
+| Claude Code | 2.1.323, interactive (linux, 16cf7dae) | SessionEnd (observer) | unknown (relay-81fdf1) | passed | passed | unknown (relay-d487c1) | n/a | unknown (relay-d487c1) |
+| Codex | 0.172.0, interactive (linux, b66a180a) | SessionStart (observer) | unknown (relay-b3dc99) | passed | passed | passed | n/a | drift (relay-e200ec) |
+| Codex | 0.172.0, interactive (linux, b66a180a) | SubagentStart (observer) | unknown (relay-b3dc99) | passed | passed | passed | n/a | drift (relay-e200ec) |
+| Codex | 0.172.0, interactive (linux, b66a180a) | UserPromptSubmit (observer) | unknown (relay-b3dc99) | passed | passed | passed | n/a | drift (relay-e200ec) |
+| Codex | 0.172.0, interactive (linux, b66a180a) | PreToolUse (observer) | unknown (relay-b3dc99) | passed | passed | passed | n/a | drift (relay-e200ec) |
+| Codex | 0.172.0, interactive (linux, b66a180a) | PermissionRequest (observer) | unknown (relay-b3dc99) | passed | passed | passed | n/a | drift (relay-e200ec) |
+| Codex | 0.172.0, interactive (linux, b66a180a) | Stop (observer) | unknown (relay-b3dc99) | passed | passed | passed | passed | drift (relay-e200ec) |
+| Codex | 0.172.0, interactive (linux, b66a180a) | SubagentStop (observer) | unknown (relay-b3dc99) | passed | passed | passed | passed | drift (relay-e200ec) |
+| Codex | 0.172.0, interactive (linux, b66a180a) | SessionEnd (observer) | unknown (relay-b3dc99) | passed | passed | passed | n/a | unknown (relay-e200ec) |
+| Codex | 0.168.0, interactive (linux, 16cf7dae) | SessionStart (observer) | unknown (relay-b3dc99) | passed | passed | unknown (relay-d487c1) | n/a | unknown (relay-d487c1) |
+| Codex | 0.168.0, interactive (linux, 16cf7dae) | SubagentStart (observer) | unknown (relay-b3dc99) | passed | passed | unknown (relay-d487c1) | n/a | unknown (relay-d487c1) |
+| Codex | 0.168.0, interactive (linux, 16cf7dae) | UserPromptSubmit (observer) | unknown (relay-b3dc99) | passed | passed | unknown (relay-d487c1) | n/a | unknown (relay-d487c1) |
+| Codex | 0.168.0, interactive (linux, 16cf7dae) | PreToolUse (observer) | unknown (relay-b3dc99) | passed | passed | unknown (relay-d487c1) | n/a | unknown (relay-d487c1) |
+| Codex | 0.168.0, interactive (linux, 16cf7dae) | PermissionRequest (observer) | unknown (relay-b3dc99) | passed | passed | unknown (relay-d487c1) | n/a | unknown (relay-d487c1) |
+| Codex | 0.168.0, interactive (linux, 16cf7dae) | Stop (observer) | unknown (relay-b3dc99) | passed | passed | unknown (relay-d487c1) | unknown (relay-d487c1) | unknown (relay-d487c1) |
+| Codex | 0.168.0, interactive (linux, 16cf7dae) | SubagentStop (observer) | unknown (relay-b3dc99) | passed | passed | unknown (relay-d487c1) | unknown (relay-d487c1) | unknown (relay-d487c1) |
+| Codex | 0.168.0, interactive (linux, 16cf7dae) | SessionEnd (observer) | unknown (relay-b3dc99) | passed | passed | unknown (relay-d487c1) | n/a | unknown (relay-d487c1) |
+
+| Harness | Relay commit, config | Route, outer budget | Latency cases | failure | cleanup | latency | policyEquivalence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Claude Code | `1f1c28da`, `8b6b51ee` (linux) | UserPromptSubmit (observer), 600 s | all | passed | passed | passed | passed |
+| Claude Code | `1f1c28da`, `8b6b51ee` (linux) | PreToolUse (observer), 600 s | other | passed | passed | passed | passed |
+| Claude Code | `1f1c28da`, `8b6b51ee` (linux) | Notification:idle_prompt (observer), 600 s | idle_prompt | passed | passed | passed | passed |
+| Claude Code | `1f1c28da`, `8b6b51ee` (linux) | Notification:permission_prompt (observer), 600 s | permission_prompt | passed | passed | passed | passed |
+| Claude Code | `1f1c28da`, `8b6b51ee` (linux) | StopFailure (observer), 600 s | all | passed | passed | passed | passed |
+| Claude Code | `1f1c28da`, `8b6b51ee` (linux) | SessionEnd (observer), 60 s | all | passed | passed | passed | passed |
+| Claude Code | `1f1c28da`, `19b427ac` (linux) | SessionStart (notice), 600 s | startup, resume | passed | passed | passed | passed |
+| Claude Code | `1f1c28da`, `19b427ac` (linux) | SessionStart (observer), 600 s | startup, resume | passed | passed | passed | passed |
+| Claude Code | `1f1c28da`, `19b427ac` (linux) | Stop (guard), 600 s | all | passed | passed | passed | passed |
+| Claude Code | `1f1c28da`, `19b427ac` (linux) | Stop (observer), 600 s | all | passed | passed | passed | passed |
+| Claude Code | `16cf7dae`, no composition (linux) | SessionStart (observer), 600 s | none | passed | passed | unavailable (relay-d487c1) | unknown (hq-a83688) |
+| Claude Code | `16cf7dae`, no composition (linux) | UserPromptSubmit (observer), 600 s | none | passed | passed | unknown (relay-d487c1) | unknown (hq-a83688) |
+| Claude Code | `16cf7dae`, no composition (linux) | PreToolUse (observer), 600 s | none | passed | passed | unknown (relay-d487c1) | unknown (hq-a83688) |
+| Claude Code | `16cf7dae`, no composition (linux) | Notification:idle_prompt (observer), 600 s | none | passed | passed | unknown (relay-d487c1) | unknown (hq-a83688) |
+| Claude Code | `16cf7dae`, no composition (linux) | Notification:permission_prompt (observer), 600 s | none | passed | passed | unknown (relay-d487c1) | unknown (hq-a83688) |
+| Claude Code | `16cf7dae`, no composition (linux) | Stop (observer), 600 s | none | passed | passed | unavailable (relay-d487c1) | unknown (tasks-e67608) |
+| Claude Code | `16cf7dae`, no composition (linux) | StopFailure (observer), 600 s | none | passed | passed | unknown (relay-d487c1) | unknown (hq-a83688) |
+| Claude Code | `16cf7dae`, no composition (linux) | SessionEnd (observer), 60 s | none | passed | passed | unknown (relay-d487c1) | unknown (hq-a83688) |
+| Claude Code | `16cf7dae`, no composition (linux) | SessionStart (observer), 600 s | none | passed | passed | unavailable (relay-d487c1) | unknown (hq-a83688) |
+| Claude Code | `16cf7dae`, no composition (linux) | UserPromptSubmit (observer), 600 s | none | passed | passed | unknown (relay-d487c1) | unknown (hq-a83688) |
+| Claude Code | `16cf7dae`, no composition (linux) | PreToolUse (observer), 600 s | none | passed | passed | unknown (relay-d487c1) | unknown (hq-a83688) |
+| Claude Code | `16cf7dae`, no composition (linux) | Notification:idle_prompt (observer), 600 s | none | passed | passed | unknown (relay-d487c1) | unknown (hq-a83688) |
+| Claude Code | `16cf7dae`, no composition (linux) | Notification:permission_prompt (observer), 600 s | none | passed | passed | unknown (relay-d487c1) | unknown (hq-a83688) |
+| Claude Code | `16cf7dae`, no composition (linux) | Stop (observer), 600 s | none | passed | passed | unavailable (relay-d487c1) | unknown (tasks-e67608) |
+| Claude Code | `16cf7dae`, no composition (linux) | StopFailure (observer), 600 s | none | passed | passed | unknown (relay-d487c1) | unknown (hq-a83688) |
+| Claude Code | `16cf7dae`, no composition (linux) | SessionEnd (observer), 60 s | none | passed | passed | unknown (relay-d487c1) | unknown (hq-a83688) |
+| Codex | `0cfaaa42`, no composition (linux) | SessionStart (observer), 600 s | none | passed | unsupported (relay-e200ec) | unknown (relay-2da1aa) | unknown (hq-a83688) |
+| Codex | `0cfaaa42`, no composition (linux) | SubagentStart (observer), 600 s | none | passed | unsupported (relay-e200ec) | unknown (relay-2da1aa) | unknown (hq-a83688) |
+| Codex | `0cfaaa42`, no composition (linux) | UserPromptSubmit (observer), 600 s | none | passed | unsupported (relay-e200ec) | unknown (relay-2da1aa) | unknown (hq-a83688) |
+| Codex | `0cfaaa42`, no composition (linux) | PreToolUse (observer), 600 s | none | passed | unsupported (relay-e200ec) | unknown (relay-2da1aa) | unknown (hq-a83688) |
+| Codex | `0cfaaa42`, no composition (linux) | PermissionRequest (observer), 600 s | none | passed | unsupported (relay-e200ec) | unknown (relay-2da1aa) | unknown (hq-a83688) |
+| Codex | `0cfaaa42`, no composition (linux) | Stop (observer), 600 s | none | passed | unsupported (relay-e200ec) | unknown (relay-2da1aa) | unknown (hq-a83688) |
+| Codex | `0cfaaa42`, no composition (linux) | SubagentStop (observer), 600 s | none | passed | unsupported (relay-e200ec) | unknown (relay-2da1aa) | unknown (hq-a83688) |
+| Codex | `0cfaaa42`, no composition (linux) | SessionEnd (observer), 3 s | none | passed | passed | unknown (relay-2da1aa) | unknown (hq-a83688) |
+| Codex | `16cf7dae`, no composition (linux) | SessionStart (observer), 600 s | none | passed | passed | unavailable (relay-d487c1) | unknown (hq-a83688) |
+| Codex | `16cf7dae`, no composition (linux) | SubagentStart (observer), 600 s | none | passed | passed | unavailable (relay-d487c1) | unknown (hq-a83688) |
+| Codex | `16cf7dae`, no composition (linux) | UserPromptSubmit (observer), 600 s | none | passed | passed | unavailable (relay-d487c1) | unknown (hq-a83688) |
+| Codex | `16cf7dae`, no composition (linux) | PreToolUse (observer), 600 s | none | passed | passed | unavailable (relay-d487c1) | unknown (hq-a83688) |
+| Codex | `16cf7dae`, no composition (linux) | PermissionRequest (observer), 600 s | none | passed | passed | unavailable (relay-d487c1) | unknown (hq-a83688) |
+| Codex | `16cf7dae`, no composition (linux) | Stop (observer), 600 s | none | passed | passed | unavailable (relay-d487c1) | unknown (tasks-e67608) |
+| Codex | `16cf7dae`, no composition (linux) | SubagentStop (observer), 600 s | none | passed | passed | unavailable (relay-d487c1) | unknown (tasks-e67608) |
+| Codex | `16cf7dae`, no composition (linux) | SessionEnd (observer), 3 s | none | passed | passed | unavailable (relay-d487c1) | unknown (hq-a83688) |
+<!-- route-status:end -->
 
 Claude Code `PostToolUse` and `PostToolUseFailure` and Codex `PostToolUse` stay native hooks: relay keeps their decoders, but their native-only latency delta exceeded the warm bound. Claude Code `SubagentStart`, `SubagentStop`, `PreCompact`, `PostCompact` and `PostModelSwitch` have decoders and no installer binding. Native hook lines stay in place until their route qualifies and their policy owner's equivalence replay passes.
 
