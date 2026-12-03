@@ -364,22 +364,35 @@ export function requiredRoutes({ harness, subscribers, bindings }) {
 }
 
 /**
+ * Every named route must qualify for this installation against a merged record
+ * (mergeQualification over the committed record and the host store's observations). For a
+ * consumer that names its routes itself, for example from another relay runtime's
+ * requiredRoutes. One warning per route admitted on a carried check, naming each check's source
+ * version and date.
+ * @param {{harness: string, qualification: import("../types.js").MergedQualification, routes: {event: string, role: string, outerMs: number}[],
+ *   target: import("../types.js").QualificationTarget|undefined}} options
+ * @returns {{routes: ReturnType<typeof qualifyBinding>[], warnings: string[]}}
+ */
+export function qualifyRoutes({ harness, qualification, routes, target }) {
+  if (!target) throw relayError('INVALID_CONFIG', 'qualifying routes needs the installation identity');
+  if (qualification.harness !== harness) unqualified(`qualification is for ${qualification.harness}, the installation is ${harness}`);
+  const admitted = routes.map((route) => qualifyBinding(qualification, route, target));
+  const warnings = admitted.flatMap((route) => {
+    const carried = Object.entries(route.checks).filter(([, check]) => check.provenance === 'carried');
+    if (!carried.length) return [];
+    return [`route (${harness},${route.event},${route.role},${route.outerMs}) at ${harness} ${target.version} ${target.mode} is admitted on carried evidence: ${carried.map(([check, { from }]) => `${check} from ${from.version} (${from.at})`).join(', ')}; the contract probe has not observed these checks at this version`];
+  });
+  return { routes: admitted, warnings };
+}
+
+/**
  * Every route the selected bindings install must qualify for this installation, against the
- * committed record merged with the host store's observations. One warning per route admitted on
- * a carried check, naming each check's source version and date.
+ * committed record merged with the host store's observations: requiredRoutes, then qualifyRoutes.
  * @param {{harness: string, subscribers: import("../types.js").Subscribers, bindings: import("../types.js").Binding[],
  *   qualification: import("../types.js").HookQualification|null, observations?: import("../types.js").ContractBlock[], target: import("../types.js").QualificationTarget|undefined}} options
  */
 export function qualifyInstall({ harness, subscribers, bindings, qualification, observations = [], target }) {
   if (qualification === null) unqualified(`installing ${harness} hook routes needs a HookQualification record (--qualification); static encoder support is not route proof`);
-  if (!target) throw relayError('INVALID_CONFIG', 'qualifying routes needs the installation identity');
-  if (qualification.harness !== harness) unqualified(`qualification is for ${qualification.harness}, the installation is ${harness}`);
-  const merged = mergeQualification(qualification, observations);
-  const routes = requiredRoutes({ harness, subscribers, bindings }).map((route) => qualifyBinding(merged, route, target));
-  const warnings = routes.flatMap((route) => {
-    const carried = Object.entries(route.checks).filter(([, check]) => check.provenance === 'carried');
-    if (!carried.length) return [];
-    return [`route (${harness},${route.event},${route.role},${route.outerMs}) at ${harness} ${target.version} ${target.mode} is admitted on carried evidence: ${carried.map(([check, { from }]) => `${check} from ${from.version} (${from.at})`).join(', ')}; the contract probe has not observed these checks at this version`];
-  });
+  const { routes, warnings } = qualifyRoutes({ harness, qualification: mergeQualification(qualification, observations), routes: requiredRoutes({ harness, subscribers, bindings }), target });
   return { events: bindings.map((binding) => binding.event), routes, warnings };
 }

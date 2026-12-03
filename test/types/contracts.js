@@ -5,6 +5,7 @@ import { validateMessage, checkAnswer } from '../../src/interaction/message.js';
 import { createEntry } from '../../src/interaction/lifecycle.js';
 import { nativeAnswers } from '../../src/routes/claude-code.js';
 import { connectSocket } from '../../src/serve/client.js';
+import { qualifyRoutes } from '../../src/install/qualification.js';
 
 const handle = validateHandle({ platform: 'linux', host: 'host', bootId: null, pid: 1, start: '0' });
 /** @type {import('../../src/types.js').Handle} */
@@ -134,3 +135,13 @@ const schemaOne = { schema: 1, harness: 'claude-code', build: [], contract: [] }
 /** @type {import('../../src/types.js').ResolvedCheck} */
 // @ts-expect-error An admitted check is passed or not-applicable, never drift.
 const resolvedDrift = { status: 'drift', provenance: 'observed', from: { version: '2.1.335', at: '2026-12-03' } };
+
+const routeTarget = { harness: 'claude-code', version: '2.1.335', mode: 'interactive', platform: 'linux', relayCommit: null, configDigest: 'b'.repeat(64) };
+/** @type {import('../../src/types.js').MergedQualification} */
+const merged = { harness: 'claude-code', build: [], cells: [] };
+/** @type {{routes: unknown[], warnings: string[]}} */
+const admittedRoutes = qualifyRoutes({ harness: 'claude-code', qualification: merged, routes: [{ event: 'Stop', role: 'guard', outerMs: 600000 }], target: routeTarget });
+// @ts-expect-error qualifyRoutes takes the merged record (mergeQualification), never the committed one.
+qualifyRoutes({ harness: 'claude-code', qualification: schemaOne, routes: [], target: routeTarget });
+// @ts-expect-error A route names its outer budget, as requiredRoutes returns it.
+qualifyRoutes({ harness: 'claude-code', qualification: merged, routes: [{ event: 'Stop', role: 'guard' }], target: routeTarget });

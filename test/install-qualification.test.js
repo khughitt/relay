@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { validateSubscribers } from '../src/subscribers.js';
 import { bindingsFor, planHooks, selectBindings } from '../src/install/hooks.js';
-import { mergeQualification, parseQualification, qualifyBinding, qualifyInstall } from '../src/install/qualification.js';
+import { mergeQualification, parseQualification, qualifyBinding, qualifyInstall, qualifyRoutes, requiredRoutes } from '../src/install/qualification.js';
 import { planClaudeCode } from '../src/install/claude-code.js';
 import { planCodex } from '../src/install/codex.js';
 import { pairDigests, relayPairs } from '../src/install/pair.js';
@@ -81,6 +81,22 @@ test('the Codex planner gates its bindings the same way', () => {
   assert.match(warnings[0], /at codex 0\.168\.0 interactive is admitted on carried evidence: selection from 0\.167\.2/);
   assert.throws(() => planCodex({ target: '/codex/hooks.json', text: '{"hooks":{}}', relayBin: NEXT.relay, nodeBin: NEXT.node, subscribersPath: NEXT.subscribers,
     subscribers: subscribers(), qualification, identity: target({ harness: 'codex', version: '0.166.0' }) }), { code: 'UNQUALIFIED_ROUTE', message: /unknown at 0\.166\.0/ });
+});
+
+test('qualifyRoutes admits routes a consumer names itself, with the same routes and carried warnings as qualifyInstall', () => {
+  const config = subscribers(), bindings = selectBindings('claude-code', ['UserPromptSubmit', 'SessionEnd']);
+  const routes = requiredRoutes({ harness: 'claude-code', subscribers: config, bindings });
+  const qualification = parseQualification(JSON.stringify(doc(routes, { version: '2.1.321' })));
+  const install = qualifyInstall({ harness: 'claude-code', subscribers: config, bindings, qualification, target: target() });
+  const merged = mergeQualification(qualification, []);
+  const named = qualifyRoutes({ harness: 'claude-code', qualification: merged, routes, target: target() });
+  assert.deepEqual(named, { routes: install.routes, warnings: install.warnings });
+  assert.equal(named.warnings.length, 2);
+  assert.match(named.warnings[0], /^route \(claude-code,UserPromptSubmit,registry,600000\) at claude-code 2\.1\.322 interactive is admitted on carried evidence: selection from 2\.1\.321/);
+  assert.deepEqual(qualifyRoutes({ harness: 'claude-code', qualification: merged, routes: [], target: target() }), { routes: [], warnings: [] });
+  assert.throws(() => qualifyRoutes({ harness: 'claude-code', qualification: merged, routes, target: target({ version: '2.1.320' }) }), { code: 'UNQUALIFIED_ROUTE', message: /unknown at 2\.1\.320/ });
+  assert.throws(() => qualifyRoutes({ harness: 'codex', qualification: merged, routes, target: target({ harness: 'codex' }) }), { code: 'UNQUALIFIED_ROUTE', message: /qualification is for claude-code/ });
+  assert.throws(() => qualifyRoutes({ harness: 'claude-code', qualification: merged, routes, target: undefined }), { code: 'INVALID_CONFIG' });
 });
 
 test('the shipped qualification fixture is a valid schema-2 contract with owned gaps', () => {

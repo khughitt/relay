@@ -42,7 +42,7 @@ const identities = JSON.parse(await readFile(new URL(import.meta.resolve('relay/
 assert.ok(Array.isArray(identities)); assert.ok(identities.some(item => item.expect?.status === 'resolved'));
 // The HookQualification validator and its fixture contract, for a settings generator outside relay.
 assert.deepEqual(Object.keys(qualification).sort(), ['BUILD_CHECKS', 'BUILD_STATUSES', 'CONTRACT_CHECKS', 'CONTRACT_STATUSES', 'QUALIFICATION_CHECKS', 'QUALIFICATION_ROLES',
-  'applicableChecks', 'compareVersions', 'mergeQualification', 'parseContractBlock', 'parseQualification', 'qualifyBinding', 'qualifyInstall', 'requiredRoutes', 'validateQualification']);
+  'applicableChecks', 'compareVersions', 'mergeQualification', 'parseContractBlock', 'parseQualification', 'qualifyBinding', 'qualifyInstall', 'qualifyRoutes', 'requiredRoutes', 'validateQualification']);
 const contract = qualification.parseQualification(await readFile(new URL(import.meta.resolve('relay/fixtures/hook-qualification.json')), 'utf8'));
 assert.equal(contract.schema, 2); assert.ok(contract.build.length > 0 && contract.contract.length > 0);
 // The host contract store's reader, for hq's per-mode admission check.
