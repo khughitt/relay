@@ -14,7 +14,8 @@ Package `"relay"` exports (`package.json`):
 - `./fixtures/handles.json` (`./test/fixtures/handles.json`): portable process-handle schema fixtures.
 - `./fixtures/ancestry.json` (`./test/fixtures/ancestry.json`): portable process-ancestry fixtures.
 - `./fixtures/whoami.json` (`./test/fixtures/whoami.json`): portable calling-session conformance cases.
-- `./qualification` (`./src/install/qualification.js`): the HookQualification validator (`parseQualification`, `qualificationRows`, `qualifyBinding`, `qualifyInstall`, `requiredRoutes`, `applicableChecks`, and the `QUALIFICATION_CHECKS`, `QUALIFICATION_STATUSES` and `QUALIFICATION_ROLES` constants), for a settings generator outside relay ([adapters.md](adapters.md#route-qualification)).
+- `./qualification` (`./src/install/qualification.js`): the schema-2 HookQualification record and route admission, for a settings generator or preflight outside relay ([Route qualification exports](#route-qualification-exports); [adapters.md](adapters.md#route-qualification)).
+- `./qualification/store` (`./src/qualification/index.js`): the host contract store's reader and writers ([Route qualification exports](#route-qualification-exports)).
 - `./fixtures/hook-qualification.json` (`./test/fixtures/hook-qualification.json`): a valid agy HookQualification record whose unproven checks carry open owners; its routes do not qualify.
 
 Companion reference documents:
@@ -207,6 +208,66 @@ Each supervisor keeps one private ownership record, `$STATE/children/<nonce>.jso
 
 The supported subscriber model excludes `setsid`/`setpgid`, daemonizing, service-manager or IPC launches and attacks on the supervisor: process groups cannot contain a descendant that leaves its group, and the tests prove only the supported model.
 
+### Route qualification exports
+
+`relay/qualification` validates the schema-2 HookQualification record and admits routes against it; the record, the merge and the admission rules are in [adapters.md](adapters.md#route-qualification). Every refusal is an `Error` with `code` `INVALID_QUALIFICATION` (the record or a block is invalid) or `UNQUALIFIED_ROUTE` (a route lacks proof; the message names the route and the missing proof).
+
+```ts
+type Role = 'guard' | 'notice' | 'observer' | 'registry';
+type Route = { event: string; role: Role; outerMs: number };          // event: a binding name (SessionStart, Notification:idle_prompt)
+type QualificationTarget = { harness: string; version: string;        // the installed harness version
+  mode: string; platform: string;                                      // the explicit session mode; process.platform
+  relayCommit: string | null; configDigest: string };                  // the installed relay's commit; sha256 of the subscriber file
+type MergedQualification = { harness: string; build: BuildEntry[]; cells: ContractObservation[] };
+type ResolvedCheck = { status: 'passed' | 'not-applicable'; provenance: 'observed' | 'carried'; from: { version: string; at: string } };
+type AdmittedRoute = Route & { contextLimit: number | null; checks: Record<string, ResolvedCheck> };
+
+parseQualification(text: string): HookQualification;                  // JSON text; refuses schema 1 with its migration
+validateQualification(value: unknown): HookQualification;
+parseContractBlock(harness: string, value: unknown, where?: string): ContractBlock;
+mergeQualification(record: HookQualification, observations: ContractBlock[]): MergedQualification;
+requiredRoutes(options: { harness: string; subscribers: Subscribers; bindings: Binding[] }): Route[];
+qualifyRoutes(options: { harness: string; qualification: MergedQualification; routes: Route[];
+  target: QualificationTarget }): { routes: AdmittedRoute[]; warnings: string[] };
+qualifyInstall(options: { harness: string; subscribers: Subscribers; bindings: Binding[];
+  qualification: HookQualification | null; observations?: ContractBlock[];
+  target: QualificationTarget }): { events: string[]; routes: AdmittedRoute[]; warnings: string[] };
+qualifyBinding(merged: MergedQualification, route: Route, target: QualificationTarget): AdmittedRoute;
+applicableChecks(harness: string, route: { event: string; role: string }): string[];
+compareVersions(a: string, b: string): number;                         // dotted decimal, segment by segment; negative when a is earlier
+// BUILD_CHECKS, CONTRACT_CHECKS, QUALIFICATION_CHECKS, BUILD_STATUSES, CONTRACT_STATUSES, QUALIFICATION_ROLES: frozen string arrays
+```
+
+`qualifyInstall` is `requiredRoutes` followed by `qualifyRoutes` over `mergeQualification(qualification, observations)`; a `null` qualification refuses with `UNQUALIFIED_ROUTE`. `qualifyRoutes` serves a consumer that names its routes itself, for example routes another relay runtime's `requiredRoutes` returned: it takes the merged record, refuses a missing target (`INVALID_CONFIG`) or a record for another harness, admits every route or throws on the first that fails, and returns one warning per route admitted on a carried check, the same text `relay install` prints. A consumer builds the merged record from the committed record and the host store:
+
+```js
+import { mergeQualification, parseQualification, qualifyRoutes } from 'relay/qualification';
+import { readContractObservations, storePath } from 'relay/qualification/store';
+const merged = mergeQualification(parseQualification(recordText), await readContractObservations(storePath(harness), harness));
+const { routes, warnings } = qualifyRoutes({ harness, qualification: merged, routes: named, target });
+```
+
+`relay/qualification/store` reads and writes the host contract store: one JSON file per harness at `storePath(harness, env = process.env)`, which is relay's state directory (`RELAY_STATE_DIR`, or `$XDG_STATE_HOME/relay`, by default `~/.local/state/relay`) followed by `qualification/<harness>.json`. The store is private (a 0600 file in a 0700 directory owned by the user) and never committed to a repository.
+
+```ts
+type ContractStore = { schema: 1; harness: string;
+  observations: { attempt: string; at: string; block: ContractBlock }[];    // contract probe results, append-only
+  attempts: Record<string, Record<string, object[]>>;                       // version -> mode -> the probe's attempts
+  resets: { version: string; mode: string; at: string; authority: string; by: string; attempts: string[] }[]; // append-only
+  alarms: object[];                                                           // the probe's drift and cannot-run alarms
+  cutovers: { target: string; artifact: string; recoveryCommand: string; at: string }[] }; // append-only
+
+storePath(harness: string, env?: Record<string, string | undefined>): string;
+readStore(file: string, harness: string): Promise<ContractStore>;           // an absent directory or file reads as empty
+readContractObservations(file: string, harness: string): Promise<ContractBlock[]>; // every observation's block, oldest first
+validateStore(value: unknown, harness: string): ContractStore;
+updateStore(file: string, harness: string, mutate: (store: ContractStore) => ContractStore, lockOptions?): Promise<ContractStore>;
+appendObservation(file: string, harness: string, observation: { attempt: string; at: string; block: ContractBlock }): Promise<ContractStore>;
+recordCutovers(file: string, harness: string, cutovers: ContractStore['cutovers']): Promise<ContractStore>;
+```
+
+`updateStore` reads, changes and writes the whole store under `<file>.lock`, flushing the file and its directory entry before releasing the lock; `mutate` receives a private copy, and a change or removal of an existing observation, reset or cutover refuses. A store that fails validation is `INVALID_STORE`; a store that is not private, or cannot be read or written, is `IO_ERROR`.
+
 ## CLI
 
 Registry, hook dispatch, installation, and model commands:
@@ -243,7 +304,13 @@ Interaction commands (backed by `relay serve` over `$STATE/serve.sock`; see [que
 | `relay presence [here\|away]` | Read/set durable presence; `here` is the initial default. |
 | `relay install --harness claude-code --subscribers FILE --target FILE --evidence FILE --with ask [--qualification FILE --session-mode MODE] [--apply --artifact FILE]` | Plan/apply the evidence-gated route. Without `--qualification` (and without `--event`) it writes the ask route alone and leaves every dispatch entry as it was; with it, beside the qualified dispatch routes. A full Claude install (no `--event`) reconciles the route: without `--with ask` it removes relay's own `ask` entries. An install of selected events leaves every `ask` entry as it was unless `--with ask` names the route. |
 
-A Claude Code or Codex `install` writes dispatch bindings only for routes its `--qualification` HookQualification record proves (a Claude Code `--with ask` install with no `--qualification` and no `--event` writes no dispatch binding) ([adapters.md](adapters.md#route-qualification)); without one, or when any route a selected binding installs lacks a fully passed row, it exits `1` with `UNQUALIFIED_ROUTE` naming the route and the missing proof, before writing anything. The record must match the installation exactly: the installed harness version (from `claude --version` or `codex --version`), `--session-mode` (always explicit; the record cannot select it), this platform (`process.platform`), the commit this relay was installed from (an npm installation's lock entry `resolved` ending in `#<commit>`, or a git checkout's `HEAD` with no uncommitted tracked changes; a local tarball install records none and cannot qualify), and the sha256 of the subscriber file's bytes. `--event NAME` (repeatable, a binding name such as `SessionStart` or `Notification:idle_prompt`) installs exactly those bindings and leaves every other entry, relay's included, byte-for-byte; without it every default binding is installed and must qualify. The schema-1 `--evidence` record keeps its own domain (capability probes for guard bindings and the ask route) and never qualifies a dispatch route. OpenCode installation is unchanged and takes none of these flags. An install whose settings already pin a prior relay to the same subscriber file refuses with `PAIR_NOT_RETAINED`: each cutover pins a new versioned relay and subscriber file, so the prior pair stays runnable for rollback ([adapters.md](adapters.md#route-qualification)).
+A Claude Code or Codex `install` writes dispatch bindings only for routes its `--qualification` HookQualification record admits (a Claude Code `--with ask` install with no `--qualification` and no `--event` writes no dispatch binding) ([adapters.md](adapters.md#route-qualification)); without a record, or when any route a selected binding installs is not admitted, it exits `1` with `UNQUALIFIED_ROUTE` naming the route and the missing proof, before writing anything. Admission is checked against this installation: the installed harness version (from `claude --version` or `codex --version`), `--session-mode` (always explicit; the record cannot select it), this platform (`process.platform`), the commit this relay was installed from (an npm installation's lock entry `resolved` ending in `#<commit>`, or a git checkout's `HEAD` with no uncommitted tracked changes; a local tarball install records none and cannot qualify), and the sha256 of the subscriber file's bytes. The record's build results must name that relay commit, subscriber digest and platform exactly. Its contract evidence need not name the installed harness version: install merges the record with the observations in the host contract store (`RELAY_STATE_DIR`, or `$XDG_STATE_HOME/relay`, then `qualification/<harness>.json`; an absent store adds nothing), and resolves each contract check at the installed version and mode, or carries it from the latest earlier version where it was observed. Each route admitted on a carried check prints one warning on stderr, on plan and apply alike:
+
+```text
+relay: warning: route (claude-code,UserPromptSubmit,observer,600000) at claude-code 2.1.336 interactive is admitted on carried evidence: selection from 2.1.335 (2026-12-03T11:36:00Z), decode from 2.1.335 (2026-12-03T11:36:00Z), ...; the contract probe has not observed these checks at this version
+```
+
+A check whose nearest conclusive observation, at the installed version or the closest earlier version that has one, is `drift` refuses the route: `UNQUALIFIED_ROUTE` with `unqualified route (HARNESS,EVENT,ROLE,OUTER_MS): CHECK drifted at VERSION (AT): EVIDENCE`. A fail-closed Stop or SubagentStop guard is never admitted on carried retry evidence: it needs `retryFlag` passed and observed at the installed version and mode. `install --apply` appends each target the cutover changed to the store's `cutovers` list, with the absolute artifact path and the frozen recovery command (`PRIOR_NODE PRIOR_RELAY rollback --artifact ARTIFACT`, from the relay pair the target pinned before the cutover, or this installation's own when it pinned none); the contract probe's drift alarm points to that entry. The settings are written before the entry, so a store that cannot be written fails the command after the apply. `--event NAME` (repeatable, a binding name such as `SessionStart` or `Notification:idle_prompt`) installs exactly those bindings and leaves every other entry, relay's included, byte-for-byte; without it every default binding is installed and must qualify. The schema-1 `--evidence` record keeps its own domain (capability probes for guard bindings and the ask route) and never qualifies a dispatch route. OpenCode installation is unchanged and takes none of these flags. An install whose settings already pin a prior relay to the same subscriber file refuses with `PAIR_NOT_RETAINED`: each cutover pins a new versioned relay and subscriber file, so the prior pair stays runnable for rollback ([adapters.md](adapters.md#route-qualification)).
 
 Which routes can qualify today, and what each still lacks, is in [adapters.md](adapters.md#route-status).
 
@@ -405,7 +472,7 @@ Storage, process, lock, dispatch, install, and model error codes:
 - `INVALID_ARTIFACT` (an install artifact fails validation, or a rollback artifact file is not valid JSON; the message names the file), `TARGET_DRIFT` (an install or rollback target holds neither the artifact's before nor after image, or is absent where the operation expected an image; the message names the path, says which, and names the image the operation expected), `UNSAFE_TARGET` (a target is a symlink or not a regular file)
 - `EXECUTABLE_NOT_FOUND`, `EXECUTABLE_UNUSABLE` (subscriber command resolution; see [Subscriber commands](#subscriber-commands))
 - `CONTAINMENT_FAILED` (a subscriber group or the dispatch supervisor could not be contained; see [Subscriber containment](#subscriber-containment)); `SESSION_HANDLE_UNAVAILABLE`, `RECORD_UNAVAILABLE`, `CLEANUP_INCIDENT` and `SUBSCRIBER_SKIPPED` appear only as diagnostics
-- `INVALID_QUALIFICATION` (a HookQualification record fails validation), `UNQUALIFIED_ROUTE` (a route an install would write lacks matching, passed qualification; the message names the route and the missing proof or its owner), `PAIR_NOT_RETAINED` (a cutover would hand a prior relay's subscriber file to a different relay), `PAIR_UNAVAILABLE` (`relay pairs` cannot read a pinned node, relay package or subscriber file)
+- `INVALID_QUALIFICATION` (a HookQualification record or contract block fails validation), `INVALID_STORE` (the host contract store fails validation, or a change would alter an existing observation, reset or cutover), `UNQUALIFIED_ROUTE` (a route an install would write is not admitted: missing or unmatched build results, a drifted or unknown contract check, or a fail-closed Stop without observed retry proof; the message names the route and the missing proof or its owner), `PAIR_NOT_RETAINED` (a cutover would hand a prior relay's subscriber file to a different relay), `PAIR_UNAVAILABLE` (`relay pairs` cannot read a pinned node, relay package or subscriber file)
 - `INVALID_REPLY`, `UNSUPPORTED_REPLY`, `INVALID_CONFIG`, `INVALID_EVIDENCE`, `UNSUPPORTED_BINDING`, `GUARD_FAILED`, `UNSUPPORTED_ROLE` (a matching subscriber's role is not yet delivered by this build)
 - `BACKGROUND_UNREADABLE` (appears only as a diagnostic on Claude Code `Stop`, never as a thrown error)
 - `AGY_CLASSIFICATION_UNAVAILABLE` (appears only as a diagnostic on `agy` registry mutations when conversation classification is unavailable or capped, never as a thrown error)

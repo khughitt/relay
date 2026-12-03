@@ -62,7 +62,7 @@ Each hook entry written by `relay install` invokes `relay.js` through the instal
 ## Layout
 
 - `bin/relay.js` — CLI entrypoint (`list`, `reap`, `hook`, `install`, `rollback`, `model`, `serve`, `ask`, `inbox`, `presence`).
-- `src/` — Core library, process/lock/registry bus (`src/bus/`), harness adapters (`src/adapters/`), hook dispatcher (`src/dispatch.js`), installer (`src/install/`), interaction store (`src/interaction/`), and inbox service (`src/serve/`, `src/routes/`).
+- `src/` — Core library, process/lock/registry bus (`src/bus/`), harness adapters (`src/adapters/`), hook dispatcher (`src/dispatch.js`), installer and route admission (`src/install/`), host contract store (`src/qualification/`), interaction store (`src/interaction/`), and inbox service (`src/serve/`, `src/routes/`).
 - `integrations/opencode/plugin.js` — Extracted OpenCode plugin (exported as package subpath relay/opencode).
 - `integrations/pi/index.js` — pi extension (exported as package subpath relay/pi); `integrations/forward/` is the hook queue it shares with the OpenCode plugin.
 - `schemas/interaction/message.schema.json` — Packaged JSON Schema for interaction envelopes.
@@ -83,8 +83,8 @@ Shipped in the package tarball:
 Contributor and developer guides in the repository (not shipped in the npm tarball):
 
 - `docs/test-execution-policy.md` — Project-stage defaults, focused checks, and hosted CI verification.
-- `docs/runbooks/hook-install-rollback.md` — Hook installation, rollback, schema-2 activation, and Codex worker row rollout.
-- `docs/runbooks/hook-qualification.md` — Route qualification runner, latency judge, and per-host evidence procedure.
+- `docs/runbooks/hook-install-rollback.md` — Hook installation, rollback, drift-alarm recovery, schema-2 activation, and Codex worker row rollout.
+- `docs/runbooks/hook-qualification.md` — Release-time latency measurement and judge, and the unattended harness contract probe with its timer units.
 - `docs/runbooks/answer-route-probes.md` — Claude Code answer-route capability probes and Codex lifecycle probes.
 - `docs/runbooks/codex-question-reproof.md` — Repeatable Codex `0.166.0` source and native-pilot re-proof procedure.
 - `docs/runbooks/darwin-probe.md` — Physical macOS validation bundle and judge procedure.

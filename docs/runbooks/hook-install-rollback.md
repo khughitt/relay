@@ -16,7 +16,7 @@ Rollback uses only the artifact: `relay rollback --artifact FILE`. For each chan
 
 Guard/context bindings require the real capability evidence record for the installed harness version; fixture artifacts are not live capability proof.
 
-Dispatch bindings also require a HookQualification record (`--qualification FILE --session-mode MODE`) whose rows match the installed harness version, the session mode, the platform, the commit this relay was installed from and the subscriber file's digest ([adapters.md](../adapters.md#route-qualification)). `--event NAME` installs only the routes that qualify and leaves every other entry, native and relay alike, as it was.
+Dispatch bindings also require a HookQualification record (`--qualification FILE --session-mode MODE`) whose build results match the platform, the commit this relay was installed from and the subscriber file's digest, and whose contract evidence, merged with the host contract store, admits each route at the installed harness version and session mode, observed or carried from an earlier version with a warning ([adapters.md](../adapters.md#route-qualification)). `--apply` records each changed target, the artifact and the frozen recovery command in the host contract store, where the drift alarm finds them. `--event NAME` installs only the routes that qualify and leaves every other entry, native and relay alike, as it was.
 
 ## Cutover with a retained rollback pair
 
@@ -28,6 +28,25 @@ Applying a cutover changes a live harness surface: it needs explicit activation 
 4. **Plan, then apply the cutover.** `node NEW_RELAY install --harness HARNESS --subscribers NEW_CONFIG --target SETTINGS --qualification QUALIFICATION --session-mode MODE [--event NAME]...` prints the artifact; inspect it, then rerun with `--apply --artifact CUTOVER_ARTIFACT`. A selected-event cutover leaves the other events on the prior pair; `relay pairs` then lists both.
 5. **Freeze the recovery command** in the task before any session runs the new hooks: `PRIOR_NODE PREVIOUS_RELAY rollback --artifact CUTOVER_ARTIFACT`, run outside the affected harness (from another terminal or harness), using the retained prior node and relay. It needs nothing the cutover changed.
 6. **After a rollback,** compare `node PREVIOUS_RELAY pairs` output (or the new relay's, if the prior relay predates `pairs`) with `PRIOR_PAIRS`: every pinned digest matches, and the settings file's bytes equal the artifact's `before` image. A rerun of the rollback skips a restored target; a target edited since the cutover refuses with `TARGET_DRIFT` and is left untouched for the operator.
+
+## Drift alarm
+
+The contract probe ([hook-qualification.md](hook-qualification.md#contract-probe)) raises a drift alarm when a harness version fails a contract check for a route: a desktop notice, repeated on every detection pass, and an entry in the host contract store (`node scripts/hook-qualification/contract.mjs alarms` lists the active ones). The alarm names the route, its role, the failed check, the harness version and mode, and each settings file whose hook table wires a relay hook for the route. For each file it gives the cutover recorded at `install --apply` (its artifact, the frozen recovery command and every file that rollback restores), or says that none is recorded.
+
+`relay install` already refuses the route at that version and later ones. The refusal governs only new installs: a route already wired keeps running until the operator acts, because relay never rewires live host hooks on its own. Acting on the alarm changes a live harness surface, so it is the operator's decision, or an agent's with the operator's approval at that time, and runs with no live session of the affected harness.
+
+- **Guard, fail-closed Stop or notice route.** Roll back the cutover that wired it, from another terminal or harness, with the recovery command the alarm names: `PRIOR_NODE PRIOR_RELAY rollback --artifact CUTOVER_ARTIFACT`. Rollback restores each file the artifact changed to its `before` image. That returns the native lines the cutover replaced and reverts every route that cutover installed, not only the drifted one. Reinstalling without the route does not remove it, because install leaves every unselected entry as it was. Afterwards compare `relay pairs` with the pairs recorded before the cutover, as in step 6 above.
+- **A file edited since the cutover.** Rollback refuses it with `TARGET_DRIFT` (or `UNSAFE_TARGET` for a symlink or non-file target) and leaves it untouched. The same applies when the alarm names no recorded cutover. Edit the relay `hook` command whose last argument is the route key out of that file's hook table by hand (under the route's native event; for `Notification:idle_prompt`, the `Notification` group that selects `idle_prompt`), or plan a new cutover from the current file.
+- **Hold the harness.** Alternatively, keep the harness at the last version where the check was observed until a fix lands and a probe passes.
+- **Observer route.** An observer cannot block the harness, so it may stay wired; the alarm says so, and it keeps repeating until the route recovers.
+
+Then check recovery:
+
+```sh
+node scripts/hook-qualification/contract.mjs recovered --alarm ALARM_ID
+```
+
+It rereads the hook tables the alarm names, the harness's own settings file and every recorded cutover target, and clears the alarm only when no relay hook carrying the route key remains in any of them, or the installed harness is at a version where the check is observed (`passed` or `not-applicable` at exactly that version and mode). A file it cannot read counts as still wired. Otherwise it exits `1` with the reason, and the alarm keeps repeating. Each detection pass runs the same check before it raises the alarm again.
 
 ## Activating session handles (registry schema 2)
 

@@ -2,7 +2,12 @@
 
 Type: operator guide; document types 1.
 
-How to produce the latency evidence a HookQualification row's `latency` check needs ([adapters.md](../adapters.md#route-qualification)). The runner and judge launch only local synthetic processes: no model, harness session or network request, and no host settings change. The results are **transport evidence**: fixture programs stand in for policy commands, so a policy route's own cost is replayed by its owner before that policy's cutover. The frozen workload and Binding bounds are `scripts/hook-qualification/workload.json` (`qualification`); changing a bound needs a reviewed plan amendment before any remeasurement.
+How to produce the two kinds of evidence a HookQualification record holds ([adapters.md](../adapters.md#route-qualification)):
+
+- **Build results**, measured at release time: a build route's transport latency, failure and cleanup evidence, keyed by relay commit, composition digest and platform. Measure once per relay release or subscriber composition change, on one host per platform. A new harness version never needs a remeasurement: the harness version and session mode a host had installed are recorded as context, not exercised.
+- **Contract observations**, recorded by the [contract probe](#contract-probe): what one installed harness version does with relay's hooks in one session mode. The probe runs unattended when a new harness version is detected, and on request.
+
+The latency runner and judge launch only local synthetic processes: no model, harness session or network request, and no host settings change. The results are **transport evidence**: fixture programs stand in for policy commands, so a policy route's own cost is replayed by its owner before that policy's cutover. The frozen workload and Binding bounds are `scripts/hook-qualification/workload.json` (`qualification`); changing a bound needs a reviewed plan amendment before any remeasurement.
 
 ## Inputs
 
@@ -65,30 +70,94 @@ Measure on an otherwise idle host. A contested host gives unusable evidence and 
 
 ## Judge
 
-`node scripts/hook-qualification/judge.mjs RESULT.json...` judges one route from every host's and runtime's result and exits `0` only when it passes: one host per platform is enough (design revision 8), and every host given needs a Node 22 and a development-runtime run and is judged on its own, with one clean candidate commit and config template, a measured config digest in every result, each host against its own manifest and its exact deployed package, the harness's verified branch scheduling (Claude Code runs matching hooks in parallel), the replacement map's work on both sides with the same fixture work per invocation, every condition's exact sample count with no failed, excluded or surviving call and no candidate failure diagnostic, warm samples in one runtime directory and every cold sample in its own, and every bound. One runtime's results never qualify a route. For a declared addition it also requires the addition evidence described under [Candidate-only addressed guard](#candidate-only-addressed-guard). Its `evidence` lines (`host=NAME outerMs=N runtime=... commit=... template=... measured=...`, naming the budget and both candidate config digests) are what the HookQualification row's `latency` check cites; a failed route keeps `latency` non-passed with an open owner and the failing bound as its reason.
+`node scripts/hook-qualification/judge.mjs RESULT.json...` judges one route from every host's and runtime's result and exits `0` only when it passes: one host is enough, and every host given needs a Node 22 and a development-runtime run and is judged on its own, with one clean candidate commit and config template, a measured config digest in every result, each host against its own manifest and its exact deployed package, the harness's verified branch scheduling (Claude Code runs matching hooks in parallel), the replacement map's work on both sides with the same fixture work per invocation, every condition's exact sample count with no failed, excluded or surviving call and no candidate failure diagnostic, warm samples in one runtime directory and every cold sample in its own, and every bound. One runtime's results never qualify a route. For a declared addition it also requires the addition evidence described under [Candidate-only addressed guard](#candidate-only-addressed-guard). Its `evidence` lines (`host=NAME outerMs=N runtime=... commit=... template=... measured=...`, naming the budget and both candidate config digests) are what the build route's `latency` check cites; a failed route keeps `latency` non-passed with an open owner and the failing bound as its reason.
 
-## Another host
+## A host on another platform
 
-For a host this session cannot run on, hand its operator the candidate commit, the route template, fixture config inputs and this guide. The operator captures that host's own settings and deployment, prepares and freezes the fixture bundle, runs the pilot and the measurement on both runtimes, and returns the `OUT` directory. Its results join the judge beside this host's.
+A second host is measured only when it runs another platform, for example macOS beside Linux; hosts that share a platform and configuration are covered by one. For a host this session cannot run on, hand its operator the candidate commit, the route template, fixture config inputs and this guide. The operator captures that host's own settings and deployment, prepares and freezes the fixture bundle, runs the pilot and the measurement on both runtimes, and returns the `OUT` directory. Judge each platform's results on their own: install matches build entries by platform, so each platform's passing routes become that platform's own build entry.
 
-## Another harness version or session mode
+## Record a build result
 
-The runner launches no harness, so each host's installed harness version and the session mode its manifest names are recorded, not exercised, and the two hosts of one result may record different versions (design revision 7). A passed two-host result supports the latency column of a row at version V and session mode M (same platform, event and role, outer budget no smaller than the measured one) only when every condition below holds **for each host separately**, against that host's own frozen manifest, established at V and M. Support never chains: every condition is checked against the measurement's own frozen inputs, never against an earlier supported row.
+Record a passing route in the record's build entry for the measured relay commit, composition digest and platform: its event and role, the outer budget it was measured at, the matcher cases the manifest replayed as branches (`cases`), and the judge's `host=` evidence lines under `latency`. A route the workload did not time for one of its binding's cases stays unqualified until a benchmark that covers that case is measured (Claude Code `PreToolUse`'s `AskUserQuestion` case today). Remeasure only when the relay commit, the composition digest, the platform or the benchmark changes; widen the benchmark when the contract probe shows a decoded field or entry shape the timed input lacks.
 
-1. **Relay commit.** The row's tested relay commit is the commit both hosts measured.
-2. **Hook wiring.** The host's live hook lines for the event, its deployed relay artifact and its subscriber config are unchanged from its frozen manifest. For hq-managed Claude settings, compare the live settings file's `hooks` table (commands, matchers, order, timeouts) with the frozen snapshot's. Other settings, such as a model's effort level, are not compared, and the recorded commit and blob are context only. In addition, whether or not V or M differ from what the manifest recorded, the harness at V in M must select, for each matcher case of the binding, exactly the native hook entries of the frozen settings (baseline) and of the candidate settings, with their timeouts. Check this entry by entry with a selection probe (recorders in place of every command), then account for every replayed branch through the manifest's recorded fixture mapping, which may split one entry into several branches.
-3. **Candidate.** The row's subscriber composition normalizes to the measured candidate config, whose digest the row's evidence names.
-4. **Scheduling.** How the harness runs matching hooks for the event at V in M (the judge's `schedules` kind, parallel for Claude Code) is the kind the measurement assumed, from its cited source or a live probe.
-5. **Input.** Relay at the measured commit decodes each manifest's timed input, rebuilt as the runner builds it (the run's own `cwd` and padding), to the expected decoded event recorded with the row. For every matcher case of the binding, live native payloads observed at V in M carry no decoded field or decoded entry shape that the timed input lacks. A matcher case not shown leaves latency `unknown` for the whole row.
+## Contract probe
 
-#### Committed support-check commands
+`scripts/hook-qualification/contract.mjs` records, for each installed harness version and session mode, the contract checks of every route the installer binds: `selection`, `decode`, `nativeReply`, `liveDelivery`, `retryFlag` and `outerFailure`, and the native context limit. One run, for one harness version and mode, does the following in order:
+
+1. **Selection.** It writes the installer's own bindings (`planHooks` from this checkout) over the host's hook table (`--settings`, by default the user's Claude Code settings) into a scratch settings file, runs the `routes` selection program and the default program (whose startup and resumed turns show SessionStart's two cases), and judges every route on the run that elicits it.
+2. **Decode.** It compares each route's live payloads with the benchmark's timed inputs (`--manifest-set SET[=FIXTURE]`, repeatable), as `decode.mjs --live` does.
+3. **Live probes.** It runs `delivery`, `stop-retry`, `outer-timeout` and `outer-kill` (see [Live native probes](#live-native-probes)) in the run's session mode.
+
+Claude Code is probed in interactive and print mode, and Codex in interactive mode. No Codex routes program exists yet, so a Codex run records `selection` and `decode` as `unknown` (owner relay-b3dc99). A case the mode cannot show is recorded `not-applicable`: the Notification cases in print mode, and `AskUserQuestion` when `-p` reports it as an unknown tool.
+
+Each run uses the harness binary on `PATH` (or `--harness-bin`), a private tmux server for an interactive session, a loopback-only network namespace, a scratch `HOME` and relay state inside its run directory, an environment built key by key (`PATH`, `HOME`, `LANG`, `RELAY_STATE_DIR`) and a local stub model, so no model charge arises. It changes no host hook, setting, `PATH` entry or service. It refuses a relay checkout whose runtime files (`bin`, `src`, `package.json`) have uncommitted changes. The run appends one contract block, each cell `passed`, `drift`, `unknown` or `not-applicable` as that run observed it, to the host contract store (`RELAY_STATE_DIR`, or `$XDG_STATE_HOME/relay`, then `qualification/<harness>.json`), where `relay install` merges it over the committed record. Raw run material goes to a new private directory under the same state directory, `contract-runs/<harness>-<version>-<mode>-<stamp>/` (`block.json` or `failure.json`, `supervisor.log`, `survivors.json` and the selection and live probe run directories). Every attempt first prunes run directories older than 14 days; the verdict stays in the store.
+
+```sh
+bwrap --dev-bind / / --unshare-net --die-with-parent \
+  node scripts/hook-qualification/contract.mjs run --harness claude-code --mode print --reason "REASON" \
+    --manifest-set SET=FIXTURE [--settings FILE] [--harness-bin PATH] [--workload FILE]
+node scripts/hook-qualification/contract.mjs watch --manifest-set SET=FIXTURE [--settings FILE]
+node scripts/hook-qualification/contract.mjs alarms [--all]
+node scripts/hook-qualification/contract.mjs recovered --alarm ID
+```
+
+- **`run`** is a manual run. Start it under `bwrap` as shown: it refuses unless only the loopback interface is visible. `--reason` is recorded with the attempt as `manual: REASON`. It exits `0` when the attempt completed, `1` when it was refused or did not complete, and `2` on a usage error.
+- **`watch`** is one detection pass, the unit the timer runs. It launches each run under `bwrap` itself, so `bwrap` must be on its `PATH`. A pass holds `qualification/watch.lock` under the state directory, and an overlapping pass skips. Every pass runs every step:
+  1. **Alarms first.** Every outstanding alarm is raised again as a desktop notice. Each drift alarm is first rechecked as `recovered` does, and cleared when its route has recovered.
+  2. **Detect.** For each probed harness on `PATH` (`claude`, `codex`), it reads `--version`. A version that cannot be read raises a cannot-run alarm for that harness, which clears once the version reads again. Cannot-run alarms for a version the harness has moved on from are cleared.
+  3. **Reserve, then run.** Each mode of each detected version that is eligible (see [Attempts](#attempts)) is reserved and run, one at a time.
+  4. **Record and alarm.** Each attempt's outcome is recorded, then its alarms are raised.
+
+  It exits `0` when the pass ran to the end, even when it launched nothing.
+- **`alarms`** prints each active alarm's id and text; `--all` includes cleared alarms with when and why they cleared.
+- **`recovered --alarm ID`** rereads the hook tables of the settings files the drift alarm names, the harness's own settings file and every recorded cutover target. It clears the alarm only when no relay `hook` command carrying the route key remains in any of them, or the installed harness version now has the check `passed` or `not-applicable` at exactly that version and mode (this checkout's committed record merged with the store). A file that cannot be read counts as still wired. It exits `0` when it cleared the alarm and `1` otherwise. A cannot-run alarm is not cleared this way: it clears when its mode completes an attempt at that version, or when the harness moves to another version.
+
+### Attempts
+
+The store keeps each run as an attempt under `attempts[version][mode]`: `{id, started, ended, outcome, cause, established, pid, bootId, by, runDir}`.
+
+- `outcome` is `running` (reserved and launched, no result yet), `completed` (the block was written, whatever its cells say), `failed-to-run` (the harness or probe could not start or finish), `deadline` (the run passed its limit) or `interrupted` (a `running` attempt whose process is gone or whose boot id differs, found by a later pass or run).
+- **Reservation before launch.** Timer and manual runs share one path. Under the store lock, the probe marks interrupted attempts, checks eligibility, appends the attempt as `running` with its pid, the boot id and `by` (`watch`, or `manual: REASON`), and flushes the store to disk before releasing the lock. Only then does it launch the harness. A crash after launch therefore always leaves a counted attempt.
+- **Established causes.** `established` is true only when the failure names its cause: a preflight refusal naming a missing prerequisite (`bwrap` for a pass, `tmux` for an interactive run, a harness binary that is not executable, uncommitted relay runtime changes), or a harness error the probe records verbatim. A timeout, a crash, an interrupted attempt or an exit with no result is not established.
+- **Eligibility.** A mode at a version may run only when it has no `completed` or `running` attempt and fewer than 2 counted attempts, and, when it has 1, that attempt failed on an established cause that the preflight no longer finds. An unestablished failure is never retried automatically.
+- **Deadline.** Each run has a hard 20-minute deadline. It runs in its own process group, which is killed at the deadline. Once the group leader is gone, every survivor (a member of the group, or a process whose environment names a path inside the run directory, such as the private tmux server) is ended and listed in `survivors.json`.
+- **Cap.** No harness version and mode gets more than 2 attempts: at most 4 runs per Claude Code version (two modes) and 2 per Codex version. A version whose attempts are exhausted keeps its carried cells and its repeating cannot-run alarm until someone acts.
+- **Reset.** Running past the cap exceeds the standing grant, so it needs fresh authority: `contract.mjs run ... --reset-attempts --authority "<who approved, when, where>"`. The reset sets aside every counted attempt of that version and mode and appends `{version, mode, at, authority, by, attempts}` to the store's `resets`. It refuses while an attempt is running, and `--authority` is accepted only with `--reset-attempts`.
+
+### Alarms
+
+Alarms are kept in the store's `alarms` list, shown as a critical desktop notice through `notify-send` when a session bus is available (`DBUS_SESSION_BUS_ADDRESS`, or `$XDG_RUNTIME_DIR/bus`), printed on the pass's output, and raised again on every pass until cleared.
+
+- A **drift alarm** is raised for each `drift` cell a completed attempt wrote. It names the route, its role, the failed check, the harness version and mode, and the cell's evidence. It names each settings file whose hook table wires a relay `hook` command carrying the route key, among the harness's own settings file (Claude Code `$CLAUDE_CONFIG_DIR/settings.json`, by default under `~/.claude`; Codex `$CODEX_HOME/hooks.json`, by default under `~/.codex`) and every target in the store's `cutovers`. For each such file it gives the latest recorded cutover (its artifact, date and frozen recovery command, and every file that rollback would restore) or, when none is recorded, the hand edit. An observer route's alarm says that the route cannot block the harness. What to do is in [hook-install-rollback.md](hook-install-rollback.md#drift-alarm).
+- A **cannot-run alarm** is raised on the first attempt that does not complete (`failed-to-run`, `deadline` or `interrupted`) and repeats until the mode completes an attempt at that version. It names the version, mode, outcome and cause, and whether a retry is still possible: on the next pass, once a named cause clears (for example "waiting for: tmux is not on PATH"), or only by a manual reset.
+
+### Timer units
+
+`scripts/hook-qualification/systemd/relay-contract-watch.service` runs one `watch` pass (`Type=oneshot`, `TimeoutStartSec=90min`, `KillMode=control-group`), and `relay-contract-watch.timer` runs it hourly (`Persistent=true`, up to 5 minutes' random delay). They are templates: before installing them as user units, replace `@CHECKOUT@` (the clean relay checkout the probe runs from), `@NODE@` (Node 22 or later), `@PATH@` (a `PATH` that finds `claude`, `codex`, `bwrap` and `tmux`) and `@MANIFEST_SET@` (the benchmark's timed inputs, `SET=FIXTURE`). The pass reads the user's own Claude Code settings for the hook table.
+
+Enabling the timer is a persistent host change, asked for at activation together with the standing grant below: copy the filled units into the user unit directory, then run `systemctl --user daemon-reload` and `systemctl --user enable --now relay-contract-watch.timer`. Its passes log to `journalctl --user -u relay-contract-watch`. `systemctl --user disable --now relay-contract-watch.timer` stops it and revokes the grant.
+
+Proposed standing grant, for the user to approve or edit at activation. It is not yet granted: until it is, each run needs the user's host-use approval at that moment.
+
+> The relay contract probe may run unattended on this host whenever a new installed harness version is detected, and on request. Each run:
+> - uses the harness binary on `PATH` in a private tmux server, inside a loopback-only network namespace;
+> - uses a scratch home under `$XDG_STATE_HOME/relay/contract-runs/` and a local stub model, so no model charges arise;
+> - changes no host hook, setting, `PATH` entry or service.
+>
+> There are at most 4 runs per harness version (two modes, each with one retry on an established cause), and each run is limited to 20 minutes. Results and alarms go to `$XDG_STATE_HOME/relay/qualification/`. Disabling the timer revokes this grant.
+
+## Selection, decode and wiring tools
+
+The contract probe runs the selection and decode tools itself. Run them by hand to investigate a `drift` or `unknown` cell, or when freezing a manifest; `wiring.mjs` checks before a measurement that a host's live hook table, deployed relay and subscriber config still match its frozen manifest.
+
+### Timed inputs and wiring
 
 Run the decoder from a checkout containing this reviewed tooling; a historical measured checkout may predate `decode.mjs`. Pass the measured relay checkout explicitly as `--candidate` so normalization uses the measured code, and pass the exact workload file used by that measurement. Each positional argument is a manifest set, optionally followed by `=` and the fixture directory the runner actually used: `resolve(dirname(ORIGINAL_MANIFEST_SET), manifest.fixture)`. Use that override whenever an archived bundle has moved, because fixture-relative `cwd` bytes are part of the timed input. Do not substitute a `prepare.json` output path merely because it exists: the original manifest may have been frozen elsewhere, and `prepare.json` alone does not establish the runner's manifest-resolved fixture. Without the override, the tool resolves `manifest.fixture` beside the set file, as the runner does for an unmoved bundle.
 
 ```sh
 node scripts/hook-qualification/decode.mjs \
   --candidate MEASURED_CHECKOUT --workload MEASURED_WORKLOAD \
-  HOST_A_SET=HOST_A_MEASUREMENT_FIXTURE HOST_B_SET=HOST_B_MEASUREMENT_FIXTURE > decode-timed-inputs.json
+  HOST_SET=HOST_MEASUREMENT_FIXTURE... > decode-timed-inputs.json
 ```
 
 The schema-1 report records each timed input's original `cwd`, total and padded byte counts, and normalized `kind`, `cwd`, `identity`, `facts` and `private` fields. An invalid decoded field, such as the padded relative `scratchpadDir`, is retained explicitly. A normalization exception produces an error entry and a nonzero exit. Use the decoded objects as the expected-event evidence; do not recreate the padding in another script.
@@ -100,7 +169,7 @@ node scripts/hook-qualification/wiring.mjs \
   --hq HQ_CHECKOUT --snapshot FROZEN_SETTINGS HOST_MANIFEST_SET... > wiring-HOST.out
 ```
 
-This verifies a nonempty manifest set, that the executing hostname equals each set's and manifest's recorded host, the snapshot digest, live and snapshot hooks-table identity, the installed package listing and subscriber config digests, and the relay entry's outer budget. It does not read or name the harness settings link, run git, or compare settings outside `hooks`; the recorded commit and blob appear in its `(info)` line as context. Run it read-only on the other host through the ordinary authorized SSH route. The settings-link `readlink -f` check, when required, is a separate operator command rather than part of this tool.
+This verifies a nonempty manifest set, that the executing hostname equals each set's and manifest's recorded host, the snapshot digest, live and snapshot hooks-table identity, the installed package listing and subscriber config digests, and the relay entry's outer budget. It does not read or name the harness settings link, run git, or compare settings outside `hooks`; the recorded commit and blob appear in its `(info)` line as context. On a host this session cannot run on, run it read-only through the ordinary authorized SSH route. The settings-link `readlink -f` check, when required, is a separate operator command rather than part of this tool.
 
 For the selection probe, use a private run directory for each side and mode. The `run` command writes the expected entries before starting the harness, replaces every command in the input settings' `hooks` table while preserving its event/group/matcher/timeout structure, and loads only that hook table into the scratch home. Plugin-provided hooks and non-hook settings are not part of this check. `live.mjs` supplies the shared private-home, stub-model and two-turn driver used by this probe and the other live qualification probes; callers provide the run label and arbitrary stub reply program (text, tool call or API error), not a selection `probe.json`, and may replace the default turns with a session program (a list of print turns, or one interactive session driven through bounded pane and payload waits). Do not add a selection-specific second driver.
 
@@ -137,7 +206,7 @@ node scripts/hook-qualification/selection.mjs verdict --sleep 8 "$RUNS/baseline-
 
 The timing verdict requires recorder starts and ends for longer/default entries on both turns, plus each turn's own harness debug log carrying the exact timeout diagnostic (for example `timed out after 5000ms`) for each short entry. Two diagnostics from one turn cannot stand in for the other turn. It exercises the short timeout exactly; longer/default entries establish only a lower bound, not their exact expiry. `null` and absent timeout fields both mean the harness default.
 
-#### Routes with matchers and other events
+### Routes with matchers and other events
 
 The same commands cover the other Claude Code routes (`UserPromptSubmit`, `PreToolUse`, `Notification:idle_prompt`, `Notification:permission_prompt`, `StopFailure`, `SessionEnd`). A manifest's `event` is its relay route key. `wiring.mjs` resolves it to the native event and matcher: `Notification:idle_prompt` binds the one relay `hook` command under the native `Notification` event whose last argument is the route key and whose group matcher selects `idle_prompt`; a command filed under another matcher is refused. Other relay subcommands, such as the native `ask` hook under `PreToolUse`'s `AskUserQuestion` matcher, are never the binding. The report's `(info)` line names the bound event, matcher and hook timeout.
 
@@ -158,7 +227,7 @@ done
 
 The interactive program runs one startup session in the private tmux server. It submits a prompt; the stub asks for `Bash` (`touch selection-probe-routes.txt`, a write, since Claude Code 2.1.335 runs a read-only command such as `true` without a permission dialog), and the driver waits for the permission dialog and the recorded `permission_prompt` payload, then approves. It waits up to 300 s for the recorded `idle_prompt` payload, submits a second prompt whose `AskUserQuestion` call it dismisses with Escape once the `PreToolUse` payload is recorded, submits a third prompt that the stub answers with HTTP 400 (`StopFailure`), and exits (`SessionEnd`). Every wait is bounded and leaves a pane snapshot on timeout. The print program runs one `-p` turn (prompt, denied `Bash`, answer) and resumes it for a turn whose `AskUserQuestion` call and 400 reply end it nonzero, which the program expects. Print mode shows no permission or idle prompt, so its Notification cases stay unshown; whether it shows `AskUserQuestion` is for the run to establish. `probe.json` records the side, mode and program, and `claude-version.txt` the binary's version. The same host-use approval as the default probe applies.
 
-Judge each route per run, at the version and mode the row claims:
+Judge each route per run, at the version and mode being checked:
 
 ```sh
 node scripts/hook-qualification/selection.mjs verdict --route ROUTE --version V --mode MODE "$RUNS/SIDE-MODE-routes"
@@ -176,17 +245,15 @@ node scripts/hook-qualification/decode.mjs --candidate MEASURED_CHECKOUT --workl
 
 Each result gains `live`, one entry per run with its recorded version and mode, `versionOk` and `modeOk`, and per case the number of distinct payloads, `problems` and `notes`. Each payload is decoded with the route key and compared with the decoded timed input by decoded field and shape, not by value: a field relay decodes as present (valid or invalid) must be present in the timed input, a valid object or list must be covered by the timed one (an object key it lacks, a type change, or a list entry whose decoded shape no timed entry has is a problem), and scalars are compared by type only, so string lengths and values are ignored. A valid live scalar against an invalid timed one (the padded `scratchpadDir`) is a note, not a problem. A case with no payload is `case not shown`. The exit is nonzero on any problem, unshown case, version or mode mismatch or decode error; `--route` limits a run to the routes its mode can show.
 
-Outputs and handoff: `wiring-HOST.out`, the per-route `verdict` and `map` outputs, `decode-timed-inputs.json` and `decode-live-MODE.json` per host are the evidence for the wiring and input conditions at V and M. The remeasurement's owner runs the live probes (after host-use approval), cites these outputs in the row's per-host support lines, and leaves latency `unknown` for any route and mode where a case is unshown or fails; a failed `AskUserQuestion` case leaves the `PreToolUse` row unsupported unless the remeasurement times the ask hook.
-
-Payload size and list lengths are benchmark parameters: a passed row qualifies the binding's transport cost as timed on the benchmark, and install enforces no payload limit. The row keeps the measured hosts' `evidence` lines and adds the expected decoded event, the candidate digest and one line per host naming its recorded version and mode and how each condition was established. Those per-host support lines must not use the `host=` token: install reads every `host=` line as a measured result and requires its `outerMs=`. If any condition fails or cannot be established for either host, latency stays `unknown` with an open owner until both hosts are remeasured. Never support one host and remeasure the other. Support covers latency only: every column that needs a live probe still needs one at the exact version and mode.
+The per-route `verdict` and `map` outputs and `decode-live-MODE.json` are evidence for that version's and mode's `selection` and `decode` cells, and `wiring-HOST.out` and `decode-timed-inputs.json` for a measurement's inputs. The contract probe records its own cells in the host store; a finding made by hand is recorded in the committed record's contract block, citing these outputs, with the relay release that ships it. Payload size and list lengths are benchmark parameters: install enforces no payload limit.
 
 ## Live native probes
 
-Fixture results never fill `liveDelivery`, `retryFlag`, `outerFailure` or a native context limit. Those columns need a live probe on the exact harness version and session mode, recorded with that version, mode, platform, the tested relay commit and the source (the run's verdict, or the harness's own record). Every probe installs relay only into a scratch configuration pointed at a scratch relay state directory, never the host's live hooks. A probe that cannot be run, or whose result is unclear, leaves its column `unknown` with an open owner; it is never inferred from a fixture.
+Fixture results never fill the `liveDelivery`, `retryFlag` or `outerFailure` contract checks or a native context limit. Those need a live probe on the exact harness version and session mode, recorded with that version, mode, platform, the tested relay commit and the source (the run's verdict, or the harness's own record). The contract probe runs the agent-driven probes below for each mode it covers; run them by hand to investigate a cell. Every probe installs relay only into a scratch configuration pointed at a scratch relay state directory, never the host's live hooks. A probe that cannot be run, or whose result is unclear, leaves its cell `unknown`; it is never inferred from a fixture.
 
 ### Agent-driven probes (Claude Code, Codex)
 
-`scripts/hook-qualification/probes/cli.mjs` runs the Claude Code and Codex probes with no user step, so they can be repeated at every harness version. Each run starts a real interactive session of the installed harness in a private tmux server, with a scratch home, an environment built key by key with no credential, and a loopback stand-in for the model service: `stub-model.mjs` (Anthropic Messages) for Claude Code, `tools/codex-question/provider.mjs` (Responses) for Codex. It writes relay's own installer bindings (`planHooks` from the relay checkout under test) and a schema-3 subscriber file naming `probes/subscriber.mjs`. Codex loads that scratch `hooks.json` with `--dangerously-bypass-hook-trust`, which applies to that invocation only and persists no trust. No model charge is incurred and no host hook, setting, `PATH` entry or service changes. The runner refuses to start unless only the loopback interface is visible, so run it in an unshared network namespace:
+`scripts/hook-qualification/probes/cli.mjs` runs the Claude Code and Codex probes with no user step, so they can be repeated at every harness version. Each run starts a real session of the installed harness, interactive in a private tmux server or, with `--mode print`, as the probe's `-p` turns through the print driver, with a scratch home, an environment built key by key with no credential, and a loopback stand-in for the model service: `stub-model.mjs` (Anthropic Messages) for Claude Code, `tools/codex-question/provider.mjs` (Responses) for Codex. It writes relay's own installer bindings (`planHooks` from the relay checkout under test) and a schema-3 subscriber file naming `probes/subscriber.mjs`. Codex loads that scratch `hooks.json` with `--dangerously-bypass-hook-trust`, which applies to that invocation only and persists no trust. No model charge is incurred and no host hook, setting, `PATH` entry or service changes. The runner refuses to start unless only the loopback interface is visible, so run it in an unshared network namespace:
 
 ```sh
 umask 077
@@ -203,7 +270,7 @@ bwrap --dev-bind / / --unshare-net --die-with-parent \
 node scripts/hook-qualification/probes/cli.mjs verdict "$RUNS"/*
 ```
 
-`--relay` names the relay checkout under test (default: this one) and `--harness-bin` an exact harness binary (default: the one on `PATH`). Each run directory is new and private (`probe.json` with the harness version, the relay commit and the probe tool's commit, the subscriber config, request bodies, subscriber envelopes, native payloads, pane snapshots, process lifetimes, kills, survivors and `relay reap` output) and holds raw transcript material: keep it in task scratch, never in the repository. `verdict.json` and the printed verdict name each check. A run fails when the relay runtime files (`bin`, `src`, `package.json`) have uncommitted changes, when a probe subscriber, relay hook process or model stand-in of the run survives the session, or when `relay reap` reports a `CLEANUP_INCIDENT`. The harness itself is ended by stopping its private tmux server and is not part of the survivor check. Interactive runs alone are covered; print-mode runs are not automated here.
+`--relay` names the relay checkout under test (default: this one) and `--harness-bin` an exact harness binary (default: the one on `PATH`). Each run directory is new and private (`probe.json` with the harness version, the relay commit and the probe tool's commit, the subscriber config, request bodies, subscriber envelopes, native payloads, pane snapshots, process lifetimes, kills, survivors and `relay reap` output) and holds raw transcript material: keep it in task scratch, never in the repository. `verdict.json` and the printed verdict name each check. A run fails when the relay runtime files (`bin`, `src`, `package.json`) have uncommitted changes, when a probe subscriber, relay hook process or model stand-in of the run survives the session, or when `relay reap` reports a `CLEANUP_INCIDENT`. The harness itself is ended by stopping its private tmux server and is not part of the survivor check. Claude Code's `delivery`, `stop-retry`, `outer-timeout` and `outer-kill` probes have print-mode programs (`cli.mjs list` names them); Codex probes and `schedule` run interactive only.
 
 | Probe | What it drives | What the verdict checks |
 | --- | --- | --- |
@@ -224,7 +291,7 @@ These remain ordinary human-driven interactive sessions under the host-use grant
 2. **agy multi-turn reset and wake.** Over several turns, with relay's agy Stop route installed through the generator, confirm `fullyIdle` and `executionNum` transitions reach relay's registry row as the native fields say, and that a wake after idle resumes the same conversation's row rather than creating another.
 3. **Claude task provenance (Claude Code).** Launch from an empty scratch project with no ancestor `.claude` settings and no managed settings: `claude --setting-sources project,local --settings "$SCRATCH_SETTINGS"`, where the scratch settings hold only relay's SessionStart and PostModelSwitch routes (`node <checkout>/bin/relay.js hook --harness claude-code --subscribers <0600 file in a 0700 dir> <EVENT>`, with `RELAY_STATE_DIR` set to a private 0700 directory). Unset `TASKS_AGENT` and `TASKS_MODEL` in the launching shell. `/hooks` lists only user, project, local and plugin hooks, so it shows `0 with hooks` here: that proves no other provenance writer (such as ops `claude-provenance`) is loaded, while the private registry entry for the session proves relay's SessionStart route ran. Then run `printf '%s|%s|%s\n' "$TASKS_AGENT" "$TASKS_MODEL" "$CLAUDE_CODE_SESSION_ID"`, switch with `/model`, and run it again. Passed when the first shows `claude-code/<startup model>`, the second the new model with the same session ID, the session's env file (`~/.claude/session-env/<session>/sessionstart-hook-*.sh`) holds exactly one relay reader stanza and was not rewritten by the switch, and the scratchpad `tasks-model` (mode 0600) holds the new model. `CLAUDE_ENV_FILE` is visible to hooks, not to Bash commands. Observed on Claude Code 2.1.325, Linux, relay `8a46457a`.
 
-Record each probe's outcome on the HookQualification row it proves, citing the transcript or record, and keep the raw transcript out of the repository.
+Record each probe's outcome on the contract cell it proves, citing the transcript or record, and keep the raw transcript out of the repository.
 
 ## Addressed delivery pilot
 
@@ -277,7 +344,7 @@ run retains a partial verdict and cleanup timing when the child can finalize.
 A sandbox exit before finalization writes a launch-failure record. Keep the
 redacted evidence and use the measured dominant phase including cleanup to
 size the next run. The small pilot composition cannot qualify the installed
-HQ donor composition, a production rollback, two-host latency, or an idle wake.
+HQ donor composition, a production rollback, release latency, or an idle wake.
 
 ### Donor composition proof
 
