@@ -55,16 +55,17 @@ export function harnessErrorHolds({ cause, binary, path }) {
 }
 
 /**
- * Each probed harness on PATH with its version (or the verbatim error reading it). A harness not on PATH is
- * not listed: there is nothing installed to probe.
- * @param {NodeJS.ProcessEnv} env @returns {{harness: string, binary: string, version: string|null, error?: string}[]}
+ * Each probed harness with its binary on PATH and its version (or the verbatim error reading it). A harness
+ * not on PATH is listed with a null binary: whether that matters (the host has evidence or cutovers for it)
+ * is the detection pass's call.
+ * @param {NodeJS.ProcessEnv} env @returns {{harness: string, binary: string|null, version: string|null, error?: string}[]}
  */
 export function detectHarnesses(env) {
-  return Object.entries(PROBED).flatMap(([harness, { command }]) => {
+  return Object.entries(PROBED).map(([harness, { command }]) => {
     const binary = which(command, env.PATH);
-    if (binary === null) return [];
+    if (binary === null) return { harness, binary, version: null, error: `${command} is not on PATH (${env.PATH ?? ''})` };
     const read = readVersion(binary, env.PATH);
-    return [{ harness, binary, ...('version' in read ? { version: read.version } : { version: null, error: read.error }) }];
+    return { harness, binary, ...('version' in read ? { version: read.version } : { version: null, error: read.error }) };
   });
 }
 

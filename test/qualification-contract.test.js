@@ -16,7 +16,7 @@ import { desktopNotifier, wiresRoute } from '../scripts/hook-qualification/contr
 import * as claude from '../scripts/hook-qualification/probes/claude.mjs';
 import { fixtureHost } from './helpers/contract-host.js';
 import { createProcessOps } from '../src/bus/proc.js';
-import { harnessErrorHolds, HARNESS_ERROR } from '../scripts/hook-qualification/contract/host.mjs';
+import { detectHarnesses, harnessErrorHolds, HARNESS_ERROR } from '../scripts/hook-qualification/contract/host.mjs';
 import { relayHook } from './fixtures/six-routes.mjs';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -167,6 +167,36 @@ test('harnessErrorHolds reads --version again only for a recorded harness error'
   writeFileSync(binary, '#!/bin/sh\necho "2.1.336 (Claude Code)"\n', { mode: 0o755 });
   assert.equal(harnessErrorHolds({ cause: `${HARNESS_ERROR} at the end: boom`, binary, path }), false);
   assert.equal(harnessErrorHolds({ cause: 'tmux is not on PATH', binary, path }), false, 'other causes are the preflight\'s');
+});
+
+test('a harness missing from PATH raises a cannot-run alarm only when the host has evidence or cutovers for it', async (t) => {
+  // Break caught (review M4): a wrong PATH must not leave carried cells admitting forever with no alarm.
+  const dir = scratch(t), empty = join(dir, 'empty-bin');
+  mkdirSync(empty);
+  assert.deepEqual(detectHarnesses({ PATH: empty }), [
+    { harness: 'claude-code', binary: null, version: null, error: `claude is not on PATH (${empty})` },
+    { harness: 'codex', binary: null, version: null, error: `codex is not on PATH (${empty})` }], 'a missing harness is listed, not dropped');
+  const missing = (harness, command) => ({ harness, binary: null, version: null, error: `${command} is not on PATH (${empty})` });
+  const detect = () => [missing('claude-code', 'claude'), missing('codex', 'codex')], preflight = () => ({ ok: true });
+
+  const quiet = fixtureHost({ root: join(dir, 'quiet') });
+  await watchPass(quiet.host, { detect, preflight });
+  assert.deepEqual(quiet.notices, [], 'no observations, cutovers or committed blocks: skipped silently');
+  assert.equal(existsSync(storePath('codex', quiet.env)), false, 'and no store is created');
+
+  const committed = { 'claude-code': { schema: 2, harness: 'claude-code', build: [], contract: [printBlock('2.1.335')] } };
+  const used = fixtureHost({ root: join(dir, 'used'), committed });
+  await recordCutovers(storePath('codex', used.env), 'codex', [{ target: join(dir, 'hooks.json'), artifact: join(dir, 'cutover.json'), recoveryCommand: 'rollback', at: '2026-12-01T00:00:00Z' }]);
+  await watchPass(used.host, { detect, preflight });
+  assert.deepEqual(used.notices.map((alarm) => [alarm.kind, alarm.harness]), [['cannot-run', 'claude-code'], ['cannot-run', 'codex']]);
+  assert.match(used.notices[0].text, /cannot run: claude-code: claude is not on PATH .*committed contract blocks/);
+  assert.match(used.notices[1].text, /cannot run: codex: codex is not on PATH .*recorded cutovers/);
+  used.clock.now = new Date('2026-12-04T11:00:00Z');
+  await watchPass(used.host, { detect, preflight });
+  assert.equal(used.notices.length, 4, 'repeated on the next pass');
+  await watchPass(used.host, { detect: () => [{ harness: 'codex', binary: '/usr/bin/true', version: null, error: 'no version' }, missing('claude-code', 'claude')], preflight });
+  const codex = (await readStore(storePath('codex', used.env), 'codex')).alarms.find((alarm) => alarm.id === 'cannot-run-codex-missing');
+  assert.match(codex.cleared.reason, /codex is on PATH again \(\/usr\/bin\/true\)/);
 });
 
 test('a completed version with a drift cell launches nothing more, re-raises its drift alarm, and names the cutover', async (t) => {

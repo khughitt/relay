@@ -14,7 +14,7 @@ import { PROBED } from './host.mjs';
 
 /**
  * @typedef {import('./attempt.mjs').Host} Host
- * @typedef {{harness: string, binary: string, version: string|null, error?: string}} Detected
+ * @typedef {{harness: string, binary: string|null, version: string|null, error?: string}} Detected
  */
 
 /** @param {NodeJS.ProcessEnv} env */
@@ -85,6 +85,46 @@ async function versionAlarm(host, found) {
   if (fresh) { host.notify(fresh); host.log(/** @type {import('./alarms.mjs').Alarm} */ (fresh).text); }
 }
 
+/**
+ * What this host holds for a harness that makes its absence from PATH matter: probe observations or
+ * cutovers in its store, or contract blocks in the committed record. Empty when it holds none.
+ * @param {Host} host @param {import("../../../src/types.js").ContractStore} store @param {string} harness
+ */
+function inUse(host, store, harness) {
+  const committed = host.committed(harness);
+  return [store.observations.length ? `${store.observations.length} contract observations in the host store` : null,
+    store.cutovers.length ? `${store.cutovers.length} recorded cutovers` : null,
+    committed?.contract.length ? `${committed.contract.length} committed contract blocks` : null].filter((/** @type {string|null} */ item) => item !== null);
+}
+
+/**
+ * A harness not on PATH cannot be probed. When the host has evidence or cutovers for it, carried cells keep
+ * admitting with nothing to replace them, so one cannot-run alarm per harness is raised (and repeats), cleared
+ * once the binary is on PATH again. A harness the host holds nothing for is skipped silently, and no store is
+ * written for it.
+ * @param {Host} host @param {Detected} found
+ */
+async function missingAlarm(host, found) {
+  const file = storePath(found.harness, host.env), id = `cannot-run-${found.harness}-missing`, now = host.now().toISOString();
+  const store = await readStore(file, found.harness);
+  const active = activeAlarms(store).some((alarm) => alarm.id === id);
+  if (found.binary !== null) {
+    if (active) await updateStore(file, found.harness, (next) => { clearAlarm(next, id, now, `${found.harness} is on PATH again (${found.binary})`); return next; });
+    return;
+  }
+  const held = inUse(host, store, found.harness);
+  if (!held.length) return;
+  /** @type {import('./alarms.mjs').Alarm} */
+  const alarm = { id, kind: 'cannot-run', harness: found.harness, version: 'unknown', mode: 'any', attempt: 'none', outcome: 'failed-to-run', cause: found.error ?? 'not on PATH',
+    retry: 'Detection looks for it again on every pass.', raised: now, lastRaised: now, cleared: null,
+    text: `relay contract probe cannot run: ${found.harness}: ${found.error}, but this host has ${held.join(', ')}. Install keeps admitting on carried cells that no probe `
+      + 'replaces until the binary is found; check the PATH the detection pass runs with (the timer\'s @PATH@).' };
+  /** @type {import('./alarms.mjs').Alarm|null} */
+  let fresh = null;
+  await updateStore(file, found.harness, (next) => { if (upsertAlarm(next, alarm)) fresh = alarm; return next; });
+  if (fresh) { host.notify(fresh); host.log(alarm.text); }
+}
+
 /** A cannot-run alarm for a version the harness has moved on from no longer applies. @param {Host} host @param {Detected} found */
 async function clearOtherVersions(host, found) {
   const file = storePath(found.harness, host.env), now = host.now().toISOString();
@@ -112,13 +152,16 @@ export async function watchPass(host, { detect, preflight }) {
       const alarms = await reraiseAlarms(host, detected);
       const runs = [];
       for (const found of detected) {
+        await missingAlarm(host, found);
+        if (found.binary === null) continue;
         await versionAlarm(host, found);
         if (found.version === null) continue;
         await clearOtherVersions(host, found);
         for (const mode of PROBED[/** @type {keyof typeof PROBED} */ (found.harness)].modes) {
           const cause = retryCause(await readStore(storePath(found.harness, host.env), found.harness), found.version, mode);
-          const result = await runAttempt(host, { harness: found.harness, version: found.version, mode, binary: found.binary, by: 'watch',
-            preflight: preflight({ harness: found.harness, mode, binary: found.binary, cause }) });
+          const binary = /** @type {string} */ (found.binary);
+          const result = await runAttempt(host, { harness: found.harness, version: found.version, mode, binary, by: 'watch',
+            preflight: preflight({ harness: found.harness, mode, binary, cause }) });
           if (!result.launched && result.attempt === null) host.log(`${found.harness} ${found.version} ${mode}: no run (${result.reason})`);
           runs.push({ harness: found.harness, version: found.version, mode, ...result });
         }
