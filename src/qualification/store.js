@@ -12,7 +12,8 @@ import { checkPrivate, ensurePrivateDir } from '../bus/store.js';
 import { parseContractBlock } from '../install/qualification.js';
 import { relayError } from '../protocol.js';
 
-const HARNESSES = ['claude-code', 'codex', 'agy'];
+/** The harnesses the contract store, and the shared observations file, are kept for. */
+export const HARNESSES = Object.freeze(['claude-code', 'codex', 'agy']);
 const KEYS = ['schema', 'harness', 'observations', 'attempts', 'resets', 'alarms', 'cutovers'];
 const ATTEMPT = /^[A-Za-z0-9][A-Za-z0-9._:+-]{0,127}$/;
 const AT = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?Z)?$/;
@@ -25,6 +26,23 @@ const invalid = (message) => { throw relayError('INVALID_STORE', `invalid contra
 const time = (value) => typeof value === 'string' && AT.test(value) && !Number.isNaN(Date.parse(value));
 /** @param {string} harness */
 const known = (harness) => { if (!HARNESSES.includes(harness)) throw relayError('INVALID_QUALIFICATION', `invalid qualification: unsupported harness ${JSON.stringify(harness)}`); };
+
+/**
+ * Validates a list of stored observations, each `{attempt, at, block}`: the store's entry shape,
+ * which the shared observations file reuses. `fail` raises the caller's own error.
+ * @param {unknown} list @param {string} harness @param {(message: string) => never} fail
+ * @returns {import("../types.js").StoredObservation[]}
+ */
+export function validateObservations(list, harness, fail) {
+  if (!Array.isArray(list)) fail('observations must be an array');
+  list.forEach((entry, i) => {
+    if (!object(entry) || Object.keys(entry).some((key) => !['attempt', 'at', 'block'].includes(key))) fail(`observations[${i}] must be {attempt, at, block}`);
+    if (typeof entry.attempt !== 'string' || !ATTEMPT.test(entry.attempt)) fail(`observations[${i}] attempt must be the run's attempt id`);
+    if (!time(entry.at)) fail(`observations[${i}] at must be a UTC time`);
+    parseContractBlock(harness, entry.block, `observations[${i}] block`);
+  });
+  return /** @type {import("../types.js").StoredObservation[]} */ (list);
+}
 
 /** The default store for a harness: relay's state directory (RELAY_STATE_DIR or $XDG_STATE_HOME/relay), then qualification/<harness>.json. @param {string} harness @param {NodeJS.ProcessEnv} [env] */
 export function storePath(harness, env = process.env) {
@@ -47,13 +65,7 @@ export function validateStore(value, harness) {
   const extra = Object.keys(value).find((key) => !KEYS.includes(key));
   if (extra !== undefined) invalid(`unexpected field ${JSON.stringify(extra)}`);
   if (value.harness !== harness) invalid(`the store is for ${JSON.stringify(value.harness)}, not ${harness}`);
-  if (!Array.isArray(value.observations)) invalid('observations must be an array');
-  value.observations.forEach((entry, i) => {
-    if (!object(entry) || Object.keys(entry).some((key) => !['attempt', 'at', 'block'].includes(key))) invalid(`observations[${i}] must be {attempt, at, block}`);
-    if (typeof entry.attempt !== 'string' || !ATTEMPT.test(entry.attempt)) invalid(`observations[${i}] attempt must be the run's attempt id`);
-    if (!time(entry.at)) invalid(`observations[${i}] at must be a UTC time`);
-    parseContractBlock(harness, entry.block, `observations[${i}] block`);
-  });
+  validateObservations(value.observations, harness, invalid);
   if (!object(value.attempts) || Object.values(value.attempts).some((modes) => !object(modes)
     || Object.values(modes).some((list) => !Array.isArray(list) || list.some((attempt) => !object(attempt))))) invalid('attempts must map version to mode to a list of attempts');
   if (!Array.isArray(value.resets)) invalid('resets must be an array');

@@ -133,6 +133,8 @@
  * @typedef {{target: string, artifact: string, recoveryCommand: string, at: string}} Cutover
  * @typedef {{version: string, mode: string, at: string, authority: string, by: string, attempts: string[]}} AttemptReset
  * @typedef {{schema: 1, harness: string, observations: StoredObservation[], attempts: Record<string, Record<string, Record<string, unknown>[]>>, resets: AttemptReset[], alarms: Record<string, unknown>[], cutovers: Cutover[]}} ContractStore
+ * @typedef {{schema: 1, harness: string, observations: StoredObservation[]}} SharedObservations
+ * @typedef {{schema: 1, writers: {harness: string, platform: string, host: string}[]}} WriterDeclaration
  * @typedef {{harness: string, version: string, mode: string, platform: string, relayCommit: string|null, configDigest: string}} QualificationTarget
  * @typedef {{events: string[], node: string|null, relay: string, subscribers: string|null}} RelayPair
  * @typedef {RelayPair & {nodeDigest: string|null, binaryDigest: string, configDigest: string|null}} PairDigests
