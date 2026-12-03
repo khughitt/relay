@@ -5,6 +5,10 @@
 #   @NODE@          the node executable (Node 22 or later)
 #   @PATH@          a PATH that finds claude, codex, bwrap and tmux
 #   @MANIFEST_SET@  the benchmark's timed inputs, SET[=FIXTURE]
+#   @SETTINGS@      one `--settings FILE` per harness settings file on the host that may wire a relay
+#                   route: every Claude Code home (hq-rendered ones included) and each Codex hooks.json,
+#                   the Claude Code file the selection run plans over first, e.g.
+#                   --settings /home/u/.claude/settings.json --settings /home/u/hq/harnesses/claude/work/settings.json
 # The pass reserves at most 2 attempts per harness version and mode and gives each run a hard
 # 20-minute deadline, so one pass takes at most about 20 minutes per mode it runs.
 [Unit]
@@ -14,6 +18,6 @@ Description=relay harness contract detection pass
 Type=oneshot
 WorkingDirectory=@CHECKOUT@
 Environment=PATH=@PATH@
-ExecStart=@NODE@ @CHECKOUT@/scripts/hook-qualification/contract.mjs watch --manifest-set @MANIFEST_SET@
+ExecStart=@NODE@ @CHECKOUT@/scripts/hook-qualification/contract.mjs watch @SETTINGS@ --manifest-set @MANIFEST_SET@
 TimeoutStartSec=90min
 KillMode=control-group

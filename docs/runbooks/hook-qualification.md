@@ -84,7 +84,7 @@ Record a passing route in the record's build entry for the measured relay commit
 
 `scripts/hook-qualification/contract.mjs` records, for each installed harness version and session mode, the contract checks of every route the installer binds: `selection`, `decode`, `nativeReply`, `liveDelivery`, `retryFlag` and `outerFailure`, and the native context limit. One run, for one harness version and mode, does the following in order:
 
-1. **Selection.** It writes the installer's own bindings (`planHooks` from this checkout) over the host's hook table (`--settings`, by default the user's Claude Code settings) into a scratch settings file, runs the `routes` selection program and the default program (whose startup and resumed turns show SessionStart's two cases), and judges every route on the run that elicits it.
+1. **Selection.** It writes the installer's own bindings (`planHooks` from this checkout) over the host's hook table (the first `--settings` file, a Claude Code settings file) into a scratch settings file, runs the `routes` selection program and the default program (whose startup and resumed turns show SessionStart's two cases), and judges every route on the run that elicits it.
 2. **Decode.** It compares each route's live payloads with the benchmark's timed inputs (`--manifest-set SET[=FIXTURE]`, repeatable), as `decode.mjs --live` does.
 3. **Live probes.** It runs `delivery`, `stop-retry`, `outer-timeout` and `outer-kill` (see [Live native probes](#live-native-probes)) in the run's session mode.
 
@@ -95,11 +95,13 @@ Each run uses the harness binary on `PATH` (or `--harness-bin`), a private tmux 
 ```sh
 bwrap --dev-bind / / --unshare-net --die-with-parent \
   node scripts/hook-qualification/contract.mjs run --harness claude-code --mode print --reason "REASON" \
-    --manifest-set SET=FIXTURE [--settings FILE] [--harness-bin PATH] [--workload FILE]
-node scripts/hook-qualification/contract.mjs watch --manifest-set SET=FIXTURE [--settings FILE]
+    --settings FILE [--settings FILE]... --manifest-set SET=FIXTURE [--harness-bin PATH] [--workload FILE]
+node scripts/hook-qualification/contract.mjs watch --settings FILE [--settings FILE]... --manifest-set SET=FIXTURE
 node scripts/hook-qualification/contract.mjs alarms [--all]
-node scripts/hook-qualification/contract.mjs recovered --alarm ID
+node scripts/hook-qualification/contract.mjs recovered --alarm ID --settings FILE [--settings FILE]...
 ```
+
+`--settings FILE` is repeatable and required by `run`, `watch` and `recovered`, which refuse without it (exit `2`): it declares every harness settings file on the host whose hook table may wire a relay route, one per harness home, including homes rendered outside `relay install` (such as a second Claude Code home launched through a `CLAUDE_CONFIG_DIR` override) and each Codex `hooks.json`. Drift alarms scan exactly these files and the store's cutover targets. List the Claude Code settings file the selection run should plan over first.
 
 - **`run`** is a manual run. Start it under `bwrap` as shown: it refuses unless only the loopback interface is visible. `--reason` is recorded with the attempt as `manual: REASON`. It exits `0` when the attempt completed, `1` when it was refused or did not complete, and `2` on a usage error.
 - **`watch`** is one detection pass, the unit the timer runs. It launches each run under `bwrap` itself, so `bwrap` must be on its `PATH`. A pass holds `qualification/watch.lock` under the state directory, and an overlapping pass skips. Every pass runs every step:
@@ -110,7 +112,7 @@ node scripts/hook-qualification/contract.mjs recovered --alarm ID
 
   It exits `0` when the pass ran to the end, even when it launched nothing.
 - **`alarms`** prints each active alarm's id and text; `--all` includes cleared alarms with when and why they cleared.
-- **`recovered --alarm ID`** rereads the hook tables of the settings files the drift alarm names, the harness's own settings file and every recorded cutover target. It clears the alarm only when no relay `hook` command carrying the route key remains in any of them, or the installed harness version now has the check `passed` or `not-applicable` at exactly that version and mode (this checkout's committed record merged with the store). A file that cannot be read counts as still wired. It exits `0` when it cleared the alarm and `1` otherwise. A cannot-run alarm is not cleared this way: it clears when its mode completes an attempt at that version, or when the harness moves to another version.
+- **`recovered --alarm ID`** rereads the hook tables of the declared `--settings` files, every recorded cutover target and every file the drift alarm has named. It clears the alarm when the installed harness version now has the check `passed` or `not-applicable` at exactly that version and mode (this checkout's committed record merged with the store), or when the alarm has named at least one settings file and no relay `hook` command for that harness carrying the route key remains in any file it read. An alarm that named no file (its scan found no wiring) is kept and says so: finding nothing means the scan missed the route's hook table. A file that cannot be read counts as still wired. It exits `0` when it cleared the alarm and `1` otherwise. A cannot-run alarm is not cleared this way: it clears when its mode completes an attempt at that version, or when the harness moves to another version.
 
 ### Attempts
 
@@ -128,12 +130,12 @@ The store keeps each run as an attempt under `attempts[version][mode]`: `{id, st
 
 Alarms are kept in the store's `alarms` list, shown as a critical desktop notice through `notify-send` when a session bus is available (`DBUS_SESSION_BUS_ADDRESS`, or `$XDG_RUNTIME_DIR/bus`), printed on the pass's output, and raised again on every pass until cleared.
 
-- A **drift alarm** is raised for each `drift` cell a completed attempt wrote. It names the route, its role, the failed check, the harness version and mode, and the cell's evidence. It names each settings file whose hook table wires a relay `hook` command carrying the route key, among the harness's own settings file (Claude Code `$CLAUDE_CONFIG_DIR/settings.json`, by default under `~/.claude`; Codex `$CODEX_HOME/hooks.json`, by default under `~/.codex`) and every target in the store's `cutovers`. For each such file it gives the latest recorded cutover (its artifact, date and frozen recovery command, and every file that rollback would restore) or, when none is recorded, the hand edit. An observer route's alarm says that the route cannot block the harness. What to do is in [hook-install-rollback.md](hook-install-rollback.md#drift-alarm).
+- A **drift alarm** is raised for each `drift` cell a completed attempt wrote. It names the route, its role, the failed check, the harness version and mode, and the cell's evidence. It names each settings file whose hook table wires a relay `hook` command for that harness carrying the route key, among the declared `--settings` files and every target in the store's `cutovers`, and keeps every file it has named (in its `files`) for its recovery check. When it names none, it says the scan found no wiring. For each such file it gives the latest recorded cutover (its artifact, date and frozen recovery command, and every file that rollback would restore) or, when none is recorded, the hand edit. An observer route's alarm says that the route cannot block the harness. What to do is in [hook-install-rollback.md](hook-install-rollback.md#drift-alarm).
 - A **cannot-run alarm** is raised on the first attempt that does not complete (`failed-to-run`, `deadline` or `interrupted`) and repeats until the mode completes an attempt at that version. It names the version, mode, outcome and cause, and whether a retry is still possible: on the next pass, once a named cause clears (for example "waiting for: tmux is not on PATH"), or only by a manual reset.
 
 ### Timer units
 
-`scripts/hook-qualification/systemd/relay-contract-watch.service` runs one `watch` pass (`Type=oneshot`, `TimeoutStartSec=90min`, `KillMode=control-group`), and `relay-contract-watch.timer` runs it hourly (`Persistent=true`, up to 5 minutes' random delay). They are templates: before installing them as user units, replace `@CHECKOUT@` (the clean relay checkout the probe runs from), `@NODE@` (Node 22 or later), `@PATH@` (a `PATH` that finds `claude`, `codex`, `bwrap` and `tmux`) and `@MANIFEST_SET@` (the benchmark's timed inputs, `SET=FIXTURE`). The pass reads the user's own Claude Code settings for the hook table.
+`scripts/hook-qualification/systemd/relay-contract-watch.service` runs one `watch` pass (`Type=oneshot`, `TimeoutStartSec=90min`, `KillMode=control-group`), and `relay-contract-watch.timer` runs it hourly (`Persistent=true`, up to 5 minutes' random delay). They are templates: before installing them as user units, replace `@CHECKOUT@` (the clean relay checkout the probe runs from), `@NODE@` (Node 22 or later), `@PATH@` (a `PATH` that finds `claude`, `codex`, `bwrap` and `tmux`), `@MANIFEST_SET@` (the benchmark's timed inputs, `SET=FIXTURE`) and `@SETTINGS@`, which expands to one `--settings FILE` per harness settings file on the host (every Claude Code home, hq-rendered ones included, and each Codex `hooks.json`; the Claude Code file the selection run plans over first), for example `--settings /home/u/.claude/settings.json --settings /home/u/hq/harnesses/claude/work/settings.json`. Systemd does not expand a glob or a variable there, so write each path out.
 
 Enabling the timer is a persistent host change, asked for at activation together with the standing grant below: copy the filled units into the user unit directory, then run `systemctl --user daemon-reload` and `systemctl --user enable --now relay-contract-watch.timer`. Its passes log to `journalctl --user -u relay-contract-watch`. `systemctl --user disable --now relay-contract-watch.timer` stops it and revokes the grant.
 

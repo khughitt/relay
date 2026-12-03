@@ -19,21 +19,18 @@ import { commandWords, routeOf } from '../hook-settings.mjs';
 const slug = (/** @type {string} */ value) => value.replace(/[^A-Za-z0-9._-]+/g, '_');
 const EVIDENCE = 400;
 
-/** The harness's own settings file relay installs into by default: Claude Code's user settings, Codex's hooks.json. @param {string} harness @param {NodeJS.ProcessEnv} env */
-export function defaultSettingsFiles(harness, env) {
-  const home = env.HOME ?? '/nonexistent';
-  if (harness === 'claude-code') return [join(env.CLAUDE_CONFIG_DIR ?? join(home, '.claude'), 'settings.json')];
-  if (harness === 'codex') return [join(env.CODEX_HOME ?? join(home, '.codex'), 'hooks.json')];
-  throw new Error(`no settings location for ${harness}`);
-}
-
 /** The words of a hook command: parsed when the generator's syntax allows, else split on whitespace with quotes dropped. @param {string} command */
 function words(command) {
   try { return commandWords(command); } catch { return command.trim().split(/\s+/).map((word) => word.replace(/^['"]|['"]$/g, '')); }
 }
 
-/** Whether a hooks table holds a relay `hook` command carrying this route key, under the route's native event. @param {any} hooks @param {string} routeKey */
-export function wiresRoute(hooks, routeKey) {
+/**
+ * Whether a hooks table holds a relay `hook` command for this harness carrying this route key, under the
+ * route's native event. A declared settings list may mix harnesses' files, so the command's `--harness`
+ * must name the alarm's.
+ * @param {any} hooks @param {string} routeKey @param {string} harness
+ */
+export function wiresRoute(hooks, routeKey, harness) {
   const { event } = routeOf(routeKey);
   const groups = hooks?.[event];
   if (groups === undefined) return false;
@@ -41,20 +38,22 @@ export function wiresRoute(hooks, routeKey) {
   return groups.some((group) => (group?.hooks ?? []).some((/** @type {any} */ hook) => {
     if (typeof hook?.command !== 'string') return false;
     const argv = words(hook.command), at = argv.findIndex((word) => ['relay.js', 'relay'].includes(basename(word)));
-    return at >= 0 && argv[at + 1] === 'hook' && argv.at(-1) === routeKey;
+    if (at < 0 || argv[at + 1] !== 'hook' || argv.at(-1) !== routeKey) return false;
+    const flag = argv.indexOf('--harness', at);
+    return flag >= 0 && argv[flag + 1] === harness;
   }));
 }
 
 /**
  * Reads each settings file's hook table afresh. A missing file wires nothing; a file that cannot be read or
  * parsed is reported with `wired: null`, which never counts as unwired.
- * @param {string} routeKey @param {string[]} files @param {(file: string) => string} [read]
+ * @param {string} harness @param {string} routeKey @param {string[]} files @param {(file: string) => string} [read]
  * @returns {Wiring[]}
  */
-export function wiringOf(routeKey, files, read = (file) => readFileSync(file, 'utf8')) {
+export function wiringOf(harness, routeKey, files, read = (file) => readFileSync(file, 'utf8')) {
   return [...new Set(files)].map((file) => {
     if (!existsSync(file)) return { file, wired: false };
-    try { return { file, wired: wiresRoute(JSON.parse(read(file)).hooks, routeKey) }; }
+    try { return { file, wired: wiresRoute(JSON.parse(read(file)).hooks, routeKey, harness) }; }
     catch (error) { return { file, wired: null, error: error instanceof Error ? error.message : String(error) }; }
   });
 }
@@ -82,7 +81,10 @@ export function driftText(alarm, wiring, cutovers) {
   const native = routeOf(event).event;
   const lines = [`relay contract drift: ${harness} ${version} ${mode}, route ${event} (${role}): ${check} drifted. ${evidence.join('; ').slice(0, EVIDENCE)}`];
   const wired = wiring.filter((entry) => entry.wired !== false);
-  if (!wired.length) lines.push(`No settings file read wires a relay hook for ${event}.`);
+  if (!wired.length) {
+    lines.push(`No relay hook for ${event} was found in ${wiring.map((entry) => entry.file).join(', ') || 'any declared settings file'}.`
+      + (alarm.files?.length ? '' : ' The alarm named no settings file when it was raised: the scan found no wiring, so it cannot show the route removed. Declare every settings file that may wire it with --settings.'));
+  }
   for (const entry of wired) {
     const where = entry.wired === null ? `${entry.file} cannot be read (${entry.error}), so it may wire ${event}` : `${entry.file} wires ${event}`;
     const cutover = cutoverFor(cutovers, entry.file);
@@ -91,7 +93,8 @@ export function driftText(alarm, wiring, cutovers) {
       : `${where}: no cutover is recorded for it; edit the relay hook command ending in ${event} out of hooks.${native} by hand, or plan a new cutover from the current file`);
   }
   if (role === 'observer') lines.push('An observer route cannot block the harness; leaving it wired is the operator\'s choice.');
-  lines.push(`Clears when no relay hook for ${event} remains in these files, or the installed ${harness} has ${check} observed: contract.mjs recovered --alarm ${alarm.id}`);
+  lines.push(`Clears when no relay hook for ${event} remains in the declared settings files, the cutover targets and the files this alarm named`
+    + ` (once it has named one), or the installed ${harness} has ${check} observed: contract.mjs recovered --alarm ${alarm.id} --settings FILE...`);
   return lines.join('\n');
 }
 
@@ -115,12 +118,15 @@ export const activeAlarms = (store) => /** @type {Alarm[]} */ (store.alarms).fil
 
 /**
  * Adds the alarm when no active alarm has its id, else refreshes the active one's fields (keeping when it
- * was first raised). Returns whether it is new.
+ * was first raised and every file it has named). Returns whether it is new.
  * @param {ContractStore} store @param {Alarm} alarm
  */
 export function upsertAlarm(store, alarm) {
   const current = activeAlarms(store).find((entry) => entry.id === alarm.id);
-  if (current) { Object.assign(current, { ...alarm, raised: current.raised }); return false; }
+  if (current) {
+    Object.assign(current, { ...alarm, raised: current.raised, ...(alarm.kind === 'drift' ? { files: namedFiles(current, alarm.files ?? []) } : {}) });
+    return false;
+  }
   store.alarms.push(alarm);
   return true;
 }
@@ -133,20 +139,34 @@ export function clearAlarm(store, id, at, reason) {
 }
 
 /**
- * Whether a drift alarm's route has recovered: either a fresh read of every named hook table shows no relay
- * hook carrying the route key, or the installed harness version has the check observed (passed or
- * not-applicable at exactly that version and mode, in the committed record merged with the host store).
+ * The files a drift alarm names: those it named before, then the ones a scan now finds wired (or
+ * unreadable), in first-seen order. A file once named stays named.
+ * @param {Alarm} alarm @param {string[]} found
+ */
+export const namedFiles = (alarm, found) => [...new Set([...(alarm.files ?? []), ...found])];
+
+/**
+ * Whether a drift alarm's route has recovered. Either the installed harness version has the check observed
+ * (passed or not-applicable at exactly that version and mode, in the committed record merged with the host
+ * store), or the alarm has named at least one settings file and a fresh read of every file scanned (the
+ * declared settings files, the cutover targets and the files the alarm named) shows no relay hook carrying
+ * the route key. An alarm that has named no file is never recovered by the scan: finding no wiring there
+ * means the scan missed the route's hook table, not that it was removed.
  * @param {{alarm: Alarm, wiring: Wiring[], installed: string|null, merged: import("../../../src/types.js").MergedQualification, platform: string}} options
  * @returns {{recovered: boolean, reason: string}}
  */
 export function recoveredCheck({ alarm, wiring, installed, merged, platform }) {
-  const wired = wiring.filter((entry) => entry.wired !== false);
-  if (!wired.length) return { recovered: true, reason: `no relay hook for ${alarm.event} remains in ${wiring.map((entry) => entry.file).join(', ') || 'any settings file'}` };
   const cell = installed === null ? null : merged.cells.find((o) => o.version === installed && o.sessionMode === alarm.mode && o.platform === platform
     && o.event === alarm.event && o.role === alarm.role && o.check === alarm.check);
   if (cell && ['passed', 'not-applicable'].includes(cell.cell.status)) return { recovered: true, reason: `the installed ${alarm.harness} ${installed} has ${alarm.check} observed ${cell.cell.status} (${cell.cell.at})` };
-  return { recovered: false, reason: `${wired.map((entry) => entry.wired === null ? `${entry.file} cannot be read (${entry.error})` : `${entry.file} still wires ${alarm.event}`).join('; ')}; `
-    + `the installed ${alarm.harness} ${installed ?? 'version is unknown'}${cell ? ` has ${alarm.check} ${cell.cell.status}` : ` has no ${alarm.check} observation in ${alarm.mode} mode`}` };
+  const version = `the installed ${alarm.harness} ${installed ?? 'version is unknown'}${cell ? ` has ${alarm.check} ${cell.cell.status}` : ` has no ${alarm.check} observation in ${alarm.mode} mode`}`;
+  const read = wiring.map((entry) => entry.file).join(', ') || 'no file';
+  if (!alarm.files?.length) {
+    return { recovered: false, reason: `the alarm named no settings file when it was raised: the scan found no wiring for ${alarm.event} (read ${read}), so it cannot show the route removed; ${version}` };
+  }
+  const wired = wiring.filter((entry) => entry.wired !== false);
+  if (!wired.length) return { recovered: true, reason: `no relay hook for ${alarm.event} remains in ${read}` };
+  return { recovered: false, reason: `${wired.map((entry) => entry.wired === null ? `${entry.file} cannot be read (${entry.error})` : `${entry.file} still wires ${alarm.event}`).join('; ')}; ${version}` };
 }
 
 /** The committed record and the host store's observations, merged as install merges them. @param {string} harness @param {any} committed @param {ContractStore} store */

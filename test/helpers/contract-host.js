@@ -18,7 +18,7 @@ export function fixtureHost({ root, clock = { now: new Date('2026-12-04T10:00:00
     command: (run) => { launches.push(run); return [process.execPath, FIXTURE, ...behaviour.args, run.runDir]; },
     childEnv: (runDir) => ({ PATH: env.PATH, HOME: join(runDir, 'home') }),
     notify: (alarm) => { notices.push(alarm); return true; },
-    settingsFiles: (_harness, store) => [...settings, ...store.cutovers.map((cutover) => cutover.target)],
+    settingsFiles: (store) => [...settings, ...store.cutovers.map((cutover) => cutover.target)],
     readSettings: (file) => readFileSync(file, 'utf8'),
     committed: () => committed,
     log: (line) => { logs.push(line); },

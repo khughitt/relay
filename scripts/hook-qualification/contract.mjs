@@ -3,26 +3,29 @@
 // The harness contract probe (design revision 8): observes what an installed harness version does with
 // relay's hooks and records it in the host contract store, unattended. Repository-only, like the other probes.
 //
-//   node contract.mjs run --harness claude-code|codex --mode interactive|print --reason TEXT
-//       [--reset-attempts --authority "WHO, WHEN, WHERE"] [--settings FILE] [--manifest-set SET[=FIXTURE]]... [--workload FILE] [--harness-bin PATH]
-//   node contract.mjs watch [--settings FILE] [--manifest-set SET[=FIXTURE]]... [--workload FILE]
+//   node contract.mjs run --harness claude-code|codex --mode interactive|print --reason TEXT --settings FILE...
+//       [--reset-attempts --authority "WHO, WHEN, WHERE"] [--manifest-set SET[=FIXTURE]]... [--workload FILE] [--harness-bin PATH]
+//   node contract.mjs watch --settings FILE... [--manifest-set SET[=FIXTURE]]... [--workload FILE]
 //   node contract.mjs alarms [--all]
-//   node contract.mjs recovered --alarm ID
+//   node contract.mjs recovered --alarm ID --settings FILE...
 //
 // `run` refuses unless only the loopback interface is visible: start it under
 // `bwrap --dev-bind / / --unshare-net --die-with-parent`. `watch`, one detection pass for the user timer,
 // launches each run under that bwrap itself. Both reserve the attempt in the store before launching
 // (at most 2 per harness version and mode), give each run 20 minutes in its own process group, keep raw
 // run directories under relay's state directory (contract-runs/, pruned after 14 days) and raise alarms.
-// `--settings` is the host's Claude Code settings file whose hook table the installer's bindings are
-// planned over (default: the user settings); each `--manifest-set` names the benchmark's timed inputs.
+// `--settings FILE` (repeatable, at least one) declares every harness settings file on the host whose hook
+// table may wire a relay route: each harness home, including any rendered outside `relay install`. Drift
+// alarms scan exactly these plus the store's cutover targets (and, on recovery, the files the alarm named).
+// The first is the Claude Code settings file whose hook table the installer's bindings are planned over for
+// the selection run. Each `--manifest-set` names the benchmark's timed inputs.
 // The `probe` subcommand is the reserved run's own process and is not run by hand.
 import { readFileSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { readStore, storePath } from '../../src/qualification/index.js';
-import { activeAlarms, defaultSettingsFiles, desktopNotifier } from './contract/alarms.mjs';
+import { activeAlarms, desktopNotifier } from './contract/alarms.mjs';
 import { runAttempt } from './contract/attempt.mjs';
 import { committedRecord, detectHarnesses, preflight, PROBED, readVersion, which } from './contract/host.mjs';
 import { probeMain } from './contract/probe.mjs';
@@ -40,8 +43,8 @@ const usage = (/** @type {string} */ message) => { throw new Usage(message); };
 /**
  * The real host: this process's clock, pid and boot, the probe command (under bwrap when `wrapped`), a
  * child environment built key by key with a scratch HOME and relay state inside the run directory, the
- * desktop notifier, and the settings files relay installs into plus every recorded cutover target.
- * @param {NodeJS.ProcessEnv} env @param {{wrapped: boolean, settings: string|null, manifestSets: string[], workload: string}} options
+ * desktop notifier, and the declared settings files plus every recorded cutover target.
+ * @param {NodeJS.ProcessEnv} env @param {{wrapped: boolean, settings: string[], manifestSets: string[], workload: string}} options
  * @returns {import('./contract/attempt.mjs').Host}
  */
 function realHost(env, { wrapped, settings, manifestSets, workload }) {
@@ -51,12 +54,12 @@ function realHost(env, { wrapped, settings, manifestSets, workload }) {
       const bwrap = wrapped ? which('bwrap', env.PATH) ?? usage('bwrap is not on PATH') : null;
       return [...(bwrap ? [bwrap, '--dev-bind', '/', '/', '--unshare-net', '--die-with-parent'] : []), process.execPath, SELF, 'probe',
         '--harness', harness, '--mode', mode, '--version', version, '--run-dir', runDir, '--harness-bin', binary, '--workload', workload,
-        ...(harness === 'claude-code' ? ['--settings', settings ?? defaultSettingsFiles(harness, env)[0]] : []),
+        ...(harness === 'claude-code' ? ['--settings', settings[0]] : []),
         ...manifestSets.flatMap((set) => ['--manifest-set', set])];
     },
     childEnv: (runDir) => ({ PATH: env.PATH ?? '/usr/bin:/bin', HOME: join(runDir, 'home'), LANG: 'C.UTF-8', RELAY_STATE_DIR: join(runDir, 'relay-state') }),
     notify: desktopNotifier(env),
-    settingsFiles: (harness, store) => [...defaultSettingsFiles(harness, env), ...store.cutovers.map((cutover) => cutover.target)],
+    settingsFiles: (store) => [...settings, ...store.cutovers.map((cutover) => cutover.target)],
     readSettings: (file) => readFileSync(file, 'utf8'),
     committed: (harness) => committedRecord(ROOT, harness),
     log: (line) => { process.stdout.write(`${line}\n`); },
@@ -68,14 +71,18 @@ async function main(argv) {
   const [command, ...rest] = argv;
   const { values } = parseArgs({ args: rest, options: {
     harness: { type: 'string' }, mode: { type: 'string' }, reason: { type: 'string' }, 'reset-attempts': { type: 'boolean' }, authority: { type: 'string' },
-    settings: { type: 'string' }, 'manifest-set': { type: 'string', multiple: true }, workload: { type: 'string' }, 'harness-bin': { type: 'string' },
+    settings: { type: 'string', multiple: true }, 'manifest-set': { type: 'string', multiple: true }, workload: { type: 'string' }, 'harness-bin': { type: 'string' },
     all: { type: 'boolean' }, alarm: { type: 'string' }, version: { type: 'string' }, 'run-dir': { type: 'string' },
   } });
-  const env = process.env, settings = values.settings ?? null, manifestSets = values['manifest-set'] ?? [], workload = values.workload ?? WORKLOAD;
+  const env = process.env, settings = values.settings ?? [], manifestSets = values['manifest-set'] ?? [], workload = values.workload ?? WORKLOAD;
   if (command === 'probe') {
     const { harness, mode, version } = values, runDir = values['run-dir'], binary = values['harness-bin'];
     if (!harness || !mode || !version || !runDir || !binary) usage('probe needs --harness, --mode, --version, --run-dir and --harness-bin');
-    return probeMain({ harness, mode, version, runDir, binary, settings, manifestSets, workload });
+    if (settings.length > 1) usage('probe takes at most one --settings FILE, the hook table the selection run plans over');
+    return probeMain({ harness, mode, version, runDir, binary, settings: settings[0] ?? null, manifestSets, workload });
+  }
+  if (['run', 'watch', 'recovered'].includes(command ?? '') && !settings.length) {
+    usage(`${command} needs at least one --settings FILE: every harness settings file on this host whose hook table may wire a relay route`);
   }
   if (command === 'run') {
     const { harness, mode, reason } = values;

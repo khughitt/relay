@@ -158,14 +158,21 @@ test('a completed version with a drift cell launches nothing more, re-raises its
   assert.ok(failure.text.includes(`restores ${settings}, /home/u/.claude/other.json`), 'the files a rollback restores');
   assert.match(failure.text, /An observer route cannot block the harness/);
   const ups = drift.find((alarm) => alarm.event === 'UserPromptSubmit' && alarm.role === 'notice' && alarm.check === 'liveDelivery');
-  assert.match(ups.text, /No settings file read wires a relay hook for UserPromptSubmit/);
+  assert.match(ups.text, /No relay hook for UserPromptSubmit was found in /);
+  assert.deepEqual(failure.files, [settings], 'the alarm records the file it named at raise time');
+  assert.deepEqual(ups.files, []);
 
   const before = fixture.notices.length;
   fixture.clock.now = new Date('2026-12-04T11:00:00Z');
   await watchPass(fixture.host, { detect, preflight: () => ({ ok: false, cause: 'tmux is not on PATH', established: true }) });
   assert.equal(fixture.launches.length, 1, 'the completed mode launches nothing');
   assert.ok(fixture.notices.slice(before).some((alarm) => alarm.id === failure.id), 'its drift alarm is re-raised');
-  assert.ok(!fixture.notices.slice(before).some((alarm) => alarm.id === ups.id), 'an alarm for a route no file wires has recovered and is cleared');
+  const kept = fixture.notices.slice(before).find((alarm) => alarm.id === ups.id);
+  assert.ok(kept, 'an alarm that named no file at raise time is kept: finding no wiring is not recovery');
+  assert.match(kept.text, /the scan found no wiring/);
+  const unnamed = await recoverAlarm(fixture.host, { id: ups.id, detect });
+  assert.equal(unnamed.recovered, false);
+  assert.match(unnamed.reason, /named no settings file when it was raised: the scan found no wiring/);
 
   const refused = await recoverAlarm(fixture.host, { id: failure.id, detect });
   assert.equal(refused.recovered, false);
@@ -192,6 +199,91 @@ test('recovered also clears a drift alarm once the installed version has the che
   const back = await recoverAlarm(fixture.host, { id, detect: () => [{ harness: 'claude-code', binary: '/usr/bin/true', version: '2.1.335' }] });
   assert.equal(back.recovered, true, back.reason);
   assert.match(back.reason, /2\.1\.335 has decode observed passed/);
+});
+
+test('a drift alarm in a second declared home holds until every declared home is unwired (two Claude homes)', async (t) => {
+  // Break caught: rolling back the default home only must not clear an alarm while a second home, rendered
+  // without a recorded cutover, still runs the drifted route.
+  const dir = scratch(t), blockFile = join(dir, 'block.json'), home = join(dir, 'home.json'), work = join(dir, 'work.json');
+  writeFileSync(blockFile, JSON.stringify(printBlock()));
+  const wired = JSON.stringify({ hooks: { StopFailure: [{ hooks: [{ type: 'command', command: relayHook('StopFailure') }] }] } });
+  writeFileSync(home, wired); writeFileSync(work, wired);
+  const fixture = fixtureHost({ root: dir, behaviour: { args: ['block', blockFile] }, settings: [home, work] });
+  await runAttempt(fixture.host, { harness: 'claude-code', version: VERSION, mode: 'print', binary: '/usr/bin/true', by: 'watch', preflight: { ok: true } });
+  const alarm = fixture.notices.find((entry) => entry.event === 'StopFailure' && entry.check === 'decode');
+  assert.deepEqual(alarm.files, [home, work]);
+  assert.match(alarm.text, /work\.json wires StopFailure: no cutover is recorded for it; edit the relay hook command/);
+  writeFileSync(home, JSON.stringify({ hooks: {} }));
+  const detect = () => [{ harness: 'claude-code', binary: '/usr/bin/true', version: VERSION }];
+  const held = await recoverAlarm(fixture.host, { id: alarm.id, detect });
+  assert.equal(held.recovered, false);
+  assert.match(held.reason, /work\.json still wires StopFailure/);
+  writeFileSync(work, JSON.stringify({ hooks: {} }));
+  const cleared = await recoverAlarm(fixture.host, { id: alarm.id, detect });
+  assert.equal(cleared.recovered, true, cleared.reason);
+});
+
+test('recovered through the CLI reads every declared --settings file, not the default home', async (t) => {
+  // Break caught (review I2): the drift was raised naming the default home only; the operator rolled that back,
+  // but the work home, rendered by hq with no cutover, still wires the route.
+  const dir = scratch(t), blockFile = join(dir, 'block.json'), home = join(dir, 'home.json'), work = join(dir, 'work.json'), bin = join(dir, 'bin');
+  mkdirSync(bin);
+  writeFileSync(blockFile, JSON.stringify(printBlock()));
+  const wired = JSON.stringify({ hooks: { StopFailure: [{ hooks: [{ type: 'command', command: relayHook('StopFailure') }] }] } });
+  writeFileSync(home, wired); writeFileSync(work, wired);
+  const fixture = fixtureHost({ root: dir, behaviour: { args: ['block', blockFile] }, settings: [home] });
+  await runAttempt(fixture.host, { harness: 'claude-code', version: VERSION, mode: 'print', binary: '/usr/bin/true', by: 'watch', preflight: { ok: true } });
+  const id = fixture.notices.find((entry) => entry.event === 'StopFailure' && entry.check === 'decode').id;
+  writeFileSync(home, JSON.stringify({ hooks: {} }));
+  // PATH holds no harness, so nothing is detected and no harness binary runs.
+  const env = { PATH: bin, HOME: dir, RELAY_STATE_DIR: join(dir, 'state') };
+  const cli = (...args) => spawnSync(process.execPath, [CONTRACT, ...args], { encoding: 'utf8', env, timeout: 30000 });
+  const refused = cli('recovered', '--alarm', id, '--settings', home, '--settings', work);
+  assert.equal(refused.status, 1, refused.stderr);
+  assert.match(refused.stdout, /refused: .*work\.json still wires StopFailure/);
+  for (const command of [['recovered', '--alarm', id], ['watch', '--manifest-set', 'set.json']]) {
+    const usage = cli(...command);
+    assert.equal(usage.status, 2, `${command[0]}: ${usage.stdout}`);
+    assert.match(usage.stderr, /needs at least one --settings FILE/);
+  }
+  writeFileSync(work, JSON.stringify({ hooks: {} }));
+  const cleared = cli('recovered', '--alarm', id, '--settings', home, '--settings', work);
+  assert.equal(cleared.status, 0, cleared.stdout + cleared.stderr);
+  assert.match(cleared.stdout, /cleared: .*no relay hook for StopFailure remains/);
+});
+
+test('a file the alarm named stays in its recovery read after it leaves the declared list', async (t) => {
+  // Break caught: dropping a still-wired home from --settings must not clear the alarm that named it.
+  const dir = scratch(t), blockFile = join(dir, 'block.json'), home = join(dir, 'home.json'), other = join(dir, 'other.json');
+  writeFileSync(blockFile, JSON.stringify(printBlock()));
+  writeFileSync(home, JSON.stringify({ hooks: { StopFailure: [{ hooks: [{ type: 'command', command: relayHook('StopFailure') }] }] } }));
+  writeFileSync(other, JSON.stringify({ hooks: {} }));
+  const first = fixtureHost({ root: dir, behaviour: { args: ['block', blockFile] }, settings: [home] });
+  await runAttempt(first.host, { harness: 'claude-code', version: VERSION, mode: 'print', binary: '/usr/bin/true', by: 'watch', preflight: { ok: true } });
+  const id = first.notices.find((entry) => entry.event === 'StopFailure' && entry.check === 'decode').id;
+  const later = fixtureHost({ root: dir, settings: [other] });
+  const check = await recoverAlarm(later.host, { id, detect: () => [] });
+  assert.equal(check.recovered, false);
+  assert.match(check.reason, /home\.json still wires StopFailure/);
+});
+
+test('an alarm that named no file at raise time still clears once the installed version has the check observed', async (t) => {
+  const dir = scratch(t), blockFile = join(dir, 'block.json');
+  writeFileSync(blockFile, JSON.stringify(printBlock()));
+  const fixture = fixtureHost({ root: dir, behaviour: { args: ['block', blockFile] }, settings: [join(dir, 'absent.json')] });
+  await runAttempt(fixture.host, { harness: 'claude-code', version: VERSION, mode: 'print', binary: '/usr/bin/true', by: 'watch', preflight: { ok: true } });
+  const id = fixture.notices.find((alarm) => alarm.event === 'StopFailure' && alarm.check === 'decode').id;
+  const older = printBlock('2.1.335', '2026-12-03T10:00:00.000Z');
+  older.routes.find((route) => route.event === 'StopFailure').decode = { status: 'passed', at: '2026-12-03T10:00:00.000Z', evidence: ['decoded'] };
+  await updateStore(storePath('claude-code', fixture.env), 'claude-code', (store) => ({ ...store, observations: [...store.observations, { attempt: 'older-attempt', at: '2026-12-03T10:00:00Z', block: older }] }));
+  const back = await recoverAlarm(fixture.host, { id, detect: () => [{ harness: 'claude-code', binary: '/usr/bin/true', version: '2.1.335' }] });
+  assert.equal(back.recovered, true, back.reason);
+});
+
+test('the wiring scan matches the route key only on hook commands of the alarm\'s harness', () => {
+  const hooks = { Stop: [{ hooks: [{ type: 'command', command: relayHook('Stop') }] }] };
+  assert.equal(wiresRoute(hooks, 'Stop', 'claude-code'), true);
+  assert.equal(wiresRoute(hooks, 'Stop', 'codex'), false, 'a Claude Code hook never shows a Codex route wired');
 });
 
 test('a run past its deadline is killed with its process group and recorded as deadline', async (t) => {
@@ -246,7 +338,7 @@ test('a manual run beyond the cap is refused without a reset, and a reset record
     [{ version: '0.173.0', mode: 'interactive', authority: 'the user, 2026-12-04, relay-81fdf1 session', by: 'manual: verify the fix', attempts: [store.attempts['0.173.0'].interactive[0].id] }]);
   await assert.rejects(updateStore(storePath('codex', fixture.env), 'codex', (value) => ({ ...value, resets: [] })), { code: 'INVALID_STORE', message: /append-only/ });
 
-  const usage = spawnSync(process.execPath, [CONTRACT, 'run', '--harness', 'codex', '--mode', 'interactive', '--reason', 'x', '--reset-attempts'],
+  const usage = spawnSync(process.execPath, [CONTRACT, 'run', '--harness', 'codex', '--mode', 'interactive', '--reason', 'x', '--settings', join(dir, 'hooks.json'), '--reset-attempts'],
     { encoding: 'utf8', env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: dir, RELAY_STATE_DIR: join(dir, 'state') } });
   assert.equal(usage.status, 2);
   assert.match(usage.stderr, /--reset-attempts needs --authority/);
@@ -274,9 +366,9 @@ test('run directories past 14 days are pruned by their stamp; others stay', (t) 
 test('the wiring scan finds relay hooks by route key and never reads a run file reader as a survivor', (t) => {
   const hooks = { Notification: [{ matcher: 'idle_prompt', hooks: [{ type: 'command', command: relayHook('Notification:idle_prompt') }] }],
     PreToolUse: [{ matcher: 'AskUserQuestion', hooks: [{ type: 'command', command: "'/usr/bin/node' '/opt/relay/bin/relay.js' ask --harness claude-code --handback PreToolUse" }] }] };
-  assert.equal(wiresRoute(hooks, 'Notification:idle_prompt'), true);
-  assert.equal(wiresRoute(hooks, 'Notification:permission_prompt'), false);
-  assert.equal(wiresRoute(hooks, 'PreToolUse'), false, 'the ask hook is not a dispatch binding');
+  assert.equal(wiresRoute(hooks, 'Notification:idle_prompt', 'claude-code'), true);
+  assert.equal(wiresRoute(hooks, 'Notification:permission_prompt', 'claude-code'), false);
+  assert.equal(wiresRoute(hooks, 'PreToolUse', 'claude-code'), false, 'the ask hook is not a dispatch binding');
   const dir = scratch(t);
   assert.deepEqual(survivorsOf({ runDir: dir, pgid: null }), []);
 });

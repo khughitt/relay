@@ -31,7 +31,7 @@ Applying a cutover changes a live harness surface: it needs explicit activation 
 
 ## Drift alarm
 
-The contract probe ([hook-qualification.md](hook-qualification.md#contract-probe)) raises a drift alarm when a harness version fails a contract check for a route: a desktop notice, repeated on every detection pass, and an entry in the host contract store (`node scripts/hook-qualification/contract.mjs alarms` lists the active ones). The alarm names the route, its role, the failed check, the harness version and mode, and each settings file whose hook table wires a relay hook for the route. For each file it gives the cutover recorded at `install --apply` (its artifact, the frozen recovery command and every file that rollback restores), or says that none is recorded.
+The contract probe ([hook-qualification.md](hook-qualification.md#contract-probe)) raises a drift alarm when a harness version fails a contract check for a route: a desktop notice, repeated on every detection pass, and an entry in the host contract store (`node scripts/hook-qualification/contract.mjs alarms` lists the active ones). The alarm names the route, its role, the failed check, the harness version and mode, and each settings file whose hook table wires a relay hook for the route, among the settings files the probe was given (`--settings`, one per harness home on the host) and the store's cutover targets. The alarm keeps every file it named. For each file it gives the cutover recorded at `install --apply` (its artifact, the frozen recovery command and every file that rollback restores), or says that none is recorded.
 
 `relay install` already refuses the route at that version and later ones. The refusal governs only new installs: a route already wired keeps running until the operator acts, because relay never rewires live host hooks on its own. Acting on the alarm changes a live harness surface, so it is the operator's decision, or an agent's with the operator's approval at that time, and runs with no live session of the affected harness.
 
@@ -43,10 +43,10 @@ The contract probe ([hook-qualification.md](hook-qualification.md#contract-probe
 Then check recovery:
 
 ```sh
-node scripts/hook-qualification/contract.mjs recovered --alarm ALARM_ID
+node scripts/hook-qualification/contract.mjs recovered --alarm ALARM_ID --settings FILE [--settings FILE]...
 ```
 
-It rereads the hook tables the alarm names, the harness's own settings file and every recorded cutover target, and clears the alarm only when no relay hook carrying the route key remains in any of them, or the installed harness is at a version where the check is observed (`passed` or `not-applicable` at exactly that version and mode). A file it cannot read counts as still wired. Otherwise it exits `1` with the reason, and the alarm keeps repeating. Each detection pass runs the same check before it raises the alarm again.
+Give it the same `--settings` files the timer's pass declares. It rereads every declared settings file, every recorded cutover target and every file the alarm has named. It clears the alarm when the installed harness is at a version where the check is observed (`passed` or `not-applicable` at exactly that version and mode), or when the alarm has named at least one settings file and no relay hook for that harness carrying the route key remains in any file it read. An alarm that named no file (its scan found no wiring) is not cleared by the scan, because finding nothing there means the scan missed the route's hook table, not that the route was removed: declare the missing file with `--settings`, or hold the harness at an observed version. A file it cannot read counts as still wired. Otherwise it exits `1` with the reason, and the alarm keeps repeating. Each detection pass runs the same check before it raises the alarm again.
 
 ## Activating session handles (registry schema 2)
 

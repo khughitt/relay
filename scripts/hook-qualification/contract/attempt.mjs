@@ -16,7 +16,7 @@ import { endSurvivors, pruneRuns, runDirOf, runsRoot, supervise } from './superv
  * @typedef {{env: NodeJS.ProcessEnv, now: () => Date, pid: number, liveness: import('./attempts.mjs').Liveness,
  *   command: (run: {harness: string, mode: string, version: string, binary: string, runDir: string}) => string[],
  *   childEnv: (runDir: string) => Record<string, string>, deadlineMs: number, proc: string,
- *   notify: (alarm: import('./alarms.mjs').Alarm) => boolean, settingsFiles: (harness: string, store: import("../../../src/types.js").ContractStore) => string[],
+ *   notify: (alarm: import('./alarms.mjs').Alarm) => boolean, settingsFiles: (store: import("../../../src/types.js").ContractStore) => string[],
  *   readSettings: (file: string) => string, committed: (harness: string) => any, platform: string, log: (line: string) => void}} Host
  */
 
@@ -33,7 +33,7 @@ export async function raiseAlarms(host, { harness, version, mode, preflight, att
   await updateStore(file, harness, (store) => {
     if (block && attempt) {
       for (const alarm of driftAlarms({ harness, block, attempt, now })) {
-        const wiring = wiringOf(/** @type {string} */ (alarm.event), host.settingsFiles(harness, store), host.readSettings);
+        const wiring = wiringOf(harness, /** @type {string} */ (alarm.event), host.settingsFiles(store), host.readSettings);
         alarm.files = wiring.filter((entry) => entry.wired !== false).map((entry) => entry.file);
         alarm.text = driftText(alarm, wiring, store.cutovers);
         if (upsertAlarm(store, alarm)) fresh.push(alarm);

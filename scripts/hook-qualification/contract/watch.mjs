@@ -7,7 +7,7 @@ import { performance } from 'node:perf_hooks';
 import { paths } from '../../../src/bus/paths.js';
 import { withLock } from '../../../src/bus/lock.js';
 import { readStore, storePath, updateStore } from '../../../src/qualification/index.js';
-import { activeAlarms, clearAlarm, driftText, mergedFor, recoveredCheck, upsertAlarm, wiringOf } from './alarms.mjs';
+import { activeAlarms, clearAlarm, driftText, mergedFor, namedFiles, recoveredCheck, upsertAlarm, wiringOf } from './alarms.mjs';
 import { runAttempt } from './attempt.mjs';
 import { PROBED } from './host.mjs';
 
@@ -20,16 +20,17 @@ import { PROBED } from './host.mjs';
 export const watchLockPath = (env) => join(paths(env).stateDir, 'qualification', 'watch.lock');
 
 /**
- * Re-checks a drift alarm against freshly read hook tables and the installed version: clears it when the
- * route has recovered, else refreshes its text and the files it names.
+ * Re-checks a drift alarm against freshly read hook tables (the declared settings files, the cutover
+ * targets and every file the alarm has named) and the installed version: clears it when the route has
+ * recovered, else adds the files now found wired to those it names and refreshes its text.
  * @param {Host} host @param {import("../../../src/types.js").ContractStore} store @param {import('./alarms.mjs').Alarm} alarm @param {string|null} installed @param {string} now
  */
 function recheck(host, store, alarm, installed, now) {
-  const files = [...new Set([...(alarm.files ?? []), ...host.settingsFiles(alarm.harness, store)])];
-  const wiring = wiringOf(/** @type {string} */ (alarm.event), files, host.readSettings);
+  const files = [...host.settingsFiles(store), ...(alarm.files ?? [])];
+  const wiring = wiringOf(alarm.harness, /** @type {string} */ (alarm.event), files, host.readSettings);
   const check = recoveredCheck({ alarm, wiring, installed, merged: mergedFor(alarm.harness, host.committed(alarm.harness), store), platform: host.platform });
   if (check.recovered) { clearAlarm(store, alarm.id, now, check.reason); return check; }
-  alarm.files = wiring.filter((entry) => entry.wired !== false).map((entry) => entry.file);
+  alarm.files = namedFiles(alarm, wiring.filter((entry) => entry.wired !== false).map((entry) => entry.file));
   alarm.text = driftText(alarm, wiring, store.cutovers);
   return check;
 }
@@ -127,8 +128,9 @@ export async function watchPass(host, { detect, preflight }) {
 }
 
 /**
- * `recovered --alarm ID`: rereads the hook tables the drift alarm names and clears it only when no relay hook
- * carrying the route key remains, or the installed version now has the check observed.
+ * `recovered --alarm ID`: rereads the declared settings files, the cutover targets and the files the drift
+ * alarm names, and clears it only when the alarm has named a file and no relay hook carrying the route key
+ * remains in any of them, or the installed version now has the check observed.
  * @param {Host} host @param {{id: string, detect: () => Detected[]}} options @returns {Promise<{recovered: boolean, reason: string}>}
  */
 export async function recoverAlarm(host, { id, detect }) {
