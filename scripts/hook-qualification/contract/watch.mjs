@@ -9,6 +9,7 @@ import { paths } from '../../../src/bus/paths.js';
 import { withLock } from '../../../src/bus/lock.js';
 import { readStore, storePath, updateStore } from '../../../src/qualification/index.js';
 import { activeAlarms, clearAlarm, driftText, mergedFor, namedFiles, recoveredCheck, upsertAlarm, wiresHarness, wiringOf } from './alarms.mjs';
+import { promoteHarness } from './promote.mjs';
 import { runAttempt } from './attempt.mjs';
 import { retryCause } from './attempts.mjs';
 import { PROBED } from './host.mjs';
@@ -24,13 +25,15 @@ export const watchLockPath = (env) => join(paths(env).stateDir, 'qualification',
 /**
  * Re-checks a drift alarm against freshly read hook tables (the declared settings files, the cutover
  * targets and every file the alarm has named) and the installed version: clears it when the route has
- * recovered, else adds the files now found wired to those it names and refreshes its text.
+ * recovered, else adds the files now found wired to those it names and refreshes its text. An alarm naming
+ * a file outside this host's home clears only on the scan, in a pass and in `recovered` alike.
  * @param {Host} host @param {import("../../../src/types.js").ContractStore} store @param {import('./alarms.mjs').Alarm} alarm @param {string|null} installed @param {string} now
  */
 function recheck(host, store, alarm, installed, now) {
   const files = [...host.settingsFiles(store), ...(alarm.files ?? [])];
   const wiring = wiringOf(alarm.harness, /** @type {string} */ (alarm.event), files, host.readSettings);
-  const check = recoveredCheck({ alarm, wiring, installed, merged: mergedFor(alarm.harness, host.committed(alarm.harness), store), platform: host.platform });
+  const shared = namedFiles(alarm, wiring.filter((entry) => entry.wired !== false).map((entry) => entry.file)).filter((file) => host.outsideHome(file));
+  const check = recoveredCheck({ alarm, wiring, installed, merged: mergedFor(alarm.harness, host.committed(alarm.harness), store), platform: host.platform, shared });
   if (check.recovered) { clearAlarm(store, alarm.id, now, check.reason); return check; }
   alarm.files = namedFiles(alarm, wiring.filter((entry) => entry.wired !== false).map((entry) => entry.file));
   alarm.text = driftText(alarm, wiring, store.cutovers);
@@ -144,8 +147,9 @@ async function clearOtherVersions(host, found) {
 }
 
 /**
- * One detection pass, every step on every pass: alarms first, then detection, then each eligible mode of
- * each detected harness reserved and run one at a time, with alarms raised after each. Skips (returning
+ * One detection pass, every step on every pass: promotion of each harness the host promotes, then alarms,
+ * then detection, then each eligible mode of each detected harness reserved and run one at a time, with
+ * alarms raised after each and a completed attempt promoted. Skips (returning
  * `skipped`) when another pass holds the watch lock.
  * The preflight is given the established cause a retry must find gone (null for a first attempt), so it
  * rechecks that cause as well as every prerequisite.
@@ -154,6 +158,8 @@ async function clearOtherVersions(host, found) {
 export async function watchPass(host, { detect, preflight }) {
   try {
     const { value } = await withLock(watchLockPath(host.env), async () => {
+      // Promotion first, so a promotion that succeeds now clears its alarm before alarms are re-raised.
+      for (const [harness, target] of Object.entries(host.promoteTo)) await promoteHarness(host, { harness, target, notify: false });
       const detected = detect();
       const alarms = await reraiseAlarms(host, detected);
       const runs = [];
@@ -169,6 +175,8 @@ export async function watchPass(host, { detect, preflight }) {
           const result = await runAttempt(host, { harness: found.harness, version: found.version, mode, binary, by: 'watch',
             preflight: preflight({ harness: found.harness, mode, binary, cause }) });
           if (!result.launched && result.attempt === null) host.log(`${found.harness} ${found.version} ${mode}: no run (${result.reason})`);
+          const target = host.promoteTo[found.harness];
+          if (result.outcome === 'completed' && target) await promoteHarness(host, { harness: found.harness, target });
           runs.push({ harness: found.harness, version: found.version, mode, ...result });
         }
       }
@@ -184,7 +192,8 @@ export async function watchPass(host, { detect, preflight }) {
 /**
  * `recovered --alarm ID`: rereads the declared settings files, the cutover targets and the files the drift
  * alarm names, and clears it only when the alarm has named a file and no relay hook carrying the route key
- * remains in any of them, or the installed version now has the check observed.
+ * remains in any of them, or the installed version now has the check observed (never for an alarm naming a
+ * file outside this host's home).
  * @param {Host} host @param {{id: string, detect: () => Detected[]}} options @returns {Promise<{recovered: boolean, reason: string}>}
  */
 export async function recoverAlarm(host, { id, detect }) {
@@ -192,6 +201,7 @@ export async function recoverAlarm(host, { id, detect }) {
     const file = storePath(harness, host.env);
     const alarm = activeAlarms(await readStore(file, harness)).find((entry) => entry.id === id);
     if (!alarm) continue;
+    if (alarm.kind === 'promote-failed') return { recovered: false, reason: `${id} is a promote-failed alarm: it clears on the next successful promotion (a watch pass, or contract.mjs promote), not by recovered` };
     if (alarm.kind !== 'drift') return { recovered: false, reason: `${id} is a cannot-run alarm: it clears when its mode completes an attempt at that version, not by recovered` };
     const installed = detect().find((entry) => entry.harness === harness)?.version ?? null;
     /** @type {{recovered: boolean, reason: string}} */

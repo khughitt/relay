@@ -17,7 +17,8 @@ import { endSurvivors, pruneRuns, runDirOf, runsRoot, supervise } from './superv
  *   command: (run: {harness: string, mode: string, version: string, binary: string, runDir: string}) => string[],
  *   childEnv: (runDir: string) => Record<string, string>, deadlineMs: number, proc: string,
  *   notify: (alarm: import('./alarms.mjs').Alarm) => boolean, settingsFiles: (store: import("../../../src/types.js").ContractStore) => string[],
- *   readSettings: (file: string) => string, committed: (harness: string) => any, platform: string, log: (line: string) => void}} Host
+ *   readSettings: (file: string) => string, committed: (harness: string) => any, platform: string, log: (line: string) => void,
+ *   hostname: string, outsideHome: (file: string) => boolean, promoteTo: Record<string, string>}} Host
  */
 
 /**

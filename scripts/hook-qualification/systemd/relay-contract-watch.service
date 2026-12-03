@@ -1,7 +1,7 @@
 # One harness contract detection pass (scripts/hook-qualification/contract.mjs watch), run by
 # relay-contract-watch.timer. Repository text only: activation is a separate, approved host change.
 # Before installing it as a user unit, replace each @PLACEHOLDER@:
-#   @CHECKOUT@      the relay checkout the probe runs from (it must be clean)
+#   @CHECKOUT@      the relay checkout the probe runs from (it must be clean, and set up by `just setup`)
 #   @NODE@          the node executable (Node 22 or later)
 #   @PATH@          a PATH that finds claude, codex, bwrap and tmux
 #   @MANIFEST_SET@  the benchmark's timed inputs, SET[=FIXTURE]
@@ -9,6 +9,10 @@
 #                   route: every Claude Code home (hq-rendered ones included) and each Codex hooks.json,
 #                   the Claude Code file the selection run plans over first, e.g.
 #                   --settings /home/u/.claude/settings.json --settings /home/u/hq/harnesses/claude/work/settings.json
+#   @PROMOTE@       one `--promote-to HARNESS=FILE` per probed harness, naming its shared observations
+#                   file, e.g. --promote-to claude-code=/home/u/hq/qualification/claude-code.observations.json.
+#                   Only the probing host for its platform runs this unit, and the probing-hosts.json
+#                   beside each file must declare it; other hosts admit on the promoted files
 # The pass reserves at most 2 attempts per harness version and mode and gives each run a hard
 # 20-minute deadline, so one pass takes at most about 20 minutes per mode it runs.
 [Unit]
@@ -18,6 +22,6 @@ Description=relay harness contract detection pass
 Type=oneshot
 WorkingDirectory=@CHECKOUT@
 Environment=PATH=@PATH@
-ExecStart=@NODE@ @CHECKOUT@/scripts/hook-qualification/contract.mjs watch @SETTINGS@ --manifest-set @MANIFEST_SET@
+ExecStart=@NODE@ @CHECKOUT@/scripts/hook-qualification/contract.mjs watch @SETTINGS@ --manifest-set @MANIFEST_SET@ @PROMOTE@
 TimeoutStartSec=90min
 KillMode=control-group

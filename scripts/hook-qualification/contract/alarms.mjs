@@ -3,15 +3,15 @@
 // hook tables wire a drifted route with the cutover that would roll it back, the desktop notice, and the
 // recovered check that clears a drift alarm.
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { CONTRACT_CHECKS, mergeQualification } from '../../../src/install/qualification.js';
 import { commandWords, routeOf } from '../hook-settings.mjs';
 
 /**
  * @typedef {import("../../../src/types.js").ContractStore} ContractStore
  * @typedef {{file: string, wired: boolean|null, error?: string}} Wiring
- * @typedef {{id: string, kind: 'drift'|'cannot-run', harness: string, version: string, mode: string, raised: string, lastRaised: string,
+ * @typedef {{id: string, kind: 'drift'|'cannot-run'|'promote-failed', harness: string, version: string, mode: string, raised: string, lastRaised: string,
  *   cleared: {at: string, reason: string}|null, attempt: string, event?: string, role?: string, check?: string, evidence?: string[],
  *   files?: string[], outcome?: string, cause?: string|null, retry?: string, text: string}} Alarm
  */
@@ -166,14 +166,20 @@ export const namedFiles = (alarm, found) => [...new Set([...(alarm.files ?? []),
  * declared settings files, the cutover targets and the files the alarm named) shows no relay hook carrying
  * the route key. An alarm that has named no file is never recovered by the scan: finding no wiring there
  * means the scan missed the route's hook table, not that it was removed.
- * @param {{alarm: Alarm, wiring: Wiring[], installed: string|null, merged: import("../../../src/types.js").MergedQualification, platform: string}} options
+ * Version-based recovery is skipped when the alarm names a settings file in `shared`, one lying outside this
+ * host's home: other hosts read that file too, and the version installed here says nothing about theirs, so
+ * such an alarm clears only on the scan.
+ * @param {{alarm: Alarm, wiring: Wiring[], installed: string|null, merged: import("../../../src/types.js").MergedQualification, platform: string, shared?: string[]}} options
  * @returns {{recovered: boolean, reason: string}}
  */
-export function recoveredCheck({ alarm, wiring, installed, merged, platform }) {
+export function recoveredCheck({ alarm, wiring, installed, merged, platform, shared = [] }) {
   const cell = installed === null ? null : merged.cells.find((o) => o.version === installed && o.sessionMode === alarm.mode && o.platform === platform
     && o.event === alarm.event && o.role === alarm.role && o.check === alarm.check);
-  if (cell && ['passed', 'not-applicable'].includes(cell.cell.status)) return { recovered: true, reason: `the installed ${alarm.harness} ${installed} has ${alarm.check} observed ${cell.cell.status} (${cell.cell.at})` };
-  const version = `the installed ${alarm.harness} ${installed ?? 'version is unknown'}${cell ? ` has ${alarm.check} ${cell.cell.status}` : ` has no ${alarm.check} observation in ${alarm.mode} mode`}`;
+  const observed = cell && ['passed', 'not-applicable'].includes(cell.cell.status);
+  if (observed && !shared.length) return { recovered: true, reason: `the installed ${alarm.harness} ${installed} has ${alarm.check} observed ${cell.cell.status} (${cell.cell.at})` };
+  const version = shared.length
+    ? `the installed version does not clear it: ${shared.join(', ')} ${shared.length === 1 ? 'lies' : 'lie'} outside this host's home, so other hosts read ${shared.length === 1 ? 'it' : 'them'} and only removing the route clears the alarm`
+    : `the installed ${alarm.harness} ${installed ?? 'version is unknown'}${cell ? ` has ${alarm.check} ${cell.cell.status}` : ` has no ${alarm.check} observation in ${alarm.mode} mode`}`;
   const read = wiring.map((entry) => entry.file).join(', ') || 'no file';
   if (!alarm.files?.length) {
     return { recovered: false, reason: `the alarm named no settings file when it was raised: the scan found no wiring for ${alarm.event} (read ${read}), so it cannot show the route removed; ${version}` };
@@ -181,6 +187,19 @@ export function recoveredCheck({ alarm, wiring, installed, merged, platform }) {
   const wired = wiring.filter((entry) => entry.wired !== false);
   if (!wired.length) return { recovered: true, reason: `no relay hook for ${alarm.event} remains in ${read}` };
   return { recovered: false, reason: `${wired.map((entry) => entry.wired === null ? `${entry.file} cannot be read (${entry.error})` : `${entry.file} still wires ${alarm.event}`).join('; ')}; ${version}` };
+}
+
+/**
+ * Whether a settings file lies outside this host's home: its real path (or, while it does not exist, its
+ * absolute path) is not under the real path of `home`. A rendered home that resolves into a synced checkout
+ * is such a file.
+ * @param {string} file @param {string|undefined} home
+ */
+export function outsideHome(file, home) {
+  if (!home) return true;
+  const real = (/** @type {string} */ path) => { try { return realpathSync(path); } catch { return resolve(path); } };
+  const inside = relative(real(home), real(file));
+  return inside === '..' || inside.startsWith(`..${sep}`) || isAbsolute(inside);
 }
 
 /** The committed record and the host store's observations, merged as install merges them. @param {string} harness @param {any} committed @param {ContractStore} store */

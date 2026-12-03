@@ -1,0 +1,148 @@
+// Design revision 9 in the contract probe: the declared probing host promotes its store into the shared
+// observations file on every pass, a failed promotion repeats an alarm, an alarm naming a settings file other
+// hosts read clears only on the hook-table scan, and a checkout missing its dependencies refuses before any
+// attempt is counted.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { readSharedObservations, readStore, storePath, updateStore } from '../src/qualification/index.js';
+import { bindingsFor } from '../src/install/hooks.js';
+import { contractBlock } from '../scripts/hook-qualification/contract/cells.mjs';
+import { absentIn, routesFor } from '../scripts/hook-qualification/contract/probe.mjs';
+import { runAttempt } from '../scripts/hook-qualification/contract/attempt.mjs';
+import { recoverAlarm, watchPass } from '../scripts/hook-qualification/contract/watch.mjs';
+import { missingDependencies } from '../scripts/hook-qualification/contract/dependencies.mjs';
+import * as claude from '../scripts/hook-qualification/probes/claude.mjs';
+import { fixtureHost } from './helpers/contract-host.js';
+import { relayHook } from './fixtures/six-routes.mjs';
+
+const root = dirname(dirname(fileURLToPath(import.meta.url)));
+const VERSION = '2.1.336';
+const scratch = (t) => { const dir = mkdtempSync(join(tmpdir(), 'relay-promote-')); t.after(() => rmSync(dir, { recursive: true, force: true })); return dir; };
+const passed = (name) => ({ name, status: 'passed', detail: `${name} detail` });
+const ok = [passed('probe-record'), passed('relay-clean'), passed('cleanup')];
+
+/** A print-mode block whose StopFailure decode drifted and every other probed cell passed. */
+function block(version = VERSION, at = '2026-12-04T10:05:00.000Z') {
+  const probes = {
+    delivery: { passed: true, findings: { SessionStartContext: { size: 10000, outcome: 'intact' }, UserPromptSubmitContext: { size: 10000, outcome: 'intact' },
+      observed: { seen: Object.values(claude.KINDS), missing: [] } }, checks: [...ok] },
+    'stop-retry': { passed: true, findings: {}, checks: [...ok, passed('retry Stop'), passed('model requests')] },
+    'outer-timeout': { error: 'timed out waiting for turn done' },
+    'outer-kill': { error: 'timed out waiting for turn done' },
+  };
+  return contractBlock({ harness: 'claude-code', version, mode: 'print', platform: process.platform, relayCommit: 'c'.repeat(40), at, note: 'fixture run',
+    routes: routesFor('claude-code', claude, bindingsFor('claude-code')), label: 'contract probe fixture', probes,
+    selection: (event) => ({ finding: { status: 'passed', evidence: [`${event} PASS`] }, cases: ['all'] }),
+    decode: (event) => event === 'StopFailure' ? { status: 'drift', evidence: ['decoded.facts.error: live object, timed string'] } : { status: 'passed', evidence: [`${event} decoded`] },
+    notApplicable: (event) => absentIn('claude-code', 'print', event) });
+}
+
+const detectAt = (version) => () => [{ harness: 'claude-code', binary: '/usr/bin/true', version }];
+const refuse = () => ({ ok: false, cause: 'tmux is not on PATH', established: true });
+const declare = (dir, host) => writeFileSync(join(dir, 'probing-hosts.json'), JSON.stringify({ schema: 1, writers: [{ harness: 'claude-code', platform: process.platform, host }] }));
+
+/** A shared directory with its declaration and a fixture host promoting claude-code into it. */
+function promoting(t, { hostname = 'host-a', declared = 'host-a' } = {}) {
+  const dir = scratch(t), shared = join(dir, 'shared'), blockFile = join(dir, 'block.json');
+  mkdirSync(shared);
+  declare(shared, declared);
+  writeFileSync(blockFile, JSON.stringify(block()));
+  const target = join(shared, 'claude-code.observations.json');
+  const fixture = fixtureHost({ root: dir, hostname, promoteTo: { 'claude-code': target }, behaviour: { args: ['block', blockFile] }, settings: [join(dir, 'absent.json')] });
+  const pass = async (n, preflight = ({ mode }) => (mode === 'print' ? { ok: true } : refuse())) => {
+    fixture.clock.now = new Date(Date.parse('2026-12-04T10:00:00Z') + n * 3600000);
+    return watchPass(fixture.host, { detect: detectAt(VERSION), preflight });
+  };
+  return { dir, shared, target, fixture, pass };
+}
+
+test('a completed attempt is promoted, and every pass re-promotes what the shared file lacks', async (t) => {
+  const { target, fixture, pass } = promoting(t);
+  await pass(0);
+  assert.equal(fixture.launches.length, 1);
+  const store = await readStore(storePath('claude-code', fixture.env), 'claude-code');
+  assert.equal(store.observations.length, 1);
+  assert.deepEqual(JSON.parse(readFileSync(target, 'utf8')).observations, store.observations, 'copied whole');
+  unlinkSync(target);
+  await pass(1, refuse);
+  assert.equal(fixture.launches.length, 1, 'nothing more is launched');
+  assert.equal((await readSharedObservations(target, 'claude-code')).length, 1, 'the pass promoted the observation the file lacked');
+  assert.ok(fixture.logs.some((line) => /promoted 1 claude-code observation/.test(line)), fixture.logs.join('\n'));
+});
+
+test('a refused promotion raises a repeating alarm and records in this host\'s store only; a later success clears it', async (t) => {
+  const { shared, target, fixture, pass } = promoting(t, { declared: 'host-b' });
+  await pass(0);
+  const store = await readStore(storePath('claude-code', fixture.env), 'claude-code');
+  assert.equal(store.observations.length, 1, 'the observation is recorded in this host\'s store');
+  assert.equal(existsSync(target), false, 'and nothing reaches the shared file');
+  const alarm = store.alarms.find((entry) => entry.id === 'promote-failed-claude-code');
+  assert.equal(alarm.cleared, null);
+  assert.match(alarm.text, /NOT_DECLARED_WRITER.*host-b/);
+  const first = fixture.notices.filter((entry) => entry.id === alarm.id).length;
+  assert.equal(first, 1, 'notified once when raised');
+  await pass(1, refuse);
+  assert.equal(fixture.notices.filter((entry) => entry.id === alarm.id).length, 2, 'repeated on the next pass');
+  declare(shared, 'host-a');
+  await pass(2, refuse);
+  const cleared = (await readStore(storePath('claude-code', fixture.env), 'claude-code')).alarms.find((entry) => entry.id === alarm.id);
+  assert.match(cleared.cleared.reason, /promoted/);
+  assert.equal(fixture.notices.filter((entry) => entry.id === alarm.id).length, 2, 'not raised again once promotion succeeds');
+  assert.equal((await readSharedObservations(target, 'claude-code')).length, 1);
+  const refused = await recoverAlarm(fixture.host, { id: alarm.id, detect: detectAt(VERSION) });
+  assert.equal(refused.recovered, false);
+});
+
+for (const entry of ['watch', 'recovered']) {
+  test(`${entry}: an alarm naming a settings file outside this host's home clears only on the hook-table scan`, async (t) => {
+    const dir = scratch(t), home = join(dir, 'home'), synced = join(dir, 'synced'), blockFile = join(dir, 'block.json');
+    mkdirSync(home); mkdirSync(synced);
+    const settings = join(synced, 'settings.json');
+    writeFileSync(blockFile, JSON.stringify(block()));
+    writeFileSync(settings, JSON.stringify({ hooks: { StopFailure: [{ hooks: [{ type: 'command', command: relayHook('StopFailure') }] }] } }));
+    const fixture = fixtureHost({ root: dir, home, behaviour: { args: ['block', blockFile] }, settings: [settings] });
+    await runAttempt(fixture.host, { harness: 'claude-code', version: VERSION, mode: 'print', binary: '/usr/bin/true', by: 'watch', preflight: { ok: true } });
+    const id = fixture.notices.find((alarm) => alarm.event === 'StopFailure' && alarm.check === 'decode').id;
+    const older = block('2.1.335', '2026-12-03T10:00:00.000Z');
+    older.routes.find((route) => route.event === 'StopFailure').decode = { status: 'passed', at: '2026-12-03T10:00:00.000Z', evidence: ['decoded'] };
+    await updateStore(storePath('claude-code', fixture.env), 'claude-code', (store) => ({ ...store, observations: [...store.observations, { attempt: 'older-attempt', at: '2026-12-03T10:00:00Z', block: older }] }));
+    const check = async () => {
+      if (entry === 'recovered') return recoverAlarm(fixture.host, { id, detect: detectAt('2.1.335') });
+      await watchPass(fixture.host, { detect: detectAt('2.1.335'), preflight: refuse });
+      const alarm = (await readStore(storePath('claude-code', fixture.env), 'claude-code')).alarms.find((a) => a.id === id);
+      return { recovered: alarm.cleared !== null, reason: alarm.cleared?.reason ?? alarm.text };
+    };
+    const held = await check();
+    assert.equal(held.recovered, false, 'the installed 2.1.335 has decode observed passed, but the file is shared');
+    if (entry === 'recovered') assert.match(held.reason, /outside this host's home/);
+    writeFileSync(settings, JSON.stringify({ hooks: {} }));
+    const cleared = await check();
+    assert.equal(cleared.recovered, true, cleared.reason);
+    assert.match(cleared.reason, /no relay hook for StopFailure remains/);
+  });
+}
+
+test('a checkout missing a runtime dependency is named, with the setup command', (t) => {
+  const dir = scratch(t);
+  writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'x', dependencies: { 'relay-test-absent-dependency': '1.0.0' } }));
+  assert.deepEqual(missingDependencies(dir), ['relay-test-absent-dependency']);
+  assert.deepEqual(missingDependencies(root), [], 'this checkout is set up');
+});
+
+test('contract.mjs refuses before any attempt is counted when the checkout lacks its dependencies', (t) => {
+  const dir = scratch(t), copy = join(dir, 'relay'), state = join(dir, 'state'), bin = join(dir, 'bin');
+  for (const part of ['scripts', 'src', 'package.json']) cpSync(join(root, part), join(copy, part), { recursive: true });
+  mkdirSync(bin);
+  const env = { PATH: bin, HOME: dir, RELAY_STATE_DIR: state };
+  for (const args of [['watch', '--settings', join(dir, 'settings.json')], ['run', '--harness', 'codex', '--mode', 'interactive', '--reason', 'x', '--settings', join(dir, 'hooks.json')]]) {
+    const result = spawnSync(process.execPath, [join(copy, 'scripts/hook-qualification/contract.mjs'), ...args], { encoding: 'utf8', env, timeout: 30000 });
+    assert.equal(result.status, 2, result.stdout + result.stderr);
+    assert.match(result.stderr, /jsonc-parser.*just setup/s);
+  }
+  assert.equal(existsSync(state), false, 'no store, attempt or alarm was written');
+});
