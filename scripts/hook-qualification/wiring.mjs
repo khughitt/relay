@@ -3,35 +3,24 @@
 //   node wiring.mjs --hq HQ_CHECKOUT --snapshot FROZEN_SETTINGS MANIFEST_SET...
 // A manifest's event is its relay route key: `Notification:idle_prompt` binds the relay command under the
 // native Notification event whose group matcher selects idle_prompt and whose last argument is that key.
-// The harness settings link is deliberately not an argument: callers may run this over SSH where that
-// protected link cannot be named. Git reads use an isolated environment and never refresh the index.
-import { spawnSync } from 'node:child_process';
+// Wiring is what the harness reads for hooks: the live settings file's hooks table, the deployed relay
+// artifact and the subscriber config. Other settings, such as a model's effort level, are not compared,
+// and the settings source's recorded commit and blob are context only. The harness settings link is
+// deliberately not an argument: callers may run this over SSH where that protected link cannot be named.
 import { createHash } from 'node:crypto';
 import { readFileSync, realpathSync } from 'node:fs';
 import { hostname } from 'node:os';
-import { basename, dirname, isAbsolute, normalize, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { isDeepStrictEqual, parseArgs } from 'node:util';
+import { basename, dirname, isAbsolute, join, normalize, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { parseArgs } from 'node:util';
 import { packageSha256 } from './deployment.mjs';
-import { deployedRelayBinding } from './hook-settings.mjs';
+import { deployedRelayBinding, sameHooksTable } from './hook-settings.mjs';
 
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
 function requireThat(ok, message) { if (!ok) throw new Error(message); }
-const gitEnv = () => ({ PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: '/nonexistent',
-  GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_OPTIONAL_LOCKS: '0' });
-
-function git(repo, args, quiet = false) {
-  const result = spawnSync('git', ['--no-optional-locks', '--literal-pathspecs', '-C', repo, ...args], {
-    encoding: 'utf8', env: gitEnv(),
-  });
-  if (quiet && [0, 1].includes(result.status)) return result.status === 0;
-  requireThat(result.status === 0, `git ${args.join(' ')} failed: ${result.error?.message ?? result.stderr.trim()}`);
-  return quiet ? false : result.stdout.trim();
-}
 
 export function checkWiring({ hq, snapshot, manifests }) {
   const repo = realpathSync(hq);
-  requireThat(git(repo, ['rev-parse', '--show-toplevel']) === repo, '--hq must name the hq checkout root');
   const snapshotBytes = readFileSync(snapshot);
   const snapshotValue = JSON.parse(snapshotBytes.toString('utf8'));
   const executingHost = hostname();
@@ -47,28 +36,21 @@ export function checkWiring({ hq, snapshot, manifests }) {
       const path = settings.path;
       requireThat(typeof path === 'string' && path === normalize(path) && !isAbsolute(path) && path !== '..' && !path.startsWith('../'),
         `${file}: settings path must be relative to hq`);
-      const head = git(repo, ['rev-parse', 'HEAD']);
-      const blob = git(repo, ['rev-parse', `HEAD:${path}`]);
-      const content = git(repo, ['cat-file', 'blob', blob]);
-      const blobValue = JSON.parse(content);
-      const binding = deployedRelayBinding(blobValue.hooks, manifest.event);
+      const liveValue = JSON.parse(readFileSync(join(repo, path), 'utf8'));
+      const binding = deployedRelayBinding(liveValue.hooks, manifest.event);
       const installed = dirname(dirname(binding.entry));
       const checks = [
         ['executing hostname', executingHost, manifest.host],
         ['manifest set hostname', Array.isArray(set.manifests) ? set.host ?? null : manifest.host, manifest.host],
-        ['hq HEAD', head, settings.commit],
-        ['settings blob', blob, settings.blob],
-        ['filtered live file = index (git diff --quiet)', git(repo, ['diff', '--quiet', '--', path], true), true],
-        ['index = HEAD (git diff --cached --quiet)', git(repo, ['diff', '--cached', '--quiet', '--', path], true), true],
         ['snapshot sha256 = frozen live sha256', sha(snapshotBytes), settings.liveSha256],
-        ['blob hooks table = snapshot hooks table', isDeepStrictEqual(blobValue.hooks, snapshotValue.hooks), true],
+        ['live hooks table = snapshot hooks table', sameHooksTable(liveValue, snapshotValue), true],
         ['deployed package listing sha256', packageSha256(installed), deployed.packageSha256],
         ['deployed subscriber config sha256', sha(readFileSync(binding.config)), deployed.configSha256],
         ['relay line outer budget', binding.outerMs, deployed.outerMs],
       ];
-      for (const [name, got, want] of checks) if (got !== want) ok = false;
+      for (const [, got, want] of checks) if (got !== want) ok = false;
       reports.push({ file, host: manifest.host, event: manifest.event, version: manifest.version, mode: manifest.mode,
-        info: `binding ${binding.event} matcher ${JSON.stringify(binding.matcher)} timeout ${JSON.stringify(binding.timeout)}; raw blob sha256 ${sha(content).slice(0, 16)}; snapshot keys beyond the blob's: ${JSON.stringify(Object.keys(snapshotValue).filter((key) => !(key in blobValue)))}`,
+        info: `binding ${binding.event} matcher ${JSON.stringify(binding.matcher)} timeout ${JSON.stringify(binding.timeout)}; settings source recorded at hq commit ${settings.commit} blob ${settings.blob}`,
         checks });
     }
   }

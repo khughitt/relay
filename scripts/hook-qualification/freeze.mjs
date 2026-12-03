@@ -1,5 +1,5 @@
 // Freeze one host's observed route and prepared synthetic fixtures for the qualification runner.
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { copyFileSync, cpSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
@@ -10,7 +10,7 @@ import { matchSubscribers, validateSubscribers } from '../../src/subscribers.js'
 import { checkAddition, checkRetainedWork, validateManifest, workLists } from './baseline.mjs';
 import { renderCandidate } from './candidate-config.mjs';
 import { packageFiles, packageListing } from './deployment.mjs';
-import { commandWords } from './hook-settings.mjs';
+import { commandWords, sameHooksTable } from './hook-settings.mjs';
 
 const harness = 'claude-code';
 const routes = new Map([
@@ -41,18 +41,15 @@ function settingsIdentity(options, snapshot) {
   const path = source === null ? frozen?.path : relative(repo, realpathSync(source));
   requireThat(typeof path === 'string' && path !== '' && path !== '.' && path === normalize(path)
     && !isAbsolute(path) && path !== '..' && !path.startsWith('../'), 'settings path must be relative to hq');
+  // Wiring is the hooks table, not whole-file cleanliness: a changed effort level never refuses a capture.
+  requireThat(sameHooksTable(readJson(join(repo, path)), JSON.parse(snapshot)), 'hq settings hooks table differs from the snapshot');
+  // The checkout's commit and blob are recorded as context only.
   const commit = git('rev-parse', 'HEAD');
   const blob = git('rev-parse', `${commit}:${path}`);
   requireThat(git('cat-file', '-t', blob) === 'blob', 'hq settings path must name a committed file');
-  // hq's harness-state clean filter strips model and effort state, so git status can list a file whose
-  // filtered content is committed; cleanliness is the filtered live file = index = HEAD, as wiring.mjs checks.
-  const unchanged = (...args) => spawnSync('git', ['--no-optional-locks', '--literal-pathspecs', '-C', repo, 'diff', '--quiet', ...args, '--', path], {
-    env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }, stdio: 'ignore' }).status === 0;
-  requireThat(unchanged() && unchanged('--cached'), 'hq settings path is dirty');
-  requireThat(git('rev-parse', 'HEAD') === commit, 'hq HEAD changed during capture');
   const settings = { repository: 'hq', commit, path, blob, liveSha256: sha(snapshot) };
   if (source !== null) return { ...settings, source };
-  requireThat(Object.entries(settings).every(([key, value]) => frozen[key] === value), 'settings identity does not match the clean hq checkout and snapshot');
+  requireThat(frozen.repository === 'hq' && frozen.liveSha256 === settings.liveSha256, 'settings identity does not match the snapshot');
   return typeof frozen.from === 'string' ? { ...settings, identityFrom: frozen.from } : settings;
 }
 

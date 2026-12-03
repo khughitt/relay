@@ -2,6 +2,7 @@
 // Read the command syntax emitted by the hook settings generator without evaluating a shell, and the
 // Claude Code matcher semantics the qualification tools rely on.
 import { basename } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 
 /** @param {string} command */
 export function commandWords(command) {
@@ -105,6 +106,15 @@ export function bindingCases(route, entries) {
 export function entrySelects(entry, item) {
   if (item.value !== null) return matcherSelects(entry.matcher, item.value);
   return matcherLiterals(entry.matcher) === null;
+}
+
+/**
+ * Whether two settings values hold the same hooks table: the same commands, matchers, timeouts and every
+ * other hook field, in the same order within each event. Keys outside `hooks` are not compared.
+ * @param {{hooks?: unknown}} a @param {{hooks?: unknown}} b
+ */
+export function sameHooksTable(a, b) {
+  return isDeepStrictEqual(a.hooks, b.hooks);
 }
 
 /**

@@ -61,8 +61,9 @@ export const matchSubscribers = (config, { kind }) => config.subscribers.filter(
   const snapshot = join(root, 'active-settings.json');
   const snapshotOf = (routeHooks) => ({ hooks: { [event]: [{ matcher, hooks: routeHooks }] } });
   const liveSha256 = write(snapshot, snapshotOf(hooks));
-  // The live capture may contain host-specific paths that are different in the committed blob.
-  write(settings, { committed: true });
+  // The hq settings file holds the snapshot's hooks table; its other keys, such as effort, may differ.
+  const liveOf = (routeHooks, effortLevel = 'high') => ({ ...snapshotOf(routeHooks), modelSettings: { 'claude-opus-5-5': { effortLevel } } });
+  write(settings, liveOf(hooks));
   git('add', settingsPath);
   git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '-m', 'fixture');
   const identity = { repository: 'hq', commit: git('rev-parse', 'HEAD'), path: settingsPath, blob: git('rev-parse', `HEAD:${settingsPath}`), liveSha256 };
@@ -94,7 +95,7 @@ export const matchSubscribers = (config, { kind }) => config.subscribers.filter(
   const freeze = (identityOption = '--settings-identity', identityPath = identityFile) => run(process.execPath, [freezer,
     '--snapshot', snapshot, '--template', template, '--hq', repo, '--version', '2.1.331',
     '--fixture', join(fixtureOutput, 'fixture'), '--output', output, identityOption, identityPath]);
-  return { root, env, output, settings, snapshot, sourceFile, identity, freeze, write, snapshotOf, hooks, configSha, deployedName, installed, entry, git };
+  return { root, env, output, settings, snapshot, sourceFile, identity, freeze, write, snapshotOf, liveOf, hooks, configSha, deployedName, installed, entry, git };
 }
 
 // Donor-2's Stop: relay runs familiar, the claim guard and the refresh; turn-pause stays native.
@@ -141,32 +142,32 @@ for (const [event, kind, matcher, nativeHooks] of [['Stop', 'turn-end', undefine
   });
 }
 
-test('refuses stale settings evidence and drift in the captured composition', (t) => {
+test('freezes settings that changed outside the hooks table, recording the checkout only as context', (t) => {
+  // Break caught: requiring a clean checkout or the frozen identity's commit refuses a changed effort level.
   const f = setup(t, 'Stop', 'turn-end', undefined, stop);
-  f.write(f.settings, { unstaged: true });
-  assert.match(f.freeze().stderr, /settings path is dirty/);
-  f.git('restore', '--source=HEAD', '--worktree', '--', 'settings.json');
-  f.write(f.settings, { staged: true });
+  f.write(f.settings, f.liveOf(f.hooks, 'medium'));
+  f.git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '-am', 'effort');
+  f.write(f.settings, f.liveOf(f.hooks, 'low'));
   f.git('add', 'settings.json');
-  assert.match(f.freeze().stderr, /settings path is dirty/);
-  f.git('restore', '--source=HEAD', '--staged', '--worktree', '--', 'settings.json');
-  f.write(f.snapshot, f.snapshotOf(f.hooks.slice(1)));
-  assert.match(f.freeze().stderr, /settings identity.*does not match/);
-  assert.match(f.freeze('--settings-source', f.sourceFile).stderr, /native composition/);
-});
-
-test('accepts committed settings that git status alone reports modified', (t) => {
-  // Break caught: hq's harness-state clean filter strips model and effort state, and on a host whose
-  // index stat data came from another host git status lists the file although the filtered content
-  // equals the index and HEAD. Cleanliness is the filtered diffs, as wiring.mjs checks it.
-  const f = setup(t, 'Stop', 'turn-end', undefined, stop);
-  const realGit = spawnSync('sh', ['-c', 'command -v git'], { env: f.env, encoding: 'utf8' }).stdout.trim();
-  const shim = join(f.root, 'shim');
-  mkdirSync(shim);
-  writeFileSync(join(shim, 'git'), `#!/bin/sh\nfor arg in "$@"; do [ "$arg" = status ] && { echo ' M settings.json'; exit 0; }; done\nexec '${realGit}' "$@"\n`, { mode: 0o755 });
-  f.env.PATH = `${shim}:${f.env.PATH}`;
+  f.write(f.settings, f.liveOf(f.hooks, 'max'));
   const result = f.freeze();
   assert.equal(result.status, 0, result.stderr);
+  const [manifest] = JSON.parse(readFileSync(join(f.output, 'stop-manifest.json'), 'utf8')).manifests;
+  const commit = f.git('rev-parse', 'HEAD');
+  assert.notEqual(commit, f.identity.commit);
+  assert.deepEqual(manifest.settings, { ...f.identity, commit, blob: f.git('rev-parse', `${commit}:settings.json`) });
+});
+
+test('refuses a settings hooks table that differs from the snapshot, a stale identity and composition drift', (t) => {
+  const f = setup(t, 'Stop', 'turn-end', undefined, stop);
+  const slower = f.hooks.map((hook) => hook.timeout === undefined ? hook : { ...hook, timeout: hook.timeout + 1 });
+  f.write(f.settings, f.liveOf(slower));
+  assert.match(f.freeze().stderr, /hq settings hooks table differs from the snapshot/);
+  assert.match(f.freeze('--settings-source', f.sourceFile).stderr, /hq settings hooks table differs from the snapshot/);
+  f.write(f.settings, f.liveOf(f.hooks.slice(1)));
+  f.write(f.snapshot, f.snapshotOf(f.hooks.slice(1)));
+  assert.match(f.freeze().stderr, /settings identity does not match the snapshot/);
+  assert.match(f.freeze('--settings-source', f.sourceFile).stderr, /native composition/);
 });
 
 test('refuses a capture whose deployed package lacks the relay entry', (t) => {

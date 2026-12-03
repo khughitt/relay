@@ -11,8 +11,8 @@ const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const wiring = join(root, 'scripts/hook-qualification/wiring.mjs');
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const readJson = (file) => JSON.parse(readFileSync(file, 'utf8'));
-const childEnv = (home) => ({ PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: home,
-  GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_OPTIONAL_LOCKS: '0' });
+const json = (value) => `${JSON.stringify(value, null, 2)}\n`;
+const childEnv = (home) => ({ PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: home });
 
 const relayLine = (entry, config, route, outerMs = 600000) =>
   `'${process.execPath}' '${entry}' hook --harness claude-code --outer-ms ${outerMs} --subscribers '${config}' ${route}`;
@@ -26,15 +26,9 @@ function fixture(t, host = hostname(), { event = 'Stop', hooks = stopHooks } = {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const env = childEnv(dir);
   const run = (command, args) => spawnSync(command, args, { env, encoding: 'utf8' });
-  const checked = (command, args) => {
-    const result = run(command, args);
-    assert.equal(result.status, 0, result.error?.message ?? result.stderr);
-    return result.stdout.trim();
-  };
   const repo = join(dir, 'hq');
   const relative = join('harnesses', 'claude', 'settings.json');
   mkdirSync(join(repo, 'harnesses', 'claude'), { recursive: true });
-  const git = (...args) => checked('git', ['-C', repo, ...args]);
   const live = join(repo, relative);
   const installed = join(dir, 'installed relay');
   const config = join(dir, 'installed subscribers.json');
@@ -46,47 +40,45 @@ function fixture(t, host = hostname(), { event = 'Stop', hooks = stopHooks } = {
   const configBytes = '{"schema":2,"subscribers":[]}\n';
   writeFileSync(config, configBytes);
   const entry = join(installed, 'bin', 'relay.js');
-  const settingsValue = { hooks: hooks(entry, config), model: 'claude-haiku-5-5', effortLevel: 'high', modelSettings: { effort: 'high' } };
-  const json = (value) => `${JSON.stringify(value, null, 2)}\n`;
-  writeFileSync(live, json(settingsValue));
-  writeFileSync(join(repo, '.gitattributes'), `${relative} filter=harness-state\n`);
-  const filter = join(dir, 'clean-filter.mjs');
-  writeFileSync(filter, "let raw='';for await(const chunk of process.stdin)raw+=chunk;const value=JSON.parse(raw);for(const key of ['model','effortLevel','modelSettings'])delete value[key];process.stdout.write(JSON.stringify(value));\n");
-  checked('git', ['-C', repo, 'init', '--quiet']);
-  assert.equal(git('rev-parse', '--show-toplevel'), repo);
-  assert.equal(git('rev-parse', '--absolute-git-dir'), join(repo, '.git'));
-  git('config', 'filter.harness-state.clean', `${process.execPath} ${filter}`);
-  git('add', '.');
-  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '-m', 'fixture');
-
-  // Only clean-filter-stripped state differs from the committed bytes. git status can flag this;
-  // the wiring check must instead prove the filtered diff and index identity directly.
-  settingsValue.model = 'claude-a-much-longer-model-name';
-  writeFileSync(live, json(settingsValue));
+  const settingsValue = { hooks: hooks(entry, config), model: 'claude-haiku-5-5', modelSettings: { 'claude-haiku-5-5': { effortLevel: 'high' } } };
   const snapshot = join(dir, 'settings-snapshot.json');
   writeFileSync(snapshot, json(settingsValue));
+  // The live file has moved on outside its hooks table since the freeze: another model and effort level.
+  writeFileSync(live, json({ ...settingsValue, model: 'claude-a-much-longer-model-name', modelSettings: { 'claude-a-much-longer-model-name': { effortLevel: 'low' } } }));
   const files = ['bin/relay.js', 'package.json', 'src/index.js'];
   const listing = files.map((file) => `${sha(readFileSync(join(installed, file)))}  ${file}\n`).join('');
   const manifestFile = join(dir, 'stop-manifest.json');
   const manifest = { host, event, version: '2.1.331', mode: 'interactive',
-    settings: { repository: 'hq', commit: git('rev-parse', 'HEAD'), path: relative, blob: git('rev-parse', `HEAD:${relative}`), liveSha256: sha(readFileSync(snapshot)) },
+    settings: { repository: 'hq', commit: 'c'.repeat(40), path: relative, blob: 'b'.repeat(40), liveSha256: sha(readFileSync(snapshot)) },
     deployed: { packageSha256: sha(listing), configSha256: sha(configBytes), outerMs: 600000 } };
   writeFileSync(manifestFile, JSON.stringify({ schema: 1, host, manifests: [manifest] }));
   const invoke = (file) => run(process.execPath, [wiring, '--hq', repo, '--snapshot', snapshot, file]);
   const check = () => invoke(manifestFile);
-  return { check, invoke, config, manifestFile, dir };
+  return { check, invoke, config, live, manifestFile, dir };
 }
 
-test('wiring accepts filtered live state and verifies every frozen deployment identity', (t) => {
-  // Break caught: using git status or raw live bytes rejects a valid deployment behind hq's clean filter.
+test('wiring compares hook tables, not whole settings files, and verifies every frozen deployment identity', (t) => {
+  // Break caught: a changed non-hook setting such as a model's effort level must never invalidate evidence.
   const f = fixture(t);
   const result = f.check();
   assert.equal(result.status, 0, result.stderr || result.stdout);
-  assert.match(result.stdout, /filtered live file = index \(git diff --quiet\): PASS/);
-  assert.match(result.stdout, /index = HEAD \(git diff --cached --quiet\): PASS/);
-  assert.match(result.stdout, /blob hooks table = snapshot hooks table: PASS/);
+  assert.match(result.stdout, /live hooks table = snapshot hooks table: PASS/);
   assert.match(result.stdout, /relay line outer budget: PASS/);
+  assert.match(result.stdout, /settings source recorded at hq commit c{40} blob b{40}/);
+  assert.doesNotMatch(result.stdout, /git diff|hq HEAD|settings blob:/);
   assert.match(result.stdout, /ALL PASS/);
+});
+
+test('wiring fails when a live hook timeout differs from the frozen snapshot', (t) => {
+  // Break caught: comparing only the relay binding's command misses a changed hook timeout.
+  const f = fixture(t);
+  const live = readJson(f.live);
+  live.hooks.Stop[0].hooks[1].timeout = 900;
+  writeFileSync(f.live, json(live));
+  const result = f.check();
+  assert.equal(result.status, 1);
+  assert.match(result.stdout, /live hooks table = snapshot hooks table: FAIL/);
+  assert.match(result.stdout, /SOME FAIL/);
 });
 
 test('wiring refuses a foreign host label and an empty manifest set', (t) => {
