@@ -13,7 +13,7 @@ export const COMMANDS = [
     options: [{ names: ['--harness'], value: 'enum', values: HOOK_HARNESSES, required: true }, { names: ['--outer-ms'], value: 'int' }, { names: ['--subscribers'], value: 'path' }] },
   { path: ['install'], summary: "Plan, and with --apply write, a harness's hook installation", output: 'json',
     options: [{ names: ['--harness'], value: 'enum', values: HARNESSES, required: true }, { names: ['--subscribers'], value: 'path', required: true }, { names: ['--target'], value: 'path' }, { names: ['--config-dir'], value: 'path' }, { names: ['--evidence'], value: 'path' }, { names: ['--retire'], value: 'enum', values: ['familiar'] }, { names: ['--with'], value: 'enum', values: ['ask'] }, { names: ['--node'], value: 'path' }, { names: ['--artifact'], value: 'path' }, { names: ['--apply'], value: 'none' },
-      { names: ['--qualification'], value: 'path' }, { names: ['--session-mode'], value: 'string' }, { names: ['--event'], value: 'string', repeatable: true }] },
+      { names: ['--qualification'], value: 'path' }, { names: ['--observations'], value: 'path' }, { names: ['--session-mode'], value: 'string' }, { names: ['--event'], value: 'string', repeatable: true }] },
   { path: ['pairs'], summary: 'The node, relay and subscriber file each relay hook entry pins, with their digests', output: 'json',
     options: [{ names: ['--harness'], value: 'enum', values: ['claude-code', 'codex'], required: true }, { names: ['--target'], value: 'path', required: true }] },
   { path: ['rollback'], summary: 'Undo an applied installation from its artifact', output: 'none', options: [{ names: ['--artifact'], value: 'path', required: true }] },

@@ -3678,6 +3678,7 @@ options = [
   { names = ["--artifact"], value = "path" },
   { names = ["--apply"], value = "none" },
   { names = ["--qualification"], value = "path" },
+  { names = ["--observations"], value = "path" },
   { names = ["--session-mode"], value = "string" },
   { names = ["--event"], value = "string", repeatable = true },
 ]

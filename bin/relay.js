@@ -356,14 +356,18 @@ export async function main(rawArgs, { list = listAgents, whoami = async () => (a
       const events = /** @type {string[]|undefined} */ (/** @type {unknown} */ (f['--event']));
       if (harness === 'opencode' && (f['--qualification'] || f['--session-mode'] || events)) throw usage('--qualification, --session-mode and --event exist only for claude-code and codex');
       if (f['--qualification'] && !f['--session-mode']) throw usage('--qualification requires --session-mode naming the session mode the routes were qualified in');
+      if (f['--observations'] && !f['--qualification']) throw usage('--observations requires --qualification: the shared file adds contract observations to a committed record');
       // The route proof (docs/adapters.md, "Route qualification") and the identity it must match:
       // the installed harness version, the explicit session mode, this platform, the commit this
       // relay was installed from, and the subscriber file's bytes. The committed record is merged
-      // with the observations in the host contract store under relay's state directory.
+      // with the probing host's shared observations file (--observations), then the observations in
+      // the host contract store under relay's state directory, which come last and so win ties.
       const store = harness === 'opencode' ? null : await import('../src/qualification/index.js');
       const storeFile = store && store.storePath(harness, env);
       const qualification = f['--qualification'] ? (await import('../src/install/qualification.js')).parseQualification(readFileSync(f['--qualification'], 'utf8')) : null;
-      const observations = qualification && store && storeFile ? await store.readContractObservations(storeFile, harness) : [];
+      const observations = qualification && store && storeFile ? [
+        ...f['--observations'] ? await store.readSharedObservations(f['--observations'], harness) : [],
+        ...await store.readContractObservations(storeFile, harness)] : [];
       const installedVersion = withAsk || qualification ? harnessVersion(harness) : undefined;
       let identity;
       if (qualification) {

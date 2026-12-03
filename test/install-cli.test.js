@@ -327,6 +327,45 @@ test('install admits on the record, warns once per carried route, and refuses a 
   assert.match(elsewhere.err, /carried evidence/);
 });
 
+// Three sources: the committed record, the probing host's shared observations file, then this
+// host's store (last, so it wins ties).
+test('install --observations admits a carried Stop route on the shared file\'s exact-version pass, and refuses its drift', async (t) => {
+  const s = await scratch(t), env = { HOME: s.root, RELAY_STATE_DIR: join(s.root, 'state') };
+  const configDigest = createHash('sha256').update(await readFile(s.file)).digest('hex'), record = join(s.root, 'record.json');
+  const routes = registryRoutes(bindingsFor('codex').filter((b) => b.event === 'Stop'));
+  await writeFile(record, JSON.stringify(qualificationFor({ harness: 'codex', version: '0.167.2', configDigest, routes })));
+  const node = await fakeNode(join(s.root, 'stable')), shared = join(s.root, 'codex.observations.json');
+  const args = ['--pretty', 'install', '--harness', 'codex', '--subscribers', s.file, '--target', s.target, '--node', node, '--event', 'Stop', '--qualification', record, '--session-mode', 'interactive'];
+  const run = (extra) => install([...args, ...extra], { env, harnessVersion: () => '0.168.0' });
+  const writeShared = (...blocks) => writeFile(shared, JSON.stringify({ schema: 1, harness: 'codex', observations: blocks.map((block, i) => ({ attempt: `attempt-${i + 1}`, at: '2026-12-04T00:00:00Z', block })) }));
+
+  const carried = await run([]);
+  assert.equal(carried.code, 1, 'without the shared file a fail-closed Stop waits for retryFlag observed at this version');
+  assert.match(carried.err, /needs retryFlag passed, observed at 0\.168\.0 interactive/);
+  assert.equal((await run(['--observations', shared])).code, 1, 'an absent shared file adds nothing');
+
+  const pass = contractBlock({ harness: 'codex', version: '0.168.0', routes, at: '2026-12-04T00:00:00Z' });
+  await writeShared(pass);
+  const admitted = await run(['--observations', shared]);
+  assert.deepEqual([admitted.code, admitted.err], [0, ''], admitted.err);
+
+  const rerun = structuredClone(pass); rerun.routes[0].retryFlag = { status: 'unknown', at: '2026-12-05T00:00:00Z', evidence: ['the rerun could not start the harness'] };
+  await appendObservation(storePath('codex', env), 'codex', { attempt: 'attempt-9', at: '2026-12-05T00:00:00Z', block: rerun });
+  assert.equal((await run(['--observations', shared])).code, 0, 'an unknown in this host\'s store does not replace the shared pass');
+
+  const drift = structuredClone(pass); drift.routes[0].decode = { status: 'drift', at: '2026-12-04T01:00:00Z', evidence: ['session_id moved under a new key'] };
+  await writeShared(pass, drift);
+  const refused = await run(['--observations', shared]);
+  assert.equal(refused.code, 1);
+  assert.match(refused.err, /decode drifted at 0\.168\.0 \(2026-12-04T01:00:00Z\): session_id moved under a new key/);
+
+  await writeFile(shared, JSON.stringify({ schema: 1, harness: 'claude-code', observations: [] }));
+  assert.match((await run(['--observations', shared])).err, /INVALID_STORE: invalid shared observations file .*not codex/);
+  const alone = await install(['install', '--harness', 'codex', '--subscribers', s.file, '--target', s.target, '--observations', shared], { env });
+  assert.equal(alone.code, 2);
+  assert.match(alone.err, /--observations requires --qualification/);
+});
+
 test('install --apply records its cutover with the frozen recovery command in the contract store', async (t) => {
   const s = await scratch(t), env = { HOME: s.root, RELAY_STATE_DIR: join(s.root, 'state') };
   const prior = planHooks({ text: '{"hooks":{}}', harness: 'codex', relayBin: '/prior/relay/bin/relay.js', nodeBin: '/prior/node', subscribersPath: '/prior/config/subscribers.json' });
