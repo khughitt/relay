@@ -323,12 +323,14 @@ export function qualifyBinding(merged, route, target) {
     if (!result.ok) unqualified(`unqualified route ${name}: ${result.reason}`);
     checks[check] = result.resolved; observations[check] = result.observation;
   }
-  // A fail-closed Stop that refuses on infrastructure failure, on a version that no longer sends
-  // the retry flag, can keep a session from ending: its retry proof is never carried.
-  if (route.role === 'guard' && retryEscapes(harness, route.event.split(':', 1)[0])) {
+  // A Stop that refuses on infrastructure failure, on a version that no longer sends the retry
+  // flag, can keep a session from ending: its retry proof is never carried. relay's own failure
+  // (dispatch-failure.js failureReply) refuses such an event whatever role runs on it, so the
+  // rule holds for every route on it, not only guards.
+  if (retryEscapes(harness, route.event.split(':', 1)[0])) {
     const retry = checks.retryFlag;
     if (retry.status !== 'passed' || retry.provenance !== 'observed') {
-      unqualified(`unqualified route ${name}: a fail-closed ${route.event} guard needs retryFlag passed, observed at ${target.version} ${target.mode}; it is ${retry.provenance === 'carried' ? `carried from ${retry.from.version} (${retry.from.at})` : retry.status}, so it waits for the contract probe at this version`);
+      unqualified(`unqualified route ${name}: a fail-closed ${route.event} route needs retryFlag passed, observed at ${target.version} ${target.mode}; it is ${retry.provenance === 'carried' ? `carried from ${retry.from.version} (${retry.from.at})` : retry.status}, so it waits for the contract probe at this version`);
     }
   }
   const cases = observations.selection.cases;

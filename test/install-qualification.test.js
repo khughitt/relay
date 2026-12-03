@@ -72,13 +72,18 @@ test('the Codex planner gates its bindings the same way', () => {
   const artifact = planCodex({ target: '/codex/hooks.json', text: '{"hooks":{}}', relayBin: NEXT.relay, nodeBin: NEXT.node, subscribersPath: NEXT.subscribers,
     subscribers: subscribers(), qualification, identity: target({ harness: 'codex', version: '0.167.2' }) });
   assert.equal(Object.keys(JSON.parse(artifact.changes[0].after).hooks).length, bindingsFor('codex').length);
-  // A later Codex version carries the record's contract cells, with one warning per route; an
-  // earlier one has no observation to carry and refuses.
+  // A later Codex version carries the record's contract cells, with one warning per route, except
+  // on Stop and SubagentStop, whose retry proof is never carried; an earlier one has no
+  // observation to carry and refuses.
+  const later = target({ harness: 'codex', version: '0.168.0' });
+  const carryable = bindingsFor('codex').filter((b) => b.event !== 'Stop' && b.event !== 'SubagentStop').map((b) => b.event);
   const warnings = [];
   planCodex({ target: '/codex/hooks.json', text: '{"hooks":{}}', relayBin: NEXT.relay, nodeBin: NEXT.node, subscribersPath: NEXT.subscribers,
-    subscribers: subscribers(), qualification, identity: target({ harness: 'codex', version: '0.168.0' }), warn: (w) => warnings.push(w) });
-  assert.equal(warnings.length, bindingsFor('codex').length);
+    subscribers: subscribers(), events: carryable, qualification, identity: later, warn: (w) => warnings.push(w) });
+  assert.equal(warnings.length, carryable.length);
   assert.match(warnings[0], /at codex 0\.168\.0 interactive is admitted on carried evidence: selection from 0\.167\.2/);
+  assert.throws(() => planCodex({ target: '/codex/hooks.json', text: '{"hooks":{}}', relayBin: NEXT.relay, nodeBin: NEXT.node, subscribersPath: NEXT.subscribers,
+    subscribers: subscribers(), qualification, identity: later }), { code: 'UNQUALIFIED_ROUTE', message: /\(codex,Stop,registry,600000\): a fail-closed Stop route needs retryFlag passed, observed at 0\.168\.0 interactive; it is carried from 0\.167\.2/ });
   assert.throws(() => planCodex({ target: '/codex/hooks.json', text: '{"hooks":{}}', relayBin: NEXT.relay, nodeBin: NEXT.node, subscribersPath: NEXT.subscribers,
     subscribers: subscribers(), qualification, identity: target({ harness: 'codex', version: '0.166.0' }) }), { code: 'UNQUALIFIED_ROUTE', message: /unknown at 0\.166\.0/ });
 });

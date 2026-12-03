@@ -463,7 +463,7 @@ test('a check with no conclusive observation at or below the installed version r
 
 test('a carried retryFlag on a fail-closed Stop route is refused while its other checks carry', () => {
   const value = record([STOP, OBSERVER], { version: '2.1.334' });
-  assert.throws(() => admit(value, STOP), { code: 'UNQUALIFIED_ROUTE', message: /fail-closed Stop guard needs retryFlag passed, observed at 2\.1\.335 interactive; it is carried from 2\.1\.334/ });
+  assert.throws(() => admit(value, STOP), { code: 'UNQUALIFIED_ROUTE', message: /fail-closed Stop route needs retryFlag passed, observed at 2\.1\.335 interactive; it is carried from 2\.1\.334/ });
   const carried = admit(value, OBSERVER);
   assert.equal(carried.checks.decode.provenance, 'carried');
   const result = qualifyInstall({ harness: 'claude-code', subscribers: { schema: 3, searchPath: [], subscribers: [] }, bindings: [{ event: 'UserPromptSubmit', outerMs: 600000 }],
@@ -475,11 +475,26 @@ test('a carried retryFlag on a fail-closed Stop route is refused while its other
 test('a fail-closed Stop route whose exact-version retryFlag is not-applicable is refused', () => {
   const value = record([STOP]);
   routeIn(value, 'Stop').retryFlag = { status: 'not-applicable', at: helpers.AT, evidence: ['the mode cannot show a retry'] };
-  assert.throws(() => admit(value, STOP), { code: 'UNQUALIFIED_ROUTE', message: /fail-closed Stop guard needs retryFlag passed, observed at 2\.1\.335 interactive; it is not-applicable/ });
+  assert.throws(() => admit(value, STOP), { code: 'UNQUALIFIED_ROUTE', message: /fail-closed Stop route needs retryFlag passed, observed at 2\.1\.335 interactive; it is not-applicable/ });
+});
+
+// relay's own failure (a config load failure, say) refuses a Claude Code or Codex Stop whatever
+// role runs on it, so every role on such an event needs the exact-version retry proof.
+test('an observer-only Stop or SubagentStop route needs retryFlag passed at the exact version too', () => {
   const observer = { ...STOP, role: 'observer' };
-  const both = record([STOP, observer]);
-  routeIn(both, 'Stop', 'observer').retryFlag = { status: 'not-applicable', at: helpers.AT, evidence: ['the mode cannot show a retry'] };
-  assert.equal(admit(both, observer).checks.retryFlag.status, 'not-applicable', 'only the guard fails closed');
+  assert.equal(admit(record([observer]), observer).checks.retryFlag.provenance, 'observed', 'an exact-version passed retryFlag admits');
+  assert.throws(() => admit(record([observer], { version: '2.1.334' }), observer),
+    { code: 'UNQUALIFIED_ROUTE', message: /fail-closed Stop route needs retryFlag passed, observed at 2\.1\.335 interactive; it is carried from 2\.1\.334/ });
+  const notApplicable = record([observer]);
+  routeIn(notApplicable, 'Stop', 'observer').retryFlag = { status: 'not-applicable', at: helpers.AT, evidence: ['the mode cannot show a retry'] };
+  assert.throws(() => admit(notApplicable, observer), { code: 'UNQUALIFIED_ROUTE', message: /fail-closed Stop route needs retryFlag passed.*it is not-applicable/ });
+  const registry = { ...STOP, role: 'registry' };
+  assert.throws(() => admit(record([registry], { version: '2.1.334' }), registry), { code: 'UNQUALIFIED_ROUTE', message: /fail-closed Stop route.*carried from 2\.1\.334/ }, 'a registry writer too');
+  const sub = { event: 'SubagentStop', role: 'observer', outerMs: 600000 };
+  const codex = qualificationFor({ harness: 'codex', version: '0.172.0', routes: [sub] });
+  const merged = mergeQualification(parseQualification(JSON.stringify(codex)), []);
+  assert.throws(() => qualifyBinding(merged, sub, target({ harness: 'codex', version: '0.173.0' })),
+    { code: 'UNQUALIFIED_ROUTE', message: /fail-closed SubagentStop route needs retryFlag passed, observed at 0\.173\.0 interactive; it is carried from 0\.172\.0/ });
 });
 
 test('a notice takes its native context limit from its delivery observation', () => {
