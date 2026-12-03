@@ -106,7 +106,7 @@ async function main(argv) {
     if (!harness || !mode || !reason) usage('run needs --harness, --mode and --reason');
     const probed = PROBED[/** @type {keyof typeof PROBED} */ (harness)] ?? usage(`the probe runs ${Object.keys(PROBED).join(' and ')}, not ${harness}`);
     if (!probed.modes.includes(mode)) usage(`${harness} is probed in ${probed.modes.join(' and ')} mode, not ${mode}`);
-    if (values['reset-attempts'] !== Boolean(values.authority)) usage('--reset-attempts needs --authority "<who approved, when, where>" (fresh authority beyond the standing grant), and --authority goes only with it');
+    if (Boolean(values['reset-attempts']) !== Boolean(values.authority)) usage('--reset-attempts needs --authority "<who approved, when, where>" (fresh authority beyond the standing grant), and --authority goes only with it');
     const visible = interfaces();
     if (visible.length !== 1 || visible[0] !== 'lo') usage(`refusing to run: interfaces ${visible.join(', ')} are visible; start run under bwrap --dev-bind / / --unshare-net --die-with-parent`);
     const binary = values['harness-bin'] ?? which(probed.command, env.PATH) ?? usage(`${probed.command} is not on PATH; pass --harness-bin`);

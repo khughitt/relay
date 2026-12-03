@@ -443,6 +443,10 @@ test('a manual run beyond the cap is refused without a reset, and a reset record
     { encoding: 'utf8', env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: dir, RELAY_STATE_DIR: join(dir, 'state') } });
   assert.equal(usage.status, 2);
   assert.match(usage.stderr, /--reset-attempts needs --authority/);
+  // Break caught by the first live run: a plain manual run, with neither flag, was refused as a reset without authority.
+  const plain = spawnSync(process.execPath, [CONTRACT, 'run', '--harness', 'codex', '--mode', 'interactive', '--reason', 'x', '--settings', join(dir, 'hooks.json')],
+    { encoding: 'utf8', env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: dir, RELAY_STATE_DIR: join(dir, 'state') } });
+  assert.doesNotMatch(plain.stderr, /--reset-attempts/);
 });
 
 test('an overlapping pass skips while another holds the watch lock', async (t) => {
