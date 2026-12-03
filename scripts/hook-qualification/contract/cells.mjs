@@ -128,9 +128,11 @@ export function selectionFinding(label, report, routeKey) {
 
 /**
  * The decode finding of one route from decode.mjs's compareLive result: passed when every shown case decodes
- * with no field or entry shape the timed input lacks, drift on any such problem or a decode failure, unknown
- * when only a case went unshown. Cases the mode cannot show are skipped.
- * @param {string} label @param {{cases: {case: string, ok: boolean, problems: string[]}[], versionOk: boolean, modeOk: boolean}|{error: string}|undefined} live
+ * with no field or entry shape the timed input lacks, drift on any such problem or a decode failure in a case
+ * the benchmark timed, unknown when only a case went unshown or a shown case was never timed (its payload has
+ * no timed input to compare with, so a difference there is a coverage gap, not a change in the harness).
+ * Cases the mode cannot show are skipped.
+ * @param {string} label @param {{cases: {case: string, ok: boolean, problems: string[], timed: boolean}[], versionOk: boolean, modeOk: boolean}|{error: string}|undefined} live
  * @param {string} routeKey @param {string[]} notApplicable
  * @returns {Finding}
  */
@@ -138,11 +140,15 @@ export function decodeFinding(label, live, routeKey, notApplicable) {
   if (live === undefined) return unknown(`${label}: no timed input for ${routeKey} was compared (the manifest set names none)`);
   if ('error' in live) return unknown(`${label}: decode for ${routeKey} did not finish: ${clip(live.error)}`);
   if (!live.versionOk || !live.modeOk) return unknown(`${label}: the decoded run was not recorded at this version and mode`);
-  const cases = live.cases.filter((item) => !notApplicable.includes(item.case));
-  const problems = cases.flatMap((item) => item.problems.map((problem) => `${item.case}: ${problem}`));
+  const shown = live.cases.filter((item) => !notApplicable.includes(item.case));
+  const untimed = shown.filter((item) => !item.timed && !item.problems.every((problem) => problem.endsWith('case not shown')));
+  const cases = shown.filter((item) => !untimed.includes(item));
+  const problems = [...cases.flatMap((item) => item.problems.map((problem) => `${item.case}: ${problem}`)),
+    ...untimed.map((item) => `${item.case}: not timed by the benchmark, so its payload has no timed input to compare with`)];
   const evidence = [`${label}: decode.mjs --live ${routeKey}: ${clip(problems.length ? problems.join('; ') : `cases ${cases.map((item) => item.case).join(', ')} decoded with no field or entry shape the timed input lacks`)}`];
   if (!problems.length) return { status: 'passed', evidence };
-  return { status: problems.every((problem) => problem.endsWith('case not shown')) ? 'unknown' : 'drift', evidence };
+  const drifted = cases.some((item) => item.problems.some((problem) => !problem.endsWith('case not shown')));
+  return { status: drifted ? 'drift' : 'unknown', evidence };
 }
 
 /**

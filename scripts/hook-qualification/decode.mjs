@@ -102,6 +102,8 @@ export function compareLive({ runDir, manifest, timed, version, mode, normalizeH
     const item = caseOf(route, cases, payload.value);
     if (item) byCase.get(item.name)?.push(payload);
   }
+  // The benchmark times one payload per route; only its case has a timed input to compare live payloads with.
+  const timedCase = caseOf(route, cases, manifest.payload)?.name ?? null;
   const results = [...byCase].map(([name, payloads]) => {
     /** @type {string[]} */
     const problems = payloads.length ? [] : ['case not shown'], notes = [];
@@ -116,7 +118,7 @@ export function compareLive({ runDir, manifest, timed, version, mode, normalizeH
         problems.push(`${payload.file}: decode failed: ${/** @type {any} */ (error).code ?? ''} ${/** @type {Error} */ (error).message}`);
       }
     }
-    return { case: name, payloads: payloads.length, ok: problems.length === 0, problems, notes };
+    return { case: name, timed: name === timedCase, payloads: payloads.length, ok: problems.length === 0, problems, notes };
   });
   const versionOk = recorded === version, modeOk = probe.mode === mode;
   return { runDir, version: recorded, mode: probe.mode ?? null, versionOk, modeOk,

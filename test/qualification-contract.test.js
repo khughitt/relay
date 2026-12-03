@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readStore, recordCutovers, storePath, updateStore } from '../src/qualification/index.js';
 import { bindingsFor } from '../src/install/hooks.js';
-import { contractBlock } from '../scripts/hook-qualification/contract/cells.mjs';
+import { contractBlock, decodeFinding } from '../scripts/hook-qualification/contract/cells.mjs';
 import { absentIn, routesFor } from '../scripts/hook-qualification/contract/probe.mjs';
 import { runAttempt } from '../scripts/hook-qualification/contract/attempt.mjs';
 import { recoverAlarm, watchPass } from '../scripts/hook-qualification/contract/watch.mjs';
@@ -495,4 +495,16 @@ test('the routes a run observes are the bindings with the roles the delivery pro
     'PreToolUse/guard', 'PreToolUse/observer', 'Notification:idle_prompt/observer', 'Notification:permission_prompt/observer', 'Stop/guard', 'Stop/observer',
     'StopFailure/observer', 'SessionEnd/observer']);
   assert.equal(existsSync(join(root, 'scripts/hook-qualification/systemd/relay-contract-watch.timer')), true);
+});
+
+test('decode drifts only on a case the benchmark timed; a shown case it never timed is unknown', () => {
+  // Break caught by the first live run: PreToolUse's AskUserQuestion payload was compared with the timed
+  // Bash input and recorded as drift, though no benchmark branch ever timed that case.
+  const absent = 'PreToolUse-2.json: decoded.private.toolInput.questions: absent from the timed input';
+  const run = (cases) => decodeFinding('probe', { versionOk: true, modeOk: true, cases }, 'PreToolUse', []);
+  const untimed = run([{ case: 'other', ok: true, problems: [], timed: true }, { case: 'AskUserQuestion', ok: false, problems: [absent], timed: false }]);
+  assert.equal(untimed.status, 'unknown');
+  assert.match(untimed.evidence[0], /AskUserQuestion: not timed by the benchmark/);
+  assert.equal(run([{ case: 'other', ok: false, problems: [absent], timed: true }]).status, 'drift', 'a timed case that lacks a field still drifts');
+  assert.equal(run([{ case: 'other', ok: true, problems: [], timed: true }]).status, 'passed');
 });
