@@ -40,14 +40,6 @@ export function pruneRuns(root, now, days = RETENTION_DAYS) {
   });
 }
 
-/** This boot's id, which tells a reservation made before a reboot from a live one. @param {string} [proc] */
-export const bootId = (proc = '/proc') => readFileSync(join(proc, 'sys/kernel/random/boot_id'), 'utf8').trim();
-
-/** Whether a process exists (EPERM still means it does). @param {number} pid */
-export function alive(pid) {
-  try { process.kill(pid, 0); return true; } catch (error) { return /** @type {NodeJS.ErrnoException} */ (error).code === 'EPERM'; }
-}
-
 /** @param {string} proc @param {string} pid */
 function stat(proc, pid) {
   try {

@@ -13,7 +13,7 @@ import { endSurvivors, pruneRuns, runDirOf, runsRoot, supervise } from './superv
 
 /**
  * Everything a pass or run takes from its host, injected so tests run without a harness.
- * @typedef {{env: NodeJS.ProcessEnv, now: () => Date, pid: number, liveness: import('./attempts.mjs').Liveness,
+ * @typedef {{env: NodeJS.ProcessEnv, now: () => Date, pid: number, processOps: import('./attempts.mjs').ProcessView,
  *   command: (run: {harness: string, mode: string, version: string, binary: string, runDir: string}) => string[],
  *   childEnv: (runDir: string) => Record<string, string>, deadlineMs: number, proc: string,
  *   notify: (alarm: import('./alarms.mjs').Alarm) => boolean, settingsFiles: (store: import("../../../src/types.js").ContractStore) => string[],
@@ -97,7 +97,7 @@ export async function runAttempt(host, { harness, version, mode, binary, by, pre
   await ensurePrivateDir(root);
   for (const name of pruneRuns(root, now)) host.log(`pruned run directory ${name}`);
   const runDir = runDirOf(root, { harness, version, mode, stamp: stamp(now) });
-  const reservation = await reserveAttempt({ file, harness, version, mode, by, runDir: () => runDir, preflight, liveness: host.liveness, pid: host.pid, now, reset });
+  const reservation = await reserveAttempt({ file, harness, version, mode, by, runDir: () => runDir, preflight, processOps: host.processOps, pid: host.pid, now, reset });
   for (const { version: v, mode: m, attempt } of reservation.interrupted) {
     const ended = await endSurvivors({ runDir: attempt.runDir, pgid: null, proc: host.proc });
     host.log(`attempt ${attempt.id} (${harness} ${v} ${m}) interrupted: ${attempt.cause}${ended.length ? `; ended ${ended.length} of its processes` : ''}`);

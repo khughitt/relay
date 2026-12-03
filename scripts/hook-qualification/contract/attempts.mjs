@@ -9,10 +9,12 @@ export const MAX_ATTEMPTS = 2;
 export const OUTCOMES = Object.freeze(['running', 'completed', 'failed-to-run', 'deadline', 'interrupted']);
 
 /**
+ * An attempt's `process` is the reserving process's handle from relay's process view (host, boot id, pid
+ * and start time), so a pid the kernel has since given to another process is told apart from it.
  * @typedef {{id: string, started: string, ended: string|null, outcome: string, cause: string|null, established: boolean,
- *   pid: number, bootId: string, by: string, runDir: string}} Attempt
+ *   process: import("../../../src/types.js").Handle, by: string, runDir: string}} Attempt
  * @typedef {{ok: true}|{ok: false, cause: string, established: true}} Preflight
- * @typedef {{bootId: string, alive: (pid: number) => boolean}} Liveness
+ * @typedef {Pick<import("../../../src/types.js").ProcessOps, 'handleOf'|'probe'>} ProcessView
  */
 
 /** A compact UTC stamp for ids and run directory names: 20261203T113600Z. @param {Date} date */
@@ -38,7 +40,7 @@ export function eligibility(attempts, preflight) {
   const completed = attempts.find((attempt) => attempt.outcome === 'completed');
   if (completed) return no(`attempt ${completed.id} completed`);
   const running = attempts.find((attempt) => attempt.outcome === 'running');
-  if (running) return no(`attempt ${running.id} is running (pid ${running.pid})`);
+  if (running) return no(`attempt ${running.id} is running (pid ${running.process.pid})`);
   if (attempts.length >= MAX_ATTEMPTS) return no(`attempts exhausted (${attempts.length} of ${MAX_ATTEMPTS})`, true);
   if (attempts.length === 1) {
     const [last] = attempts;
@@ -49,20 +51,30 @@ export function eligibility(attempts, preflight) {
   return { eligible: true, reason: 'first attempt', exhausted: false };
 }
 
+/** The cause of an interrupted attempt, by the process view's reason its reserving process is dead. @param {Attempt} attempt @param {string} reason */
+function goneCause({ process }, reason) {
+  if (reason === 'boot changed') return `the host rebooted since it was reserved (boot ${process.bootId})`;
+  if (reason === 'process replaced') return `pid ${process.pid} now belongs to another process: its start time differs from the reservation's (${process.start})`;
+  return `the process that reserved it (pid ${process.pid}) is gone`;
+}
+
 /**
- * Marks every running attempt whose reserving process is gone (its pid is not alive, or the boot id
- * differs) interrupted, in place. Returns what it marked.
- * @param {import("../../../src/types.js").ContractStore} store @param {Liveness} liveness @param {string} now
+ * Marks every running attempt whose reserving process the process view finds dead (absent or exited, its
+ * pid now another process's with a different start time, or the boot changed) interrupted, in place. An
+ * attempt whose process cannot be judged stays running: it is never relaunched beside a live run.
+ * Returns what it marked.
+ * @param {import("../../../src/types.js").ContractStore} store @param {ProcessView} processOps @param {string} now
  */
-export function sweepInterrupted(store, { bootId, alive }, now) {
+export function sweepInterrupted(store, processOps, now) {
   /** @type {{version: string, mode: string, attempt: Attempt}[]} */
   const marked = [];
   for (const [version, modes] of Object.entries(store.attempts)) {
     for (const [mode, list] of Object.entries(modes)) {
       for (const attempt of /** @type {Attempt[]} */ (list)) {
-        if (attempt.outcome !== 'running' || (attempt.bootId === bootId && alive(attempt.pid))) continue;
-        Object.assign(attempt, { outcome: 'interrupted', ended: now, established: false,
-          cause: attempt.bootId === bootId ? `the process that reserved it (pid ${attempt.pid}) is gone` : `the host rebooted since it was reserved (boot ${attempt.bootId})` });
+        if (attempt.outcome !== 'running') continue;
+        const { status, reason } = processOps.probe(attempt.process);
+        if (status !== 'dead') continue;
+        Object.assign(attempt, { outcome: 'interrupted', ended: now, established: false, cause: goneCause(attempt, reason) });
         marked.push({ version, mode, attempt });
       }
     }
@@ -73,32 +85,34 @@ export function sweepInterrupted(store, { bootId, alive }, now) {
 /**
  * Under the store lock: marks interrupted attempts, applies a reset when one is given (it sets aside every
  * counted attempt of this version and mode and records who authorized it), checks eligibility and, when
- * eligible, appends the attempt as running with this process's pid and boot id. The store write is flushed
- * to disk before the lock is released, so a crash after launch always leaves a counted attempt.
+ * eligible, appends the attempt as running with this process's handle (pid, start time and boot id). The
+ * store write is flushed to disk before the lock is released, so a crash after launch always leaves a
+ * counted attempt. Refuses when this process's own handle cannot be read.
  * @param {{file: string, harness: string, version: string, mode: string, by: string, runDir: (id: string) => string, preflight: Preflight,
- *   liveness: Liveness, pid: number, now: Date, reset?: {authority: string} | null}} options
+ *   processOps: ProcessView, pid: number, now: Date, reset?: {authority: string} | null}} options
  * @returns {Promise<{attempt: Attempt|null, reason: string, exhausted: boolean, interrupted: {version: string, mode: string, attempt: Attempt}[]}>}
  */
-export async function reserveAttempt({ file, harness, version, mode, by, runDir, preflight, liveness, pid, now, reset = null }) {
-  const at = now.toISOString();
+export async function reserveAttempt({ file, harness, version, mode, by, runDir, preflight, processOps, pid, now, reset = null }) {
+  const at = now.toISOString(), handle = processOps.handleOf(pid);
+  if (handle === null) throw new Error(`cannot read the identity (start time) of this process, pid ${pid}, so no attempt can be reserved`);
   /** @type {Attempt|null} */
   let attempt = null;
   let reason = '', exhausted = false;
   /** @type {{version: string, mode: string, attempt: Attempt}[]} */
   let interrupted = [];
   await updateStore(file, harness, (store) => {
-    interrupted = sweepInterrupted(store, liveness, at);
+    interrupted = sweepInterrupted(store, processOps, at);
     if (reset) {
       const counted = countedAttempts(store, version, mode);
       const running = counted.find((entry) => entry.outcome === 'running');
-      if (running) throw new Error(`cannot reset attempts at ${harness} ${version} ${mode}: attempt ${running.id} is running (pid ${running.pid})`);
+      if (running) throw new Error(`cannot reset attempts at ${harness} ${version} ${mode}: attempt ${running.id} is running (pid ${running.process.pid})`);
       store.resets.push({ version, mode, at, authority: reset.authority, by, attempts: counted.map((entry) => entry.id) });
     }
     const decision = eligibility(countedAttempts(store, version, mode), preflight);
     ({ reason, exhausted } = decision);
     if (!decision.eligible) return store;
     const id = `${version}-${mode}-${stamp(now)}-${randomBytes(3).toString('hex')}`;
-    attempt = { id, started: at, ended: null, outcome: 'running', cause: null, established: false, pid, bootId: liveness.bootId, by, runDir: runDir(id) };
+    attempt = { id, started: at, ended: null, outcome: 'running', cause: null, established: false, process: handle, by, runDir: runDir(id) };
     ((store.attempts[version] ??= {})[mode] ??= []).push(attempt);
     return store;
   });

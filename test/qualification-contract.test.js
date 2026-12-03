@@ -15,6 +15,7 @@ import { pruneRuns, survivorsOf } from '../scripts/hook-qualification/contract/s
 import { desktopNotifier, wiresRoute } from '../scripts/hook-qualification/contract/alarms.mjs';
 import * as claude from '../scripts/hook-qualification/probes/claude.mjs';
 import { fixtureHost } from './helpers/contract-host.js';
+import { createProcessOps } from '../src/bus/proc.js';
 import { relayHook } from './fixtures/six-routes.mjs';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -80,7 +81,7 @@ test('a completed attempt stores its block as an observation, reserved durably b
   await runAttempt(host, { harness: 'claude-code', version: VERSION, mode: 'interactive', binary: '/usr/bin/true', by: 'manual: fixture', preflight: { ok: true } });
   const first = (await readStore(storePath('claude-code', env), 'claude-code')).attempts[VERSION].interactive[0];
   const seen = JSON.parse(readFileSync(join(first.runDir, 'store-at-launch.json'), 'utf8')).attempts[VERSION].interactive[0];
-  assert.deepEqual({ outcome: seen.outcome, pid: seen.pid, bootId: seen.bootId, by: seen.by }, { outcome: 'running', pid: process.pid, bootId: host.liveness.bootId, by: 'manual: fixture' });
+  assert.deepEqual({ outcome: seen.outcome, process: seen.process, by: seen.by }, { outcome: 'running', process: createProcessOps().handleOf(process.pid), by: 'manual: fixture' });
 
   const fresh = fixtureHost({ root: join(dir, 'b'), behaviour: { args: ['block', blockFile] } });
   const result = await runAttempt(fresh.host, { harness: 'claude-code', version: VERSION, mode: 'print', binary: '/usr/bin/true', by: 'watch', preflight: { ok: true } });
@@ -319,6 +320,30 @@ test('a pass killed after it reserves and launches leaves an interrupted attempt
   assert.match(attempts[0].cause, /the process that reserved it \(pid \d+\) is gone/);
   assert.equal(fixture.notices.filter((alarm) => alarm.kind === 'cannot-run').length, 2, 'raised, then repeated');
   assert.match(fixture.notices[0].text, /interrupted/);
+});
+
+test('a running attempt whose pid now belongs to another process (a different start time) is interrupted', async (t) => {
+  // Break caught (review M1): a reused pid must not keep an attempt running forever with no alarm.
+  const dir = scratch(t), real = createProcessOps(), handle = real.handleOf(process.pid);
+  const file = storePath('codex', { HOME: dir, RELAY_STATE_DIR: join(dir, 'state') });
+  const running = { id: '0.173.0-interactive-20261204T090000Z-abcdef', started: '2026-12-04T09:00:00.000Z', ended: null, outcome: 'running', cause: null,
+    established: false, process: handle, by: 'watch', runDir: join(dir, 'state/contract-runs/codex-0.173.0-interactive-20261204T090000Z') };
+  await updateStore(file, 'codex', (store) => ({ ...store, attempts: { '0.173.0': { interactive: [running] } } }));
+  const detect = () => [{ harness: 'codex', binary: '/usr/bin/true', version: '0.173.0' }], preflight = () => ({ ok: true });
+  const same = fixtureHost({ root: dir });
+  await watchPass(same.host, { detect, preflight });
+  assert.equal((await readStore(file, 'codex')).attempts['0.173.0'].interactive[0].outcome, 'running', 'the same process (same start time) is still running');
+  // The process view reports this pid alive with another start time: the pid was reused.
+  const restarted = (text) => { const [head, tail] = [text.slice(0, text.lastIndexOf(') ') + 2), text.slice(text.lastIndexOf(') ') + 2).split(' ')];
+    tail[19] = String(Number(tail[19]) + 1); return head + tail.join(' '); };
+  const view = createProcessOps({ readText: (path) => (path === `/proc/${process.pid}/stat` ? restarted(readFileSync(path, 'utf8')) : readFileSync(path, 'utf8')) });
+  const reused = fixtureHost({ root: dir, processOps: view });
+  await watchPass(reused.host, { detect, preflight });
+  const attempt = (await readStore(file, 'codex')).attempts['0.173.0'].interactive[0];
+  assert.equal(attempt.outcome, 'interrupted');
+  assert.match(attempt.cause, new RegExp(`pid ${process.pid} now belongs to another process: its start time differs from the reservation's`));
+  assert.equal(reused.launches.length, 0, 'an interrupted attempt is not relaunched');
+  assert.ok(reused.notices.some((alarm) => alarm.kind === 'cannot-run'), 'and it raises the cannot-run alarm');
 });
 
 test('a manual run beyond the cap is refused without a reset, and a reset records its authority', async (t) => {

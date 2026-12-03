@@ -29,7 +29,8 @@ import { activeAlarms, desktopNotifier } from './contract/alarms.mjs';
 import { runAttempt } from './contract/attempt.mjs';
 import { committedRecord, detectHarnesses, preflight, PROBED, readVersion, which } from './contract/host.mjs';
 import { probeMain } from './contract/probe.mjs';
-import { alive, bootId, DEADLINE_MS } from './contract/supervisor.mjs';
+import { DEADLINE_MS } from './contract/supervisor.mjs';
+import { createProcessOps } from '../../src/bus/proc.js';
 import { recoverAlarm, watchPass } from './contract/watch.mjs';
 import { interfaces } from './probes/cli.mjs';
 
@@ -41,7 +42,7 @@ class Usage extends Error {}
 const usage = (/** @type {string} */ message) => { throw new Usage(message); };
 
 /**
- * The real host: this process's clock, pid and boot, the probe command (under bwrap when `wrapped`), a
+ * The real host: this process's clock and pid, relay's process view, the probe command (under bwrap when `wrapped`), a
  * child environment built key by key with a scratch HOME and relay state inside the run directory, the
  * desktop notifier, and the declared settings files plus every recorded cutover target.
  * @param {NodeJS.ProcessEnv} env @param {{wrapped: boolean, settings: string[], manifestSets: string[], workload: string}} options
@@ -49,7 +50,7 @@ const usage = (/** @type {string} */ message) => { throw new Usage(message); };
  */
 function realHost(env, { wrapped, settings, manifestSets, workload }) {
   return {
-    env, now: () => new Date(), pid: process.pid, liveness: { bootId: bootId(), alive }, deadlineMs: DEADLINE_MS, proc: '/proc', platform: process.platform,
+    env, now: () => new Date(), pid: process.pid, processOps: createProcessOps(), deadlineMs: DEADLINE_MS, proc: '/proc', platform: process.platform,
     command: ({ harness, mode, version, binary, runDir }) => {
       const bwrap = wrapped ? which('bwrap', env.PATH) ?? usage('bwrap is not on PATH') : null;
       return [...(bwrap ? [bwrap, '--dev-bind', '/', '/', '--unshare-net', '--die-with-parent'] : []), process.execPath, SELF, 'probe',
