@@ -1,10 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { judge, qualifiedRows } from '../scripts/hook-qualification/judge.mjs';
+import { judge } from '../scripts/hook-qualification/judge.mjs';
 import { ADDRESSED_WORK_SHA256 } from '../scripts/hook-qualification/fixture-programs.mjs';
-import { parseQualification } from '../src/install/qualification.js';
-import { COMMIT, DIGEST, qualificationFor } from './helpers/qualification.js';
+import { COMMIT } from './helpers/qualification.js';
 
 const workload = JSON.parse(readFileSync(new URL('../scripts/hook-qualification/workload.json', import.meta.url), 'utf8'));
 const q = workload.qualification;
@@ -199,21 +198,6 @@ test('the native-only comparator for a newly transported route needs no deployed
   assert.deepEqual(judge(samples, workload).failures, []);
 });
 
-test('routes qualify independently: missing SubagentStop retry proof leaves Stop qualified', () => {
-  const routes = [{ event: 'Stop', role: 'guard', outerMs: 600000 }, { event: 'SubagentStop', role: 'guard', outerMs: 600000 },
-    { event: 'SessionStart', role: 'notice', outerMs: 600000, contextLimit: 4000 }, { event: 'UserPromptSubmit', role: 'notice', outerMs: 30000, contextLimit: 10000 }];
-  const record = qualificationFor({ harness: 'codex', version: '0.167.2', routes });
-  record.rows[1].retryFlag = { status: 'unknown', evidence: ['retry after a refused SubagentStop not probed'], owner: 'relay-123abc' };
-  const target = { harness: 'codex', version: '0.167.2', mode: 'interactive', platform: process.platform, relayCommit: COMMIT, configDigest: DIGEST };
-  const qualifiedRowsWithMissingSubagentRetry = qualifiedRows(parseQualification(JSON.stringify(record)), target);
-  assert.equal(qualifiedRowsWithMissingSubagentRetry.includes('Stop'), true);
-  assert.equal(qualifiedRowsWithMissingSubagentRetry.includes('SubagentStop'), false);
-  assert.equal(qualifiedRowsWithMissingSubagentRetry.includes('SessionStart'), false, 'a native context limit below 10,000 does not qualify');
-  assert.equal(qualifiedRowsWithMissingSubagentRetry.includes('UserPromptSubmit'), true);
-  record.rows[0].retryFlag = { status: 'failed', evidence: ['the harness looped after a refusal'], owner: 'relay-123abc' };
-  assert.equal(qualifiedRows(parseQualification(JSON.stringify(record)), target).includes('Stop'), false, 'false retry proof');
-});
-
 test('the qualification scripts import without an entry script path', async () => {
   const { spawnSync } = await import('node:child_process');
   for (const name of ['judge.mjs', 'run.mjs']) {
@@ -277,4 +261,221 @@ test('a route refuses when its hooks would resolve no session or another one', a
   assert.doesNotThrow(() => assertHarnessAncestor(41, 41));
   assert.throws(() => assertHarnessAncestor(null, 41), /hooks would resolve session none, not this route's fake harness process 41/);
   assert.throws(() => assertHarnessAncestor(7, 41), /hooks would resolve session 7, not this route's fake harness process 41/);
+});
+
+// Schema-2 HookQualification: build results keyed by relay commit, composition digest and
+// platform; contract blocks keyed by harness version and session mode, each cell an observation.
+const qualificationApi = await import('../src/install/qualification.js');
+const { parseQualification, qualifyInstall, qualifyBinding, mergeQualification, compareVersions } = qualificationApi;
+const helpers = await import('./helpers/qualification.js');
+const { DIGEST, qualificationFor, contractBlock } = helpers;
+const clone = (value) => JSON.parse(JSON.stringify(value));
+const STOP = { event: 'Stop', role: 'guard', outerMs: 600000 };
+const NOTICE = { event: 'SessionStart', role: 'notice', outerMs: 600000, contextLimit: 10000 };
+const OBSERVER = { event: 'UserPromptSubmit', role: 'observer', outerMs: 600000 };
+
+test('a schema-2 record is strict about its build entries, contract blocks and cells', () => {
+  const record = qualificationFor({ harness: 'claude-code', version: '2.1.335', routes: [STOP, NOTICE] });
+  const parsed = parseQualification(JSON.stringify(record));
+  assert.equal(parsed.schema, 2);
+  assert.equal(parsed.contract[0].routes[0].retryFlag.status, 'passed');
+  assert.equal(parsed.contract[0].routes[1].retryFlag.status, 'not-applicable', 'retry is exempt off Stop');
+  const bad = (mutate) => { const value = clone(record); mutate(value, value.build[0], value.build[0].routes[0], value.contract[0], value.contract[0].routes[0]); return JSON.stringify(value); };
+  for (const [name, text] of [
+    ['not JSON', '{'],
+    ['unknown schema', bad((d) => { d.schema = 3; })],
+    ['unknown field', bad((d) => { d.extra = true; })],
+    ['harness', bad((d) => { d.harness = 'pi'; })],
+    ['short build commit', bad((_, b) => { b.relayCommit = 'abc1234'; })],
+    ['digest', bad((_, b) => { b.configDigest = 'x'; })],
+    ['build platform', bad((_, b) => { b.platform = ''; })],
+    ['build field', bad((_, b) => { b.version = '2.1.335'; })],
+    ['build route event', bad((_, __, r) => { r.event = 'Nope'; })],
+    ['build route role', bad((_, __, r) => { r.role = 'writer'; })],
+    ['build outerMs', bad((_, __, r) => { r.outerMs = 1500; })],
+    ['build cases', bad((_, __, r) => { r.cases = ['all', 'all']; })],
+    ['passed latency without cases', bad((_, __, r) => { r.cases = []; })],
+    ['contract check on a build route', bad((_, __, r) => { r.decode = r.failure; })],
+    ['missing build check', bad((_, __, r) => { delete r.cleanup; })],
+    ['policy not-applicable on a guard', bad((_, __, r) => { r.policyEquivalence = { status: 'not-applicable', evidence: [] }; })],
+    ['duplicate build route', bad((_, b) => { b.routes.push(b.routes[0]); })],
+    ['contract version', bad((_, __, ___, c) => { c.version = 'v2.1'; })],
+    ['contract version leading zero', bad((_, __, ___, c) => { c.version = '2.01.3'; })],
+    ['contract mode', bad((_, __, ___, c) => { c.sessionMode = ''; })],
+    ['contract commit', bad((_, __, ___, c) => { c.relayCommit = 'abc'; })],
+    ['contract field', bad((_, __, ___, c) => { c.configDigest = DIGEST; })],
+    ['missing contract check', bad((_, __, ___, ____, r) => { delete r.selection; })],
+    ['build check on a contract route', bad((_, __, ___, ____, r) => { r.latency = clone(r.decode); })],
+    ['cell without at', bad((_, __, ___, ____, r) => { delete r.decode.at; })],
+    ['cell at not a time', bad((_, __, ___, ____, r) => { r.decode.at = 'yesterday'; })],
+    ['cell at not UTC', bad((_, __, ___, ____, r) => { r.decode.at = '2026-12-03T11:36:00+01:00'; })],
+    ['passed selection without cases', bad((_, __, ___, ____, r) => { r.cases = []; })],
+    ['retry not-applicable rule broken', bad((d) => { d.contract[0].routes[1].retryFlag = { status: 'passed', at: '2026-12-01', evidence: ['x'] }; })],
+    ['contextLimit', bad((_, __, ___, ____, r) => { r.contextLimit = 0; })],
+    ['duplicate contract route', bad((_, __, ___, c) => { c.routes.push(c.routes[0]); })],
+    ['duplicate contract block', bad((d) => { d.contract.push(d.contract[0]); })],
+  ]) assert.throws(() => parseQualification(text), { code: 'INVALID_QUALIFICATION' }, name);
+});
+
+test('a schema-1 record is refused with its migration, never read', () => {
+  const schema1 = { schema: 1, harness: 'claude-code', version: '2.1.331', sessionMode: 'interactive', platform: 'linux', relayCommit: COMMIT, configDigest: DIGEST, rows: [] };
+  assert.throws(() => parseQualification(JSON.stringify(schema1)), { code: 'INVALID_QUALIFICATION', message: /schema 1 is no longer read.*schema 2.*build.*contract/ });
+});
+
+test('every cell status has its own evidence rule; failed is retired and carried is never stored', () => {
+  const record = qualificationFor({ harness: 'claude-code', version: '2.1.335', routes: [STOP] });
+  const withCell = (where, check, cell) => { const value = clone(record); value[where][0].routes[0][check] = cell; return JSON.stringify(value); };
+  const at = '2026-12-03T11:36:00Z';
+  for (const status of ['passed', 'drift', 'unknown', 'not-applicable']) {
+    const cell = status === 'not-applicable' ? { status, at, evidence: [] } : { status, at, evidence: [`decode ${status}`] };
+    assert.equal(parseQualification(withCell('contract', 'decode', cell)).contract[0].routes[0].decode.status, status, status);
+  }
+  assert.equal(parseQualification(withCell('contract', 'decode', { status: 'unknown', at, evidence: ['not run'], owner: 'relay-123abc' })).contract[0].routes[0].decode.owner, 'relay-123abc');
+  for (const status of ['unknown', 'unavailable', 'unsupported']) {
+    assert.equal(parseQualification(withCell('build', 'cleanup', { status, evidence: ['why'], owner: 'relay-123abc' })).build[0].routes[0].cleanup.status, status, status);
+    assert.throws(() => parseQualification(withCell('build', 'cleanup', { status, evidence: ['why'] })), { code: 'INVALID_QUALIFICATION' }, `${status} without owner`);
+  }
+  for (const [name, text] of [
+    ['contract failed', withCell('contract', 'decode', { status: 'failed', at, evidence: ['x'] })],
+    ['build failed', withCell('build', 'cleanup', { status: 'failed', evidence: ['x'], owner: 'relay-123abc' })],
+    ['drift on a build check', withCell('build', 'cleanup', { status: 'drift', evidence: ['x'], owner: 'relay-123abc' })],
+    ['unavailable on a contract check', withCell('contract', 'decode', { status: 'unavailable', at, evidence: ['x'] })],
+    ['stored carried status', withCell('contract', 'decode', { status: 'carried', at, evidence: ['x'] })],
+    ['stored carried provenance', withCell('contract', 'decode', { status: 'passed', at, evidence: ['x'], provenance: 'carried', from: { version: '2.1.331', at } })],
+    ['passed without evidence', withCell('contract', 'decode', { status: 'passed', at, evidence: [] })],
+    ['drift without evidence', withCell('contract', 'decode', { status: 'drift', at, evidence: [] })],
+    ['owner shape', withCell('contract', 'decode', { status: 'unknown', at, evidence: ['x'], owner: 'someone' })],
+  ]) assert.throws(() => parseQualification(text), { code: 'INVALID_QUALIFICATION' }, name);
+});
+
+test('harness versions order numerically, segment by segment', () => {
+  assert.equal(compareVersions('2.1.335', '2.1.40') > 0, true, '335 is later than 40, unlike string order');
+  assert.equal(compareVersions('0.172.0', '0.168.0') > 0, true);
+  assert.equal(compareVersions('2.1.335', '2.1.335'), 0);
+  assert.equal(compareVersions('2.1', '2.1.0'), 0);
+  assert.equal(compareVersions('2.2.0', '2.10.0') < 0, true);
+  assert.equal(compareVersions('10.0.0', '9.99.99') > 0, true);
+  assert.throws(() => compareVersions('2.1.335-beta', '2.1.335'), { code: 'INVALID_QUALIFICATION' });
+});
+
+// Admission (Task 2): one installation target; each test perturbs a fresh record.
+const target = (over = {}) => ({ harness: 'claude-code', version: '2.1.335', mode: 'interactive', platform: process.platform, relayCommit: COMMIT, configDigest: DIGEST, ...over });
+const record = (routes, over = {}) => qualificationFor({ harness: 'claude-code', version: '2.1.335', routes, ...over });
+const admit = (value, route, over = {}, observations = []) => qualifyBinding(mergeQualification(parseQualification(JSON.stringify(value)), observations), route, target(over));
+const routeIn = (value, event, role = undefined) => value.contract[0].routes.find((r) => r.event === event && (role === undefined || r.role === role));
+const buildIn = (value, event) => value.build[0].routes.find((r) => r.event === event);
+
+test('latency is filled only from a build entry with this relay commit, digest and platform, at most this budget', () => {
+  assert.equal(admit(record([STOP]), STOP).outerMs, 600000);
+  for (const [field, over] of [['relayCommit', { relayCommit: 'c'.repeat(40) }], ['configDigest', { configDigest: 'd'.repeat(64) }], ['platform', { platform: 'darwin-other' }]]) {
+    assert.throws(() => admit(record([STOP]), STOP, over), { code: 'UNQUALIFIED_ROUTE', message: new RegExp(field) }, field);
+  }
+  const larger = record([STOP]); buildIn(larger, 'Stop').outerMs = 900000;
+  assert.throws(() => admit(larger, STOP), { code: 'UNQUALIFIED_ROUTE', message: /no build result.*Stop.*guard.*600000/ }, 'an entry for a larger budget never fills a smaller binding');
+  const lines = (evidence) => { const value = record([STOP]); buildIn(value, 'Stop').latency.evidence = evidence; return value; };
+  assert.equal(admit(lines(['host=host-a outerMs=20000 warm p95 delta 1.0 ms']), STOP).event, 'Stop', 'one passed host line is enough');
+  assert.throws(() => admit(lines(['measured somewhere']), STOP), { code: 'UNQUALIFIED_ROUTE', message: /host=NAME/ });
+  assert.throws(() => admit(lines(['host=host-a p95 ok']), STOP), { code: 'UNQUALIFIED_ROUTE', message: /outerMs=N/ });
+  assert.throws(() => admit(lines(['host=host-a outerMs=900000 ok']), STOP), { code: 'UNQUALIFIED_ROUTE', message: /outerMs=900000.*600000/ });
+});
+
+test('a sibling event\'s latency entry never fills a cell', () => {
+  const value = record([STOP, OBSERVER]);
+  value.build[0].routes = value.build[0].routes.filter((r) => r.event !== 'UserPromptSubmit');
+  value.build[0].routes.push({ ...clone(buildIn(value, 'Stop')), role: 'observer' });
+  assert.throws(() => admit(value, OBSERVER), { code: 'UNQUALIFIED_ROUTE', message: /no build result \(claude-code,UserPromptSubmit,observer,600000\)/ });
+  value.build[0].routes.push({ ...clone(buildIn(value, 'Stop')), event: 'UserPromptSubmit', role: 'guard' });
+  assert.throws(() => admit(value, OBSERVER), { code: 'UNQUALIFIED_ROUTE', message: /no build result/ }, 'nor another role\'s');
+});
+
+test('an uncovered AskUserQuestion case leaves PreToolUse unqualified', () => {
+  const pre = { event: 'PreToolUse', role: 'observer', outerMs: 600000, cases: ['AskUserQuestion', 'other'] };
+  const value = record([pre]);
+  assert.equal(admit(value, pre).event, 'PreToolUse');
+  buildIn(value, 'PreToolUse').cases = ['other'];
+  assert.throws(() => admit(value, pre), { code: 'UNQUALIFIED_ROUTE', message: /latency covers cases \[other\], not AskUserQuestion/ });
+  routeIn(value, 'PreToolUse').cases = ['other'];
+  assert.equal(admit(value, pre).event, 'PreToolUse', 'the binding\'s cases at this version and mode come from its selection cell');
+});
+
+test('in one block a drifted notice is refused, its passing sibling admitted, and an unknown third route carries', () => {
+  const v1 = '2.1.331', v2 = '2.1.335', routes = [NOTICE, OBSERVER, { event: 'SessionEnd', role: 'observer', outerMs: 60000 }];
+  const value = record(routes, { version: v1, at: '2026-11-24T10:00:00Z' });
+  value.contract.push(contractBlock({ harness: 'claude-code', version: v2, routes, at: '2026-12-03T11:36:00Z' }));
+  const latest = value.contract[1];
+  routeIn({ contract: [latest] }, 'SessionStart').liveDelivery = { status: 'drift', at: '2026-12-03T11:25:00Z', evidence: ['notice context missing from the model request'] };
+  routeIn({ contract: [latest] }, 'SessionEnd').liveDelivery = { status: 'unknown', at: '2026-12-03T11:25:00Z', evidence: ['the session ended before the hook started'], owner: 'relay-123abc' };
+  assert.throws(() => admit(value, NOTICE), { code: 'UNQUALIFIED_ROUTE', message: /SessionStart.*liveDelivery drifted at 2\.1\.335 \(2026-12-03T11:25:00Z\): notice context missing from the model request/ });
+  const sibling = admit(value, OBSERVER);
+  assert.deepEqual(sibling.checks.liveDelivery, { status: 'passed', provenance: 'observed', from: { version: v2, at: '2026-12-03T11:36:00Z' } });
+  const third = admit(value, routes[2]);
+  assert.deepEqual(third.checks.liveDelivery, { status: 'passed', provenance: 'carried', from: { version: v1, at: '2026-11-24T10:00:00Z' } });
+  assert.equal(third.checks.decode.provenance, 'observed');
+});
+
+test('a host unknown does not erase a committed passed at the same version', () => {
+  const value = record([OBSERVER]);
+  const rerun = contractBlock({ harness: 'claude-code', version: '2.1.335', routes: [OBSERVER], at: '2026-12-05T00:00:00Z' });
+  rerun.routes[0].decode = { status: 'unknown', at: '2026-12-05T00:00:00Z', evidence: ['the rerun could not start the harness'] };
+  assert.deepEqual(admit(value, OBSERVER, {}, [rerun]).checks.decode, { status: 'passed', provenance: 'observed', from: { version: '2.1.335', at: helpers.AT } });
+  const fixed = contractBlock({ harness: 'claude-code', version: '2.1.335', routes: [OBSERVER], at: '2026-12-06T00:00:00Z' });
+  fixed.routes[0].decode = { status: 'drift', at: '2026-12-06T00:00:00Z', evidence: ['a later conclusive observation replaces it'] };
+  assert.throws(() => admit(value, OBSERVER, {}, [rerun, fixed]), { code: 'UNQUALIFIED_ROUTE', message: /decode drifted at 2\.1\.335/ });
+});
+
+test('passed at V1, drift at V2 in the host store, then an unknown rerun at V2: install at V2 still refuses', () => {
+  const value = record([OBSERVER], { version: '2.1.334' });
+  const drift = contractBlock({ harness: 'claude-code', version: '2.1.335', routes: [OBSERVER], at: '2026-12-04T00:00:00Z' });
+  drift.routes[0].selection = { status: 'drift', at: '2026-12-04T00:00:00Z', evidence: ['an unexpected entry fired for case all'] };
+  const rerun = contractBlock({ harness: 'claude-code', version: '2.1.335', routes: [OBSERVER], at: '2026-12-05T00:00:00Z' });
+  rerun.routes[0].selection = { status: 'unknown', at: '2026-12-05T00:00:00Z', evidence: ['the rerun timed out'] };
+  assert.equal(admit(value, OBSERVER, { version: '2.1.335' }).checks.selection.provenance, 'carried', 'with no observation V2 carries V1');
+  assert.throws(() => admit(value, OBSERVER, { version: '2.1.335' }, [drift, rerun]), { code: 'UNQUALIFIED_ROUTE', message: /selection drifted at 2\.1\.335 \(2026-12-04T00:00:00Z\): an unexpected entry fired/ });
+  assert.throws(() => admit(value, OBSERVER, { version: '2.1.336' }, [drift, rerun]), { code: 'UNQUALIFIED_ROUTE', message: /selection drifted at 2\.1\.335/ }, 'drift reached first on the walk down refuses later versions too');
+});
+
+test('a check with no conclusive observation at or below the installed version refuses as unknown', () => {
+  const value = record([OBSERVER]);
+  routeIn(value, 'UserPromptSubmit').outerFailure = { status: 'unknown', at: helpers.AT, evidence: ['outer failure not probed'], owner: 'relay-123abc' };
+  assert.throws(() => admit(value, OBSERVER), { code: 'UNQUALIFIED_ROUTE', message: /outerFailure is unknown at 2\.1\.335 interactive.*relay-123abc.*outer failure not probed/ });
+  assert.throws(() => admit(record([OBSERVER], { version: '2.1.336' }), OBSERVER), { code: 'UNQUALIFIED_ROUTE', message: /selection is unknown at 2\.1\.335 interactive: no observation at this or an earlier version/ }, 'a later version never carries downward');
+  assert.throws(() => admit(record([OBSERVER]), OBSERVER, { mode: 'print' }), { code: 'UNQUALIFIED_ROUTE', message: /unknown at 2\.1\.335 print/ });
+});
+
+test('a carried retryFlag on a fail-closed Stop route is refused while its other checks carry', () => {
+  const value = record([STOP, OBSERVER], { version: '2.1.334' });
+  assert.throws(() => admit(value, STOP), { code: 'UNQUALIFIED_ROUTE', message: /fail-closed Stop guard needs retryFlag passed, observed at 2\.1\.335 interactive; it is carried from 2\.1\.334/ });
+  const carried = admit(value, OBSERVER);
+  assert.equal(carried.checks.decode.provenance, 'carried');
+  const result = qualifyInstall({ harness: 'claude-code', subscribers: { schema: 3, searchPath: [], subscribers: [] }, bindings: [{ event: 'UserPromptSubmit', outerMs: 600000 }],
+    qualification: parseQualification(JSON.stringify(record([{ ...OBSERVER, role: 'registry' }], { version: '2.1.334' }))), target: target() });
+  assert.equal(result.warnings.length, 1);
+  assert.match(result.warnings[0], /^route \(claude-code,UserPromptSubmit,registry,600000\) at claude-code 2\.1\.335 interactive is admitted on carried evidence: selection from 2\.1\.334 \(2026-12-01T00:00:00Z\), decode from 2\.1\.334/);
+});
+
+test('a fail-closed Stop route whose exact-version retryFlag is not-applicable is refused', () => {
+  const value = record([STOP]);
+  routeIn(value, 'Stop').retryFlag = { status: 'not-applicable', at: helpers.AT, evidence: ['the mode cannot show a retry'] };
+  assert.throws(() => admit(value, STOP), { code: 'UNQUALIFIED_ROUTE', message: /fail-closed Stop guard needs retryFlag passed, observed at 2\.1\.335 interactive; it is not-applicable/ });
+  const observer = { ...STOP, role: 'observer' };
+  const both = record([STOP, observer]);
+  routeIn(both, 'Stop', 'observer').retryFlag = { status: 'not-applicable', at: helpers.AT, evidence: ['the mode cannot show a retry'] };
+  assert.equal(admit(both, observer).checks.retryFlag.status, 'not-applicable', 'only the guard fails closed');
+});
+
+test('a notice takes its native context limit from its delivery observation', () => {
+  assert.equal(admit(record([NOTICE]), NOTICE).contextLimit, 10000);
+  assert.throws(() => admit(record([{ ...NOTICE, contextLimit: undefined }]), NOTICE), { code: 'UNQUALIFIED_ROUTE', message: /contextLimit/ });
+  assert.throws(() => admit(record([{ ...NOTICE, contextLimit: 4000 }]), NOTICE), { code: 'UNQUALIFIED_ROUTE', message: /4000.*10000/ });
+  assert.equal(admit(record([OBSERVER]), OBSERVER).contextLimit, null, 'an observer has no context channel');
+});
+
+test('routes qualify independently: missing SubagentStop retry proof leaves Stop qualified', () => {
+  const routes = [{ event: 'Stop', role: 'guard', outerMs: 600000 }, { event: 'SubagentStop', role: 'guard', outerMs: 600000 }];
+  const value = qualificationFor({ harness: 'codex', version: '0.172.0', routes });
+  value.contract[0].routes[1].retryFlag = { status: 'unknown', at: helpers.AT, evidence: ['retry after a refused SubagentStop not probed'], owner: 'relay-123abc' };
+  const codex = target({ harness: 'codex', version: '0.172.0' });
+  const merged = mergeQualification(parseQualification(JSON.stringify(value)), []);
+  assert.equal(qualifyBinding(merged, routes[0], codex).event, 'Stop');
+  assert.throws(() => qualifyBinding(merged, routes[1], codex), { code: 'UNQUALIFIED_ROUTE', message: /SubagentStop.*retryFlag is unknown/ });
 });

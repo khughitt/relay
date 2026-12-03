@@ -1,6 +1,6 @@
 // @ts-check
 // Judges one route's transport latency evidence against the frozen qualification table (plan
-// revision 3, "Final route qualification"), and selects the HookQualification rows that qualify.
+// revision 3, "Final route qualification").
 //
 //   node judge.mjs RESULT.json...     judge one route's per-host, per-runtime results; exit 0 on pass
 //
@@ -15,7 +15,6 @@ import { pathToFileURL } from 'node:url';
 import { statistics } from './statistics.mjs';
 import { validateManifest, checkRetainedWork } from './baseline.mjs';
 import { ADDRESSED_WORK_SHA256 } from './fixture-programs.mjs';
-import { qualificationRows, qualifyBinding } from '../../src/install/qualification.js';
 
 /** @param {string} runtime */
 const major = (runtime) => Number(/^v(\d+)\./.exec(runtime)?.[1] ?? NaN);
@@ -185,23 +184,6 @@ function judgeAddition(r, where, addition, failures) {
 function overlapped(branches) {
   if (!Array.isArray(branches) || branches.length < 2) return false;
   return Math.max(...branches.map((b) => b.startedMs)) < Math.min(...branches.map((b) => b.startedMs + b.elapsedMs));
-}
-
-/**
- * The events whose every row qualifies for this installation, each independently of the others: a
- * missing proof on one route never blocks another.
- * @param {import("../../src/types.js").HookQualification} qualification @param {import("../../src/types.js").QualificationTarget} target
- * @returns {string[]}
- */
-export function qualifiedRows(qualification, target) {
-  /** @type {Map<string, boolean>} */
-  const events = new Map();
-  for (const row of qualificationRows(qualification)) {
-    let ok = true;
-    try { qualifyBinding(row, target); } catch { ok = false; }
-    events.set(row.event, (events.get(row.event) ?? true) && ok);
-  }
-  return [...events].filter(([, ok]) => ok).map(([event]) => event);
 }
 
 // The entry module's URL has its symlinks resolved; argv[1] does not, so compare its real path.

@@ -40,10 +40,10 @@ assert.equal(chains.schema, 1); assert.ok(chains.chains.some(c => c.name === 'ba
 const identities = JSON.parse(await readFile(new URL(import.meta.resolve('relay/fixtures/whoami.json')), 'utf8'));
 assert.ok(Array.isArray(identities)); assert.ok(identities.some(item => item.expect?.status === 'resolved'));
 // The HookQualification validator and its fixture contract, for a settings generator outside relay.
-assert.deepEqual(Object.keys(qualification).sort(), ['QUALIFICATION_CHECKS', 'QUALIFICATION_ROLES', 'QUALIFICATION_STATUSES', 'applicableChecks',
-  'parseQualification', 'qualificationRows', 'qualifyBinding', 'qualifyInstall', 'requiredRoutes']);
+assert.deepEqual(Object.keys(qualification).sort(), ['BUILD_CHECKS', 'BUILD_STATUSES', 'CONTRACT_CHECKS', 'CONTRACT_STATUSES', 'QUALIFICATION_CHECKS', 'QUALIFICATION_ROLES',
+  'applicableChecks', 'compareVersions', 'mergeQualification', 'parseContractBlock', 'parseQualification', 'qualifyBinding', 'qualifyInstall', 'requiredRoutes', 'validateQualification']);
 const contract = qualification.parseQualification(await readFile(new URL(import.meta.resolve('relay/fixtures/hook-qualification.json')), 'utf8'));
-assert.equal(contract.schema, 1); assert.ok(contract.rows.length > 0);
+assert.equal(contract.schema, 2); assert.ok(contract.build.length > 0 && contract.contract.length > 0);
 assert.deepEqual(await relay.listAgents(), { snapshot: null, liveness: {} });
 
 const bin = fileURLToPath(new URL('node_modules/.bin/relay', import.meta.url));

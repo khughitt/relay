@@ -8,7 +8,7 @@ import { relayError } from '../protocol.js';
 
 /** @param {import("../types.js").InstallPlan} options @returns {import("../types.js").Artifact} */
 export function planClaudeCode({ target, text, relayBin, nodeBin = process.execPath, subscribersPath, subscribers, evidence = null, retireFamiliar = false, withAsk = false, installedVersion,
-  events, qualification = null, identity }) {
+  events, qualification = null, observations = [], identity, warn = () => {} }) {
   if (!isAbsolute(target) || !isAbsolute(relayBin) || !isAbsolute(nodeBin ?? '') || !isAbsolute(subscribersPath ?? '') || typeof text !== 'string') throw relayError('INVALID_CONFIG', 'Claude target, relay path, node path, subscriber path, and text must be explicit');
   // The ask route keeps its own domain: --with ask with no route qualification and no selected event
   // writes the ask route alone and leaves every dispatch entry as it was.
@@ -18,7 +18,8 @@ export function planClaudeCode({ target, text, relayBin, nodeBin = process.execP
   let after = text;
   if (!askOnly) {
     assertPairRetained({ harness: 'claude-code', text, relayBin, subscribersPath });
-    qualifyInstall({ harness: 'claude-code', subscribers, bindings, qualification, target: identity });
+    // The CLI passes a warn that prints each carried-route warning; a library caller passes its own.
+    for (const warning of qualifyInstall({ harness: 'claude-code', subscribers, bindings, qualification, observations, target: identity }).warnings) warn(warning);
     after = planHooks({ text, harness: 'claude-code', relayBin, nodeBin, subscribersPath, retireFamiliar, bindings });
   }
   // The ask route is reconciled on every full install: without --with ask it declares no rows, so a

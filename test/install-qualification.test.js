@@ -8,82 +8,19 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { validateSubscribers } from '../src/subscribers.js';
 import { bindingsFor, planHooks, selectBindings } from '../src/install/hooks.js';
-import { parseQualification, qualificationRows, qualifyBinding, qualifyInstall } from '../src/install/qualification.js';
+import { mergeQualification, parseQualification, qualifyBinding, qualifyInstall } from '../src/install/qualification.js';
 import { planClaudeCode } from '../src/install/claude-code.js';
 import { planCodex } from '../src/install/codex.js';
 import { pairDigests, relayPairs } from '../src/install/pair.js';
 import { subscriberConfig } from './helpers/fixture.js';
-import { COMMIT, DIGEST, passedChecks, qualificationFor, registryRoutes } from './helpers/qualification.js';
+import { COMMIT, DIGEST, buildChecks, qualificationFor, registryRoutes } from './helpers/qualification.js';
 import { relayCopy } from './helpers/relay-copy.js';
 
 const subscribers = (...entries) => validateSubscribers(subscriberConfig(entries));
 const subscriber = (over) => ({ name: 'g', role: 'guard', kinds: null, harnesses: ['claude-code', 'codex'], tools: null, nativeEvents: null, argv: ['ops-guard'], timeoutMs: 1000, ...over });
 const target = (over = {}) => ({ harness: 'claude-code', version: '2.1.322', mode: 'interactive', platform: process.platform, relayCommit: COMMIT, configDigest: DIGEST, ...over });
 const doc = (routes, over = {}) => qualificationFor({ harness: 'claude-code', version: '2.1.322', routes, ...over });
-const rowOf = (routes, over) => qualificationRows(parseQualification(JSON.stringify(doc(routes, over))))[0];
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
-
-test('a HookQualification document is strict: statuses, evidence, owners and not-applicable rules', () => {
-  const stop = { event: 'Stop', role: 'guard', outerMs: 600000 };
-  assert.equal(parseQualification(JSON.stringify(doc([stop]))).rows.length, 1);
-  const bad = (mutate) => { const value = doc([stop]); mutate(value, value.rows[0]); return JSON.stringify(value); };
-  for (const [name, text] of [
-    ['not JSON', '{'],
-    ['schema', bad((d) => { d.schema = 2; })],
-    ['unknown field', bad((d) => { d.extra = true; })],
-    ['short commit', bad((d) => { d.relayCommit = 'abc1234'; })],
-    ['digest', bad((d) => { d.configDigest = 'x'; })],
-    ['empty mode', bad((d) => { d.sessionMode = ''; })],
-    ['unknown event', bad((_, r) => { r.event = 'Nope'; })],
-    ['role', bad((_, r) => { r.role = 'writer'; })],
-    ['outerMs', bad((_, r) => { r.outerMs = 1500; })],
-    ['missing check', bad((_, r) => { delete r.cleanup; })],
-    ['status', bad((_, r) => { r.decode.status = 'ok'; })],
-    ['passed without evidence', bad((_, r) => { r.decode.evidence = []; })],
-    ['unknown without owner', bad((_, r) => { r.liveDelivery = { status: 'unknown', evidence: ['not probed'] }; })],
-    ['unknown without reason', bad((_, r) => { r.liveDelivery = { status: 'unknown', evidence: [], owner: 'relay-123abc' }; })],
-    ['owner shape', bad((_, r) => { r.liveDelivery = { status: 'unknown', evidence: ['not probed'], owner: 'someone' }; })],
-    ['retry not-applicable on a Stop guard', bad((_, r) => { r.retryFlag = { status: 'not-applicable', evidence: [] }; })],
-    ['policy not-applicable on a guard', bad((_, r) => { r.policyEquivalence = { status: 'not-applicable', evidence: [] }; })],
-    ['context limit', bad((_, r) => { r.contextLimit = 0; })],
-    ['duplicate row', bad((d) => { d.rows.push(d.rows[0]); })],
-  ]) assert.throws(() => parseQualification(text), { code: 'INVALID_QUALIFICATION' }, name);
-  const owned = doc([stop]); owned.rows[0].liveDelivery = { status: 'unknown', evidence: ['fresh-session probe not yet run'], owner: 'relay-123abc' };
-  assert.equal(parseQualification(JSON.stringify(owned)).rows[0].liveDelivery.owner, 'relay-123abc');
-  const session = { event: 'SessionStart', role: 'registry', outerMs: 600000 };
-  assert.equal(parseQualification(JSON.stringify(doc([session]))).rows[0].retryFlag.status, 'not-applicable', 'retry is exempt off Stop');
-});
-
-test('qualifyBinding refuses a Stop guard without exact-event retry proof and any identity mismatch', () => {
-  const stop = { event: 'Stop', role: 'guard', outerMs: 600000 };
-  assert.deepEqual(qualifyBinding(rowOf([stop]), target()), { event: 'Stop', role: 'guard', outerMs: 600000, contextLimit: null });
-  const value = doc([stop]); value.rows[0].retryFlag = { status: 'unknown', evidence: ['retry after refusal not probed'], owner: 'relay-123abc' };
-  const stopWithoutRetry = qualificationRows(parseQualification(JSON.stringify(value)))[0];
-  assert.throws(() => qualifyBinding(stopWithoutRetry, target()), { code: 'UNQUALIFIED_ROUTE', message: /Stop.*retryFlag is unknown.*relay-123abc/ });
-  const subagent = { event: 'SubagentStop', role: 'guard', outerMs: 600000 };
-  const codexRow = qualificationRows(parseQualification(JSON.stringify(qualificationFor({ harness: 'codex', version: '0.167.2', routes: [subagent] }))))[0];
-  assert.equal(codexRow.retryFlag.status, 'passed', 'SubagentStop needs its own retry proof, not Stop\'s');
-  for (const [field, over] of [['version', { version: '2.1.323' }], ['sessionMode', { mode: 'headless' }], ['platform', { platform: 'darwin-other' }],
-    ['relayCommit', { relayCommit: 'c'.repeat(40) }], ['configDigest', { configDigest: 'd'.repeat(64) }], ['harness', { harness: 'codex' }]]) {
-    assert.throws(() => qualifyBinding(rowOf([stop]), target(over)), { code: 'UNQUALIFIED_ROUTE', message: new RegExp(field) }, field);
-  }
-  const budget = (lines) => { const d = doc([{ event: 'SessionEnd', role: 'registry', outerMs: 3000 }]); d.rows[0].latency.evidence = lines; return qualificationRows(parseQualification(JSON.stringify(d)))[0]; };
-  assert.throws(() => qualifyBinding(budget(['host=host-a outerMs=20000 ok', 'host=host-b outerMs=20000 ok']), target()), { code: 'UNQUALIFIED_ROUTE', message: /measured at outerMs=20000.*3000/ },
-    'latency measured at a larger budget than the row installs does not qualify it');
-  assert.throws(() => qualifyBinding(budget(['host=host-a ok', 'host=host-b ok']), target()), { code: 'UNQUALIFIED_ROUTE', message: /outerMs=N/ });
-  assert.equal(qualifyBinding(budget(['host=host-a outerMs=3000 ok', 'host=host-b outerMs=3000 ok']), target()).outerMs, 3000);
-  const oneHost = doc([stop]); oneHost.rows[0].latency.evidence = ['host=host-a outerMs=20000 p95 within bound'];
-  assert.throws(() => qualifyBinding(qualificationRows(parseQualification(JSON.stringify(oneHost)))[0], target()), { code: 'UNQUALIFIED_ROUTE', message: /latency.*two hosts/ });
-});
-
-test('a notice needs context proof at relay\'s own context limit', () => {
-  const notice = { event: 'SessionStart', role: 'notice', outerMs: 600000 };
-  assert.throws(() => qualifyBinding(rowOf([notice]), target()), { code: 'UNQUALIFIED_ROUTE', message: /contextLimit/ });
-  assert.throws(() => qualifyBinding(rowOf([{ ...notice, contextLimit: 4000 }]), target()), { code: 'UNQUALIFIED_ROUTE', message: /4000.*10000/ });
-  assert.equal(qualifyBinding(rowOf([{ ...notice, contextLimit: 10000 }]), target()).contextLimit, 10000);
-  const observer = { event: 'SessionStart', role: 'observer', outerMs: 600000 };
-  assert.equal(qualifyBinding(rowOf([observer]), target()).contextLimit, null, 'an observer has no context channel');
-});
 
 test('selected events install alone: SessionStart qualifies while Stop and SubagentStop stay unqualified', () => {
   const config = subscribers(subscriber({ kinds: ['turn-end', 'child-stop'], harnesses: ['codex'] }), subscriber({ name: 'n', role: 'notice', kinds: ['session-start'], argv: ['notice'] }));
@@ -94,7 +31,7 @@ test('selected events install alone: SessionStart qualifies while Stop and Subag
   const selectedPlan = qualifyInstall({ harness: 'codex', subscribers: config, bindings: selected, qualification, target: codexTarget });
   assert.equal(selectedPlan.events.join(','), 'SessionStart');
   assert.throws(() => qualifyInstall({ harness: 'codex', subscribers: config, bindings: bindingsFor('codex'), qualification, target: codexTarget }),
-    { code: 'UNQUALIFIED_ROUTE', message: /no qualification row \(codex,SubagentStart,registry,600000\)/ });
+    { code: 'UNQUALIFIED_ROUTE', message: /unqualified route \(codex,SubagentStart,registry,600000\): selection is unknown/ });
   assert.throws(() => qualifyInstall({ harness: 'codex', subscribers: config, bindings: selected, qualification: null, target: codexTarget }),
     { code: 'UNQUALIFIED_ROUTE', message: /--qualification/ });
   assert.throws(() => selectBindings('codex', ['Nope']), { code: 'INVALID_CONFIG', message: /Nope/ });
@@ -126,7 +63,7 @@ test('a selected-event plan changes only that event and byte-preserves ask, nati
   assert.deepEqual(relayPairs({ harness: 'claude-code', text: artifact.changes[0].after }).map((p) => [p.relay, p.events.includes('SessionStart')]),
     [[NEXT.relay, true], [PRIOR.relay, false]], 'pairs in first-seen order: SessionStart leads the settings');
   assert.throws(() => plan({ qualification: null }), { code: 'UNQUALIFIED_ROUTE' });
-  assert.throws(() => plan({ events: undefined, subscribers: subscribers() }), { code: 'UNQUALIFIED_ROUTE', message: /no qualification row \(claude-code,UserPromptSubmit,registry/ }, 'omitted events must all qualify');
+  assert.throws(() => plan({ events: undefined, subscribers: subscribers() }), { code: 'UNQUALIFIED_ROUTE', message: /unqualified route \(claude-code,UserPromptSubmit,registry/ }, 'omitted events must all qualify');
   assert.throws(() => plan({ subscribersPath: PRIOR.subscribers }), { code: 'PAIR_NOT_RETAINED', message: /prior/ }, 'a new relay never takes over the prior config path');
 });
 
@@ -135,20 +72,28 @@ test('the Codex planner gates its bindings the same way', () => {
   const artifact = planCodex({ target: '/codex/hooks.json', text: '{"hooks":{}}', relayBin: NEXT.relay, nodeBin: NEXT.node, subscribersPath: NEXT.subscribers,
     subscribers: subscribers(), qualification, identity: target({ harness: 'codex', version: '0.167.2' }) });
   assert.equal(Object.keys(JSON.parse(artifact.changes[0].after).hooks).length, bindingsFor('codex').length);
+  // A later Codex version carries the record's contract cells, with one warning per route; an
+  // earlier one has no observation to carry and refuses.
+  const warnings = [];
+  planCodex({ target: '/codex/hooks.json', text: '{"hooks":{}}', relayBin: NEXT.relay, nodeBin: NEXT.node, subscribersPath: NEXT.subscribers,
+    subscribers: subscribers(), qualification, identity: target({ harness: 'codex', version: '0.168.0' }), warn: (w) => warnings.push(w) });
+  assert.equal(warnings.length, bindingsFor('codex').length);
+  assert.match(warnings[0], /at codex 0\.168\.0 interactive is admitted on carried evidence: selection from 0\.167\.2/);
   assert.throws(() => planCodex({ target: '/codex/hooks.json', text: '{"hooks":{}}', relayBin: NEXT.relay, nodeBin: NEXT.node, subscribersPath: NEXT.subscribers,
-    subscribers: subscribers(), qualification, identity: target({ harness: 'codex', version: '0.168.0' }) }), { code: 'UNQUALIFIED_ROUTE', message: /0\.168\.0/ });
+    subscribers: subscribers(), qualification, identity: target({ harness: 'codex', version: '0.166.0' }) }), { code: 'UNQUALIFIED_ROUTE', message: /unknown at 0\.166\.0/ });
 });
 
-test('the shipped qualification fixture is a valid contract with owned gaps', () => {
+test('the shipped qualification fixture is a valid schema-2 contract with owned gaps', () => {
   const fixture = readFileSync(new URL('./fixtures/hook-qualification.json', import.meta.url), 'utf8');
-  const parsed = parseQualification(fixture), rows = qualificationRows(parsed);
+  const parsed = parseQualification(fixture), merged = mergeQualification(parsed, []);
   assert.equal(parsed.harness, 'agy');
-  assert.ok(rows.length >= 1);
-  for (const row of rows) {
-    assert.throws(() => qualifyBinding(row, { harness: 'agy', version: parsed.version, mode: parsed.sessionMode, platform: parsed.platform,
-      relayCommit: parsed.relayCommit, configDigest: parsed.configDigest }), { code: 'UNQUALIFIED_ROUTE', message: /owner/ });
+  const [block] = parsed.contract, [build] = parsed.build;
+  assert.ok(block.routes.length >= 1);
+  for (const route of build.routes) {
+    assert.throws(() => qualifyBinding(merged, route, { harness: 'agy', version: block.version, mode: block.sessionMode, platform: block.platform,
+      relayCommit: build.relayCommit, configDigest: /** @type {string} */ (build.configDigest) }), { code: 'UNQUALIFIED_ROUTE', message: /owner/ });
   }
-  assert.deepEqual(passedChecks('agy', { event: 'SessionStart', role: 'notice' }).retryFlag, { status: 'not-applicable', evidence: [] });
+  assert.deepEqual(buildChecks('agy', { event: 'SessionStart', role: 'registry' }).cleanup, { status: 'not-applicable', evidence: [] });
 });
 
 // Two separately versioned relay installations, laid out as npm installs one: the prior pair
@@ -237,5 +182,5 @@ test('addressed Stop remains a guard and cannot borrow an older composition or m
   assert.throws(() => install(old, candidate), { code: 'UNQUALIFIED_ROUTE', message: /configDigest/ });
   const exact = parseQualification(JSON.stringify(doc(routes, { configDigest: shaConfig(config) })));
   assert.deepEqual(install(exact, candidate).routes.map(({ role }) => role), ['guard']);
-  assert.throws(() => install(exact, { ...candidate, mode: 'print' }), { code: 'UNQUALIFIED_ROUTE', message: /sessionMode/ });
+  assert.throws(() => install(exact, { ...candidate, mode: 'print' }), { code: 'UNQUALIFIED_ROUTE', message: /unknown at 2\.1\.322 print/ });
 });

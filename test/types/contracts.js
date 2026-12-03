@@ -116,3 +116,21 @@ const badAgyRegistryOpts = {
   // @ts-expect-error agyAppDataDir must be string, null, or undefined.
   agyAppDataDir: 123,
 };
+
+/** @type {import('../../src/types.js').ContractCheck} */
+const observedCell = { status: 'drift', at: '2026-12-03T11:36:00Z', evidence: ['notice context missing'] };
+/** @type {import('../../src/types.js').ContractCheck} */
+// @ts-expect-error A stored contract cell is an observation: failed is retired, and carried is derived by install.
+const carriedCell = { status: 'carried', at: '2026-12-03', evidence: ['x'] };
+/** @type {import('../../src/types.js').ContractCheck} */
+// @ts-expect-error Every contract cell records when it was observed.
+const timelessCell = { status: 'passed', evidence: ['x'] };
+/** @type {import('../../src/types.js').BuildCheck} */
+// @ts-expect-error drift is a contract observation, never a build result.
+const driftedBuild = { status: 'drift', evidence: ['x'] };
+/** @type {import('../../src/types.js').HookQualification} */
+// @ts-expect-error The record is schema 2; schema 1 is no longer read.
+const schemaOne = { schema: 1, harness: 'claude-code', build: [], contract: [] };
+/** @type {import('../../src/types.js').ResolvedCheck} */
+// @ts-expect-error An admitted check is passed or not-applicable, never drift.
+const resolvedDrift = { status: 'drift', provenance: 'observed', from: { version: '2.1.335', at: '2026-12-03' } };

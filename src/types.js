@@ -112,14 +112,23 @@
  * @typedef {{event: string, matcher?: string, outerMs: number, handback?: boolean}} Binding
  * @typedef {{text: string, harness: string, relayBin: string, subscribersPath: string, nodeBin?: string, retireFamiliar?: boolean|string, bindings?: Binding[]}} HookPlan
  * @typedef {Omit<HookPlan, 'harness'> & {target: string, subscribers: Subscribers, evidence?: Evidence|null, withAsk?: boolean, installedVersion?: string,
- *   events?: string[], qualification?: HookQualification|null, identity?: QualificationTarget}} InstallPlan
- * @typedef {'passed'|'failed'|'unknown'|'unavailable'|'unsupported'|'not-applicable'} QualificationStatus
- * @typedef {{status: QualificationStatus, evidence: string[], owner?: string}} QualificationCheck
- * @typedef {{decode: QualificationCheck, nativeReply: QualificationCheck, liveDelivery: QualificationCheck, failure: QualificationCheck, cleanup: QualificationCheck,
- *   latency: QualificationCheck, retryFlag: QualificationCheck, outerFailure: QualificationCheck, policyEquivalence: QualificationCheck}} QualificationChecks
- * @typedef {{event: string, role: 'guard'|'notice'|'observer'|'registry', outerMs: number, contextLimit?: number} & QualificationChecks} QualificationEntry
- * @typedef {{schema: 1, harness: string, version: string, sessionMode: string, platform: string, relayCommit: string, configDigest: string, rows: QualificationEntry[]}} HookQualification
- * @typedef {Omit<HookQualification, 'schema'|'rows'> & QualificationEntry} QualificationRow
+ *   events?: string[], qualification?: HookQualification|null, observations?: ContractBlock[], identity?: QualificationTarget, warn?: (message: string) => void}} InstallPlan
+ * @typedef {'passed'|'unknown'|'unavailable'|'unsupported'|'not-applicable'} BuildStatus
+ * @typedef {{status: BuildStatus, evidence: string[], owner?: string}} BuildCheck
+ * @typedef {{failure: BuildCheck, cleanup: BuildCheck, latency: BuildCheck, policyEquivalence: BuildCheck}} BuildChecks
+ * @typedef {'guard'|'notice'|'observer'|'registry'} QualificationRole
+ * @typedef {{event: string, role: QualificationRole, outerMs: number, cases: string[]} & BuildChecks} BuildRoute
+ * @typedef {{relayCommit: string, configDigest: string|null, platform: string, note?: string, routes: BuildRoute[]}} BuildEntry
+ * @typedef {'passed'|'drift'|'unknown'|'not-applicable'} ContractStatus
+ * @typedef {{status: ContractStatus, at: string, evidence: string[], owner?: string}} ContractCheck
+ * @typedef {{selection: ContractCheck, decode: ContractCheck, nativeReply: ContractCheck, liveDelivery: ContractCheck, retryFlag: ContractCheck, outerFailure: ContractCheck}} ContractChecks
+ * @typedef {{event: string, role: QualificationRole, cases: string[], contextLimit: number|null} & ContractChecks} ContractRoute
+ * @typedef {{version: string, sessionMode: string, platform: string, relayCommit: string, note?: string, routes: ContractRoute[]}} ContractBlock
+ * @typedef {{schema: 2, harness: 'claude-code'|'codex'|'agy', build: BuildEntry[], contract: ContractBlock[], note?: string}} HookQualification
+ * @typedef {{version: string, sessionMode: string, platform: string, relayCommit: string, event: string, role: QualificationRole, check: string, cell: ContractCheck,
+ *   cases: string[], contextLimit: number|null, source: 'record'|'store'}} ContractObservation
+ * @typedef {{harness: string, build: BuildEntry[], cells: ContractObservation[]}} MergedQualification
+ * @typedef {{status: 'passed'|'not-applicable', provenance: 'observed'|'carried', from: {version: string, at: string}}} ResolvedCheck
  * @typedef {{harness: string, version: string, mode: string, platform: string, relayCommit: string|null, configDigest: string}} QualificationTarget
  * @typedef {{events: string[], node: string|null, relay: string, subscribers: string|null}} RelayPair
  * @typedef {RelayPair & {nodeDigest: string|null, binaryDigest: string, configDigest: string|null}} PairDigests
