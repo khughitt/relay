@@ -505,3 +505,11 @@ test('cases come from the route\'s own binding, and another route\'s relay hook 
   assert.equal(mapped.status, 1, mapped.stdout);
   assert.match(mapped.stdout, /"name":"relay-hook:Notification:permission_prompt"/);
 });
+
+test('the routes program asks for a Bash command that needs approval, not a read-only one the harness auto-allows', async () => {
+  // Claude Code 2.1.335 ran `true` without a permission dialog, so the interactive driver never saw
+  // permission_prompt; a file write always asks in default permission mode.
+  const { PROGRAMS } = await import('../scripts/hook-qualification/selection.mjs');
+  const bash = PROGRAMS.routes.replies.find((reply) => reply.tool === 'Bash');
+  assert.match(bash.input.command, /^touch selection-probe-[a-z]+\.txt$/);
+});

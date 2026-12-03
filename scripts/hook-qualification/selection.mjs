@@ -362,7 +362,7 @@ export function judgeRoute(runDirs, { route: routeKey, version, mode, sleep = 0 
 export const PROGRAMS = {
   routes: {
     replies: [
-      { tool: 'Bash', input: { command: 'true', description: 'selection probe' } },
+      { tool: 'Bash', input: { command: 'touch selection-probe-routes.txt', description: 'selection probe' } },
       { text: 'selection routes turn done' },
       { tool: 'AskUserQuestion', input: { questions: [{ question: 'Which selection option?', header: 'Selection',
         options: [{ label: 'First', description: 'the first option' }, { label: 'Second', description: 'the second option' }], multiSelect: false }] } },
