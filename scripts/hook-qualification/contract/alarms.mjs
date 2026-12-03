@@ -1,0 +1,172 @@
+// @ts-check
+// Contract probe alarms: drift and cannot-run alarms kept in the host contract store, the settings files whose
+// hook tables wire a drifted route with the cutover that would roll it back, the desktop notice, and the
+// recovered check that clears a drift alarm.
+import { spawnSync } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
+import { CONTRACT_CHECKS, mergeQualification } from '../../../src/install/qualification.js';
+import { commandWords, routeOf } from '../hook-settings.mjs';
+
+/**
+ * @typedef {import("../../../src/types.js").ContractStore} ContractStore
+ * @typedef {{file: string, wired: boolean|null, error?: string}} Wiring
+ * @typedef {{id: string, kind: 'drift'|'cannot-run', harness: string, version: string, mode: string, raised: string, lastRaised: string,
+ *   cleared: {at: string, reason: string}|null, attempt: string, event?: string, role?: string, check?: string, evidence?: string[],
+ *   files?: string[], outcome?: string, cause?: string|null, retry?: string, text: string}} Alarm
+ */
+
+const slug = (/** @type {string} */ value) => value.replace(/[^A-Za-z0-9._-]+/g, '_');
+const EVIDENCE = 400;
+
+/** The harness's own settings file relay installs into by default: Claude Code's user settings, Codex's hooks.json. @param {string} harness @param {NodeJS.ProcessEnv} env */
+export function defaultSettingsFiles(harness, env) {
+  const home = env.HOME ?? '/nonexistent';
+  if (harness === 'claude-code') return [join(env.CLAUDE_CONFIG_DIR ?? join(home, '.claude'), 'settings.json')];
+  if (harness === 'codex') return [join(env.CODEX_HOME ?? join(home, '.codex'), 'hooks.json')];
+  throw new Error(`no settings location for ${harness}`);
+}
+
+/** The words of a hook command: parsed when the generator's syntax allows, else split on whitespace with quotes dropped. @param {string} command */
+function words(command) {
+  try { return commandWords(command); } catch { return command.trim().split(/\s+/).map((word) => word.replace(/^['"]|['"]$/g, '')); }
+}
+
+/** Whether a hooks table holds a relay `hook` command carrying this route key, under the route's native event. @param {any} hooks @param {string} routeKey */
+export function wiresRoute(hooks, routeKey) {
+  const { event } = routeOf(routeKey);
+  const groups = hooks?.[event];
+  if (groups === undefined) return false;
+  if (!Array.isArray(groups)) throw new Error(`hooks.${event} is not a list`);
+  return groups.some((group) => (group?.hooks ?? []).some((/** @type {any} */ hook) => {
+    if (typeof hook?.command !== 'string') return false;
+    const argv = words(hook.command), at = argv.findIndex((word) => ['relay.js', 'relay'].includes(basename(word)));
+    return at >= 0 && argv[at + 1] === 'hook' && argv.at(-1) === routeKey;
+  }));
+}
+
+/**
+ * Reads each settings file's hook table afresh. A missing file wires nothing; a file that cannot be read or
+ * parsed is reported with `wired: null`, which never counts as unwired.
+ * @param {string} routeKey @param {string[]} files @param {(file: string) => string} [read]
+ * @returns {Wiring[]}
+ */
+export function wiringOf(routeKey, files, read = (file) => readFileSync(file, 'utf8')) {
+  return [...new Set(files)].map((file) => {
+    if (!existsSync(file)) return { file, wired: false };
+    try { return { file, wired: wiresRoute(JSON.parse(read(file)).hooks, routeKey) }; }
+    catch (error) { return { file, wired: null, error: error instanceof Error ? error.message : String(error) }; }
+  });
+}
+
+/** The latest cutover that changed this file, with every file its artifact would restore. @param {import("../../../src/types.js").Cutover[]} cutovers @param {string} file */
+export function cutoverFor(cutovers, file) {
+  const entry = cutovers.filter((cutover) => cutover.target === file).sort((a, b) => Date.parse(b.at) - Date.parse(a.at))[0];
+  if (!entry) return null;
+  return { ...entry, restores: [...new Set(cutovers.filter((cutover) => cutover.artifact === entry.artifact).map((cutover) => cutover.target))] };
+}
+
+/** @param {{harness: string, version: string, mode: string, event: string, role: string, check: string}} alarm */
+export const driftId = ({ harness, version, mode, event, role, check }) => slug(`drift-${harness}-${version}-${mode}-${event}-${role}-${check}`);
+/** @param {{harness: string, version: string, mode: string}} alarm */
+export const cannotRunId = ({ harness, version, mode }) => slug(`cannot-run-${harness}-${version}-${mode}`);
+
+/**
+ * The text of a drift alarm: the route, its role, the failed check and the version, each settings file whose
+ * hook table wires the route with its cutover (artifact, frozen recovery command and the files a rollback
+ * restores) or the hand edit when none is recorded, and how the alarm clears.
+ * @param {Alarm} alarm @param {Wiring[]} wiring @param {import("../../../src/types.js").Cutover[]} cutovers
+ */
+export function driftText(alarm, wiring, cutovers) {
+  const { harness, version, mode, event = '', role = '', check = '', evidence = [] } = alarm;
+  const native = routeOf(event).event;
+  const lines = [`relay contract drift: ${harness} ${version} ${mode}, route ${event} (${role}): ${check} drifted. ${evidence.join('; ').slice(0, EVIDENCE)}`];
+  const wired = wiring.filter((entry) => entry.wired !== false);
+  if (!wired.length) lines.push(`No settings file read wires a relay hook for ${event}.`);
+  for (const entry of wired) {
+    const where = entry.wired === null ? `${entry.file} cannot be read (${entry.error}), so it may wire ${event}` : `${entry.file} wires ${event}`;
+    const cutover = cutoverFor(cutovers, entry.file);
+    lines.push(cutover
+      ? `${where}: roll back cutover ${cutover.artifact} (${cutover.at}) with: ${cutover.recoveryCommand} (restores ${cutover.restores.join(', ')}; a file edited since the cutover refuses as TARGET_DRIFT and needs the hand edit)`
+      : `${where}: no cutover is recorded for it; edit the relay hook command ending in ${event} out of hooks.${native} by hand, or plan a new cutover from the current file`);
+  }
+  if (role === 'observer') lines.push('An observer route cannot block the harness; leaving it wired is the operator\'s choice.');
+  lines.push(`Clears when no relay hook for ${event} remains in these files, or the installed ${harness} has ${check} observed: contract.mjs recovered --alarm ${alarm.id}`);
+  return lines.join('\n');
+}
+
+/** @param {Alarm} alarm */
+export const cannotRunText = (alarm) => `relay contract probe cannot run: ${alarm.harness} ${alarm.version} ${alarm.mode}: ${alarm.outcome}: ${alarm.cause}. ${alarm.retry}`;
+
+/**
+ * One drift alarm per drift cell of a contract block a completed attempt wrote.
+ * @param {{harness: string, block: import("../../../src/types.js").ContractBlock, attempt: string, now: string}} options
+ */
+export function driftAlarms({ harness, block, attempt, now }) {
+  return block.routes.flatMap((route) => CONTRACT_CHECKS.filter((check) => route[/** @type {keyof import("../../../src/types.js").ContractChecks} */ (check)].status === 'drift').map((check) => {
+    const cell = route[/** @type {keyof import("../../../src/types.js").ContractChecks} */ (check)];
+    const fields = { harness, version: block.version, mode: block.sessionMode, event: route.event, role: route.role, check };
+    return /** @type {Alarm} */ ({ id: driftId(fields), kind: 'drift', ...fields, evidence: cell.evidence, attempt, files: [], raised: now, lastRaised: now, cleared: null, text: '' });
+  }));
+}
+
+/** @param {ContractStore} store */
+export const activeAlarms = (store) => /** @type {Alarm[]} */ (store.alarms).filter((alarm) => alarm.cleared === null);
+
+/**
+ * Adds the alarm when no active alarm has its id, else refreshes the active one's fields (keeping when it
+ * was first raised). Returns whether it is new.
+ * @param {ContractStore} store @param {Alarm} alarm
+ */
+export function upsertAlarm(store, alarm) {
+  const current = activeAlarms(store).find((entry) => entry.id === alarm.id);
+  if (current) { Object.assign(current, { ...alarm, raised: current.raised }); return false; }
+  store.alarms.push(alarm);
+  return true;
+}
+
+/** @param {ContractStore} store @param {string} id @param {string} at @param {string} reason */
+export function clearAlarm(store, id, at, reason) {
+  const current = activeAlarms(store).find((entry) => entry.id === id);
+  if (!current) throw new Error(`no active alarm ${id}`);
+  current.cleared = { at, reason };
+}
+
+/**
+ * Whether a drift alarm's route has recovered: either a fresh read of every named hook table shows no relay
+ * hook carrying the route key, or the installed harness version has the check observed (passed or
+ * not-applicable at exactly that version and mode, in the committed record merged with the host store).
+ * @param {{alarm: Alarm, wiring: Wiring[], installed: string|null, merged: import("../../../src/types.js").MergedQualification, platform: string}} options
+ * @returns {{recovered: boolean, reason: string}}
+ */
+export function recoveredCheck({ alarm, wiring, installed, merged, platform }) {
+  const wired = wiring.filter((entry) => entry.wired !== false);
+  if (!wired.length) return { recovered: true, reason: `no relay hook for ${alarm.event} remains in ${wiring.map((entry) => entry.file).join(', ') || 'any settings file'}` };
+  const cell = installed === null ? null : merged.cells.find((o) => o.version === installed && o.sessionMode === alarm.mode && o.platform === platform
+    && o.event === alarm.event && o.role === alarm.role && o.check === alarm.check);
+  if (cell && ['passed', 'not-applicable'].includes(cell.cell.status)) return { recovered: true, reason: `the installed ${alarm.harness} ${installed} has ${alarm.check} observed ${cell.cell.status} (${cell.cell.at})` };
+  return { recovered: false, reason: `${wired.map((entry) => entry.wired === null ? `${entry.file} cannot be read (${entry.error})` : `${entry.file} still wires ${alarm.event}`).join('; ')}; `
+    + `the installed ${alarm.harness} ${installed ?? 'version is unknown'}${cell ? ` has ${alarm.check} ${cell.cell.status}` : ` has no ${alarm.check} observation in ${alarm.mode} mode`}` };
+}
+
+/** The committed record and the host store's observations, merged as install merges them. @param {string} harness @param {any} committed @param {ContractStore} store */
+export function mergedFor(harness, committed, store) {
+  const record = committed ?? { schema: 2, harness, build: [], contract: [] };
+  return mergeQualification(record, store.observations.map((entry) => entry.block));
+}
+
+/**
+ * A desktop notice through notify-send, sent only when a session bus is available
+ * (DBUS_SESSION_BUS_ADDRESS, or the user bus socket under XDG_RUNTIME_DIR). Returns whether it was sent.
+ * @param {NodeJS.ProcessEnv} env @param {typeof spawnSync} [run]
+ */
+export function desktopNotifier(env, run = spawnSync) {
+  const bus = env.DBUS_SESSION_BUS_ADDRESS ?? (env.XDG_RUNTIME_DIR && existsSync(join(env.XDG_RUNTIME_DIR, 'bus')) ? `unix:path=${join(env.XDG_RUNTIME_DIR, 'bus')}` : null);
+  return (/** @type {Alarm} */ alarm) => {
+    if (bus === null) return false;
+    const result = run('notify-send', ['--app-name', 'relay', '--urgency', 'critical', `relay contract probe: ${alarm.kind}`, alarm.text],
+      { env: { PATH: env.PATH ?? '/usr/bin:/bin', HOME: env.HOME ?? '/nonexistent', DBUS_SESSION_BUS_ADDRESS: bus, ...(env.XDG_RUNTIME_DIR ? { XDG_RUNTIME_DIR: env.XDG_RUNTIME_DIR } : {}) },
+        encoding: 'utf8', timeout: 10000 });
+    return result.status === 0;
+  };
+}

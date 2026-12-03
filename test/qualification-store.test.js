@@ -28,7 +28,7 @@ test('the store sits under relay\'s state directory, one file per harness', () =
 
 test('an absent store reads empty; appending creates a private file and keeps every observation', async (t) => {
   const { file } = await scratch(t);
-  assert.deepEqual(await readStore(file, 'claude-code'), { schema: 1, harness: 'claude-code', observations: [], attempts: {}, alarms: [], cutovers: [] });
+  assert.deepEqual(await readStore(file, 'claude-code'), { schema: 1, harness: 'claude-code', observations: [], attempts: {}, resets: [], alarms: [], cutovers: [] });
   await appendObservation(file, 'claude-code', { attempt: 'attempt-1', at: '2026-12-04T00:00:00Z', block: block('2.1.336', '2026-12-04T00:00:00Z') });
   await appendObservation(file, 'claude-code', { attempt: 'attempt-2', at: '2026-12-05T00:00:00Z', block: block('2.1.336', '2026-12-05T00:00:00Z') });
   assert.equal((await stat(file)).mode & 0o777, 0o600);

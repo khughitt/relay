@@ -1,7 +1,7 @@
 // @ts-check
 // The host contract store: contract probe observations for later harness versions, the probe's
-// attempts and alarms, and the cutovers `relay install --apply` made, kept per harness under
-// relay's state directory and never committed to any repository.
+// attempts, attempt-cap resets and alarms, and the cutovers `relay install --apply` made, kept per
+// harness under relay's state directory and never committed to any repository.
 import * as fs from 'node:fs/promises';
 import { dirname, isAbsolute, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -13,7 +13,7 @@ import { parseContractBlock } from '../install/qualification.js';
 import { relayError } from '../protocol.js';
 
 const HARNESSES = ['claude-code', 'codex', 'agy'];
-const KEYS = ['schema', 'harness', 'observations', 'attempts', 'alarms', 'cutovers'];
+const KEYS = ['schema', 'harness', 'observations', 'attempts', 'resets', 'alarms', 'cutovers'];
 const ATTEMPT = /^[A-Za-z0-9][A-Za-z0-9._:+-]{0,127}$/;
 const AT = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?Z)?$/;
 
@@ -33,11 +33,12 @@ export function storePath(harness, env = process.env) {
 }
 
 /** @param {string} harness @returns {import("../types.js").ContractStore} */
-const emptyStore = (harness) => ({ schema: 1, harness, observations: [], attempts: {}, alarms: [], cutovers: [] });
+const emptyStore = (harness) => ({ schema: 1, harness, observations: [], attempts: {}, resets: [], alarms: [], cutovers: [] });
 
 /**
  * Validates a whole store. `attempts` and `alarms` belong to the contract probe; here they are
- * only shaped (attempts per version and mode, alarms as objects).
+ * only shaped (attempts per version and mode, alarms as objects). `resets` records each lifted
+ * attempt cap with the authority that lifted it.
  * @param {unknown} value @param {string} harness @returns {import("../types.js").ContractStore}
  */
 export function validateStore(value, harness) {
@@ -55,6 +56,13 @@ export function validateStore(value, harness) {
   });
   if (!object(value.attempts) || Object.values(value.attempts).some((modes) => !object(modes)
     || Object.values(modes).some((list) => !Array.isArray(list) || list.some((attempt) => !object(attempt))))) invalid('attempts must map version to mode to a list of attempts');
+  if (!Array.isArray(value.resets)) invalid('resets must be an array');
+  value.resets.forEach((entry, i) => {
+    if (!object(entry) || Object.keys(entry).some((key) => !['version', 'mode', 'at', 'authority', 'by', 'attempts'].includes(key))) invalid(`resets[${i}] must be {version, mode, at, authority, by, attempts}`);
+    for (const key of ['version', 'mode', 'authority', 'by']) if (typeof entry[key] !== 'string' || !entry[key].trim()) invalid(`resets[${i}] ${key} must be a nonempty string`);
+    if (!time(entry.at)) invalid(`resets[${i}] at must be a UTC time`);
+    if (!Array.isArray(entry.attempts) || entry.attempts.some((id) => typeof id !== 'string' || !ATTEMPT.test(id))) invalid(`resets[${i}] attempts must list the attempt ids it set aside`);
+  });
   if (!Array.isArray(value.alarms) || value.alarms.some((alarm) => !object(alarm))) invalid('alarms must be a list of objects');
   if (!Array.isArray(value.cutovers)) invalid('cutovers must be an array');
   value.cutovers.forEach((entry, i) => {
@@ -117,7 +125,7 @@ function appendOnly(before, after, what) {
 /**
  * Reads, changes and writes the store under its lock: the primitive every writer uses (the
  * contract probe for its attempts and alarms). `mutate` receives a private copy and returns the
- * next store; observations and cutovers may only be appended to. The write is flushed before the
+ * next store; observations, resets and cutovers may only be appended to. The write is flushed before the
  * lock is released.
  * @param {string} file @param {string} harness @param {(store: import("../types.js").ContractStore) => import("../types.js").ContractStore} mutate
  * @param {Parameters<typeof withLock>[2]} [lockOptions] @returns {Promise<import("../types.js").ContractStore>}
@@ -129,6 +137,7 @@ export async function updateStore(file, harness, mutate, lockOptions) {
     const current = await readStore(file, harness);
     const next = validateStore(mutate(structuredClone(current)), harness);
     appendOnly(current.observations, next.observations, 'observations');
+    appendOnly(current.resets, next.resets, 'resets');
     appendOnly(current.cutovers, next.cutovers, 'cutovers');
     await writeStore(file, next);
     return next;
