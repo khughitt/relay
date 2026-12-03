@@ -4,8 +4,9 @@
 //
 //   node judge.mjs RESULT.json...     judge one route's per-host, per-runtime results; exit 0 on pass
 //
-// A route passes only on a complete pair: at least two hosts, each with a Node 22 run and a
-// development-runtime run, all of one clean candidate commit and the same fixture work for each
+// A route passes only on complete results: one host per platform (design revision 8; a second host
+// is measured only for a different platform), each host given with a Node 22 run and a
+// development-runtime run and judged on its own, all of one clean candidate commit and the same fixture work for each
 // mapped invocation on both sides (reply encodings differ by protocol), each against
 // that host's own frozen deployed composition (or its native-only path), with every condition's
 // exact sample count, no failed or excluded call, no survivor, and every bound met. Synthetic
@@ -48,10 +49,8 @@ export function judge(samples, workload) {
   // Every host measures its own rendering of that one frozen template.
   for (const r of samples) if (!/^[0-9a-f]{64}$/.test(r.candidate?.measuredConfigSha256)) failures.push(`${r.host} ${r.runtime}: the result names no measured candidate config`);
   const commit = [...commits][0];
-  // Two hosts, each with the Node floor and a development runtime.
-  const hosts = [...new Set(samples.map((r) => r.host))];
-  if (hosts.length < q.hosts) incomplete(`latency needs results from two hosts; have ${hosts.join(', ') || 'none'}`);
-  for (const host of hosts) {
+  // Every host given, each with the Node floor and a development runtime; one host is enough.
+  for (const host of new Set(samples.map((r) => r.host))) {
     const majors = samples.filter((r) => r.host === host).map((r) => major(r.runtime));
     if (!majors.includes(q.runtimes.floorMajor) || !majors.some((m) => Number.isFinite(m) && m !== q.runtimes.floorMajor)) incomplete(`${host} needs a Node 22 and a development runtime run`);
   }

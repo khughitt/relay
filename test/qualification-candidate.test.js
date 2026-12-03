@@ -236,7 +236,7 @@ test('a declared addressed guard runs once in every timed candidate sample and n
   // One host's pilot never qualifies; its judge names the missing results, not the addition.
   const verdict = judge([value], workload);
   assert.equal(verdict.passed, false);
-  assert.match(verdict.failures.join('\n'), /two hosts/);
+  assert.match(verdict.failures.join('\n'), /needs a Node 22 and a development runtime run/);
   assert.doesNotMatch(verdict.failures.join('\n'), /addition|addressed|fixture work/);
 });
 

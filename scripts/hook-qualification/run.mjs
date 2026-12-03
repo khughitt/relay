@@ -11,8 +11,9 @@
 // --measure runs the frozen counts. Each route runs in its own process with the table's 10-minute
 // wall bound, named for the harness in /proc comm so every hook has a verified fake harness
 // ancestor (checked before timing), and writes its own result file: a rerun skips a route whose result for the same
-// candidate commit, manifest and mode is already written. One host's results never qualify a route
-// on their own; judge.mjs combines both hosts' results. --route selects routes, never their workload.
+// candidate commit, manifest and mode is already written. One runtime's results never qualify a
+// route on their own; judge.mjs combines a host's Node 22 and development-runtime results (one host
+// per platform). --route selects routes, never their workload.
 import { spawnSync, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -488,10 +489,10 @@ async function main() {
       if (problems.length) failed++;
       process.stdout.write(`  pilot: ${problems.length ? `${problems.length} problem(s)\n    ${problems.join('\n    ')}` : 'every condition ran once and cleaned up'}\n`);
     } else {
-      // One host alone never qualifies a route; report this host's own findings.
-      const local = judge([result], workload).failures.filter((f) => !/two hosts|Node 22 and a development runtime/.test(f));
+      // One runtime alone never qualifies a route; report this run's own findings.
+      const local = judge([result], workload).failures.filter((f) => !/Node 22 and a development runtime/.test(f));
       if (local.length) failed++;
-      process.stdout.write(`  local findings: ${local.length ? local.join('; ') : 'none (needs the other host and runtime before it can qualify)'}\n`);
+      process.stdout.write(`  local findings: ${local.length ? local.join('; ') : 'none (needs the other runtime before it can qualify)'}\n`);
     }
   }
   writeFileSync(join(out, `summary-${process.version}-${mode}.txt`), `${results.map(table).join('\n')}\n`);

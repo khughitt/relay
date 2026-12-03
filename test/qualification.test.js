@@ -12,8 +12,10 @@ const PACKAGE = 'e'.repeat(64), SCRIPT = 'f'.repeat(64), MEASURED = 'a'.repeat(6
 
 test('the qualification workload is the frozen table, and the pilot bounds are unchanged', () => {
   assert.deepEqual(workload.pilot.migrated.bounds, { p95DeltaMs: 100, p99DeltaMs: 150, maxDeltaMs: 250, absoluteMaxMs: 1000 });
-  assert.deepEqual({ outerMs: q.outerMs, timeoutMs: q.timeoutMs, contextChars: q.contextChars, payloadBytes: q.payloadBytes, wallMs: q.wallMs, hosts: q.hosts },
-    { outerMs: 20000, timeoutMs: 1000, contextChars: 64, payloadBytes: 1024, wallMs: 600000, hosts: 2 });
+  assert.deepEqual({ outerMs: q.outerMs, timeoutMs: q.timeoutMs, contextChars: q.contextChars, payloadBytes: q.payloadBytes, wallMs: q.wallMs },
+    { outerMs: 20000, timeoutMs: 1000, contextChars: 64, payloadBytes: 1024, wallMs: 600000 });
+  // Design revision 8: one host per platform; the table sets no host count.
+  assert.equal('hosts' in q, false);
   assert.deepEqual(q.conditions, {
     warm: { warmups: 20, samples: 200, bounds: { p95DeltaMs: 100, p99DeltaMs: 150, maxDeltaMs: 250, absoluteMaxMs: 1000 } },
     cold: { samples: 50, bounds: { p99DeltaMs: 200, maxDeltaMs: 300, absoluteMaxMs: 1500 } },
@@ -65,6 +67,7 @@ function result(host, runtime) {
   };
 }
 const completePair = () => ['host-a', 'host-b'].flatMap((host) => ['v22.23.2', 'v26.5.0'].map((runtime) => result(host, runtime)));
+const oneHost = () => completePair().filter((r) => r.host === 'host-a');
 const failing = (mutate) => { const samples = completePair(); mutate(samples); return judge(samples, workload); };
 
 test('a complete pair of hosts, each on Node 22 and the development runtime, passes', () => {
@@ -77,10 +80,26 @@ test('a complete pair of hosts, each on Node 22 and the development runtime, pas
   assert.ok(verdict.evidence.every((e) => e.includes(` template=${'c'.repeat(64)} measured=${MEASURED} `)), 'each line names the frozen template and the config measured from it');
 });
 
+test('one host per platform: a single host on Node 22 and the development runtime passes', () => {
+  const verdict = judge(oneHost(), workload);
+  assert.deepEqual(verdict.failures, []);
+  assert.equal(verdict.passed, true);
+  assert.deepEqual(verdict.evidence.map((e) => e.split(' ', 1)[0]), ['host=host-a', 'host=host-a']);
+  for (const runtime of ['v22.23.2', 'v26.5.0']) {
+    const missing = judge(oneHost().filter((r) => r.runtime !== runtime), workload);
+    assert.equal(missing.passed, false, runtime);
+    assert.equal(missing.complete, false, runtime);
+    assert.match(missing.failures.join('\n'), /host-a needs a Node 22 and a development runtime run/, runtime);
+  }
+  // Each host is judged on its own: a second host's failure fails the verdict.
+  const samples = completePair();
+  samples[3].conditions.cold.candidate[0].elapsedMs = 520;
+  assert.match(judge(samples, workload).failures.join('\n'), /^host-b v26\.5\.0: cold max/m);
+  assert.equal(judge(samples, workload).passed, false);
+});
+
 test('the judge refuses incomplete, mismatched or unsound evidence', () => {
-  const oneHostOnly = completePair().filter((r) => r.host === 'host-a');
-  assert.equal(judge(oneHostOnly, workload).passed, false);
-  assert.match(judge(oneHostOnly, workload).failures.join('\n'), /two hosts/);
+  assert.deepEqual(judge([], workload).failures, ['no results']);
   const cases = [
     ['missing sample', /warm.*200/, (s) => s[0].conditions.warm.candidate.pop()],
     ['one runtime per host', /Node 22 and a development runtime/, (s) => s.splice(1, 1)],
