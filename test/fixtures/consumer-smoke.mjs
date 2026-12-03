@@ -46,8 +46,9 @@ assert.deepEqual(Object.keys(qualification).sort(), ['BUILD_CHECKS', 'BUILD_STAT
 const contract = qualification.parseQualification(await readFile(new URL(import.meta.resolve('relay/fixtures/hook-qualification.json')), 'utf8'));
 assert.equal(contract.schema, 2); assert.ok(contract.build.length > 0 && contract.contract.length > 0);
 // The host contract store's reader, for hq's per-mode admission check.
-assert.deepEqual(Object.keys(contractStore).sort(), ['appendObservation', 'readContractObservations', 'readStore', 'recordCutovers', 'storePath', 'updateStore', 'validateStore']);
+assert.deepEqual(Object.keys(contractStore).sort(), ['DECLARATION', 'appendObservation', 'promoteObservations', 'readContractObservations', 'readSharedObservations', 'readStore', 'readWriterDeclaration', 'recordCutovers', 'storePath', 'updateStore', 'validateStore']);
 assert.deepEqual(await contractStore.readContractObservations(contractStore.storePath('claude-code'), 'claude-code'), []);
+assert.deepEqual(await contractStore.readSharedObservations(join(process.env.HOME ?? '/nonexistent', 'absent.observations.json'), 'claude-code'), [], 'an absent shared observations file reads empty');
 assert.deepEqual(await relay.listAgents(), { snapshot: null, liveness: {} });
 
 const bin = fileURLToPath(new URL('node_modules/.bin/relay', import.meta.url));
