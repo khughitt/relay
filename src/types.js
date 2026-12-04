@@ -92,11 +92,11 @@
  * @typedef {PublicEntry & {seq:number}} PublicStoredEntry
  * @typedef {{harness:string, version:string, mode:string, configuration:string, covered:boolean, gaps:string[]}} HoldCoverage
  * @typedef {{revision:number, configuration:string, refs:string[], fenced:boolean|null, load:'drained'|'busy'|null, stopped:boolean, ended:boolean, discharged:boolean, continued:'prior-work'|'after-prompt'|null, withheld:string|null, missing:string|null, root:PeerMember|null}} HoldObservation
- * @typedef {{agentId:string, process:Handle|null, source:'issuance'|'entrant', root:PeerMember|null, live:'alive'|'gone'|'unknown', receivedAt:number|null, waits:{id:string,process:Handle}[], waited:boolean, observation:HoldObservation|null, unavailable:boolean}} HoldRow
+ * @typedef {{agentId:string, process:Handle|null, source:'issuance'|'entrant', root:PeerMember|null, live:'alive'|'gone'|'unknown', receivedAt:number|null, waits:{id:string,process:Handle}[], waited:boolean, woke:boolean, observation:HoldObservation|null, unavailable:boolean}} HoldRow
  * @typedef {{member:PeerMember, reason:string, releaser:boolean}} HoldExemption
  * @typedef {{id:string, openedAt:number, deadline:number, expiresAt:number, exemption:HoldExemption|null, host:string, snapshot:string|null, rows:HoldRow[]}} HoldStart
  * @typedef {{revision:number, at:number, actor:AddressedActor|'service', reason:'explicit'|'expiry', operationId:string|null}} HoldClose
- * @typedef {EntryFrame & Omit<HoldStart,'expiresAt'> & {kind:'hold', purpose:'quiet-host', state:'active'|'closed', issuer:{kind:'local-user'}, expiresAt:number, initialExpiry:number, revision:number, close:HoldClose|null, extensions:{id:string, expiresAt:number, revision:number}[], coverage:HoldCoverage[]|null, gaps:string[], overflow:boolean, inventoryUnavailable:boolean, deadlineMissed:boolean}} HoldEntry
+ * @typedef {EntryFrame & Omit<HoldStart,'expiresAt'> & {kind:'hold', purpose:'quiet-host', state:'active'|'closed', issuer:{kind:'local-user'}, expiresAt:number, initialExpiry:number, revision:number, close:HoldClose|null, extensions:{id:string, expiresAt:number, revision:number}[], coverage:HoldCoverage[]|null, gaps:string[], overflow:boolean, inventoryUnavailable:boolean, deadlineMissed:boolean, acquiredAt:number|null}} HoldEntry
  * @typedef {QuestionEntry|NoticeEntry|HoldEntry} Entry
  * @typedef {Entry & {seq: number}} StoredEntry
  * @typedef {{code: string, message?: string, answer?: AnswerMessage|null, revision?: string}} Refusal

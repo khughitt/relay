@@ -477,7 +477,7 @@ test('quiet-host entries survive mixed-store replay, expiry and unresolved relea
     id: '73fc91e0-2c05-45a5-a048-1768fb18099b', openedAt: NOW, deadline: NOW + 50,
     expiresAt: NOW + 100, exemption: null, host: HANDLE.host, snapshot: 'fixture',
     rows: [{ agentId: 'claude-code:fixture', process: HANDLE, source: 'issuance', root: null,
-      live: 'alive', receivedAt: null, waits: [], waited: false, observation: null, unavailable: false }],
+      live: 'alive', receivedAt: null, waits: [], waited: false, woke: false, observation: null, unavailable: false }],
   });
   await store.put(entry());
   const { q, sender, recipient } = addressedQuestion();
@@ -501,7 +501,7 @@ test('bounded UTF-8 rows reserve space for wait and close at full cohort capacit
   const text = '"'.repeat(128) + 'é'.repeat(64);
   const rows = Array.from({ length: HOLD_LIMITS.rows }, (_, i) => ({
     agentId: 'claude-code:' + '🚀'.repeat(250) + i, process: HANDLE, root: null, source: 'issuance',
-    live: 'alive', receivedAt: null, waited: true, unavailable: false,
+    live: 'alive', receivedAt: null, waited: true, woke: false, unavailable: false,
     waits: Array.from({ length: HOLD_LIMITS.waits }, () => ({ id: randomUUID(), process: HANDLE })),
     observation: { revision: 1, configuration: text, refs: Array(HOLD_LIMITS.refs).fill(text), fenced: true,
       load: 'busy', stopped: true, ended: false, discharged: false, continued: null, withheld: null, missing: null, root: null },

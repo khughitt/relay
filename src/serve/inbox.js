@@ -140,7 +140,7 @@ export async function openInbox({ stateDir, clock = Date.now, io = fs, expectAns
   const get = (id) => { const entry = store.get(id); return publicEntry(entry) ? entry : null; };
   const inbox = {
     addressed,
-    quietHost: quietHostOptions ? createQuietHost({ store, serial, current, commit, processOps, clock }, quietHostOptions) : null,
+    quietHost: quietHostOptions ? createQuietHost({ store, serial, current, commit, processOps, clock, subscribe: (fn) => { listeners.add(fn); return () => listeners.delete(fn); } }, quietHostOptions) : null,
     /** @param {import('../types.js').QuestionMessage} message @param {{handback:boolean,waiter:import('../types.js').Handle|null}} route */
     ask:async(message,route)=>{if(message.body.native?.harness==='codex')throw relayError('UNSUPPORTED_ROUTE','Codex ownership is internal');return askWithRoute(message,route);},
     /** @param {import('../types.js').QuestionMessage} message @param {import('../types.js').CodexOwner} owner */

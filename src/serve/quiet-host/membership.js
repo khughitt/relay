@@ -37,7 +37,7 @@ export function inventory(snapshot, processOps, timing, source, exempt = null) {
     const root = agent.scope === 'worker' && agent.root ? snapshot?.agents[agent.root] : undefined;
     rows.push({ agentId: agent.id, process, root: root ? member(root) : null, source,
       live: sameHandle.length > 1 && agent.scope !== 'worker' ? 'unknown' : liveness(process, processOps, timing),
-      receivedAt: null, waits: [], waited: false, observation: null, unavailable: false });
+      receivedAt: null, waits: [], waited: false, woke: false, observation: null, unavailable: false });
   }
   return { rows, overflow, inventoryUnavailable: snapshot === null };
 }

@@ -63,10 +63,10 @@ export function validCoverage(value) {
 }
 /** @param {unknown} row */
 function validRow(row) {
-  if (!holdFields(row, 'agentId process source root live receivedAt waits waited observation unavailable')
+  if (!holdFields(row, 'agentId process source root live receivedAt waits waited observation unavailable woke')
     || !isAddressedAgentId(row.agentId) || !['issuance','entrant'].includes(row.source)
     || !['alive','gone','unknown'].includes(row.live) || !(row.receivedAt === null || holdTime(row.receivedAt))
-    || typeof row.waited !== 'boolean' || typeof row.unavailable !== 'boolean'
+    || typeof row.waited !== 'boolean' || typeof row.woke !== 'boolean' || typeof row.unavailable !== 'boolean'
     || !Array.isArray(row.waits) || row.waits.length > HOLD_LIMITS.waits
     || new Set(row.waits.map((w) => w?.id)).size !== row.waits.length
     || !(row.observation === null || validObservation(row.observation))) return false;
@@ -77,7 +77,7 @@ function validRow(row) {
 }
 /** @param {unknown} value */
 export function validateHold(value) {
-  if (!holdFields(value, 'schema id seq updatedAt log kind purpose state issuer host openedAt deadline expiresAt initialExpiry revision close exemption snapshot rows extensions coverage gaps overflow inventoryUnavailable deadlineMissed')
+  if (!holdFields(value, 'schema id seq updatedAt log kind purpose state issuer host openedAt deadline expiresAt initialExpiry revision close exemption snapshot rows extensions coverage gaps overflow inventoryUnavailable deadlineMissed acquiredAt')
     || !uuid(value.id) || value.purpose !== 'quiet-host' || !isDeepStrictEqual(LOCAL_ISSUER, value.issuer)
     || !holdText(value.host) || !(value.snapshot === null || holdText(value.snapshot))
     || ![value.openedAt, value.deadline, value.initialExpiry, value.expiresAt, value.revision].every(holdTime)
@@ -89,6 +89,7 @@ export function validateHold(value) {
     || new Set(value.extensions.map((e) => e.id)).size !== value.extensions.length
     || value.expiresAt !== (value.extensions.at(-1)?.expiresAt ?? value.initialExpiry)
     || !(value.coverage === null || validCoverage(value.coverage)) || !strings(value.gaps, HOLD_LIMITS.refs)
+    || !(value.acquiredAt === null || holdTime(value.acquiredAt))
     || ![value.overflow, value.inventoryUnavailable, value.deadlineMissed].every((v) => typeof v === 'boolean')
     || value.log.length > HOLD_LIMITS.log || Buffer.byteLength(JSON.stringify(value)) > HOLD_LIMITS.bytes) {
     throw relayError('INVALID_ENTRY', 'invalid quiet-host hold');
@@ -109,7 +110,7 @@ export function validateHold(value) {
 export function makeHold(start) {
   return { ...start, schema: 1, kind: 'hold', purpose: 'quiet-host', state: 'active', issuer: LOCAL_ISSUER,
     initialExpiry: start.expiresAt, revision: 1, close: null, extensions: [], coverage: null, gaps: [],
-    overflow: false, inventoryUnavailable: false, deadlineMissed: false, seq: null, updatedAt: start.openedAt,
+    overflow: false, inventoryUnavailable: false, deadlineMissed: false, acquiredAt: null, seq: null, updatedAt: start.openedAt,
     log: [{ seq: null, at: start.openedAt, state: 'active', cause: 'open' }] };
 }
 /** @param {Hold} entry @param {number} now @param {string} cause @param {Partial<Hold>} patch @returns {Hold} */
@@ -121,7 +122,8 @@ export function updateHold(entry, now, cause, patch) {
 /** @param {Hold} entry @param {Omit<import('../types.js').HoldClose,'revision'>} close @param {number} now */
 export function closeHold(entry, close, now) {
   const revision = entry.revision + 1;
-  return updateHold(entry, now, close.reason, { state: 'closed', revision, close: { ...close, revision } });
+  return updateHold(entry, now, close.reason, { state: 'closed', revision, close: { ...close, revision },
+    deadlineMissed: entry.deadlineMissed || (entry.acquiredAt === null && now >= entry.deadline) });
 }
 /** @param {Hold} entry @param {number} now @returns {import('../types.js').Result<Hold>} */
 export function applyHoldClock(entry, now) {

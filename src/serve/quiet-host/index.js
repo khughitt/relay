@@ -4,7 +4,9 @@ import { isDeepStrictEqual } from 'node:util';
 import { relayError } from '../../protocol.js';
 import { isUuid } from '../../interaction/message.js';
 import { HOLD_LIMITS, LOCAL_ISSUER, holdExemption, holdMember, holdTime, makeHold, updateHold, closeHold } from '../../interaction/hold.js';
-import { inventory, liveness } from './membership.js';
+import { isAddressedAgentId } from '../../identity/addressed.js';
+import { containedBy, ASSUMPTION, releaseOutcome, rowStatus, verdict } from './status.js';
+import { inventory, liveness, matches } from './membership.js';
 
 /** @typedef {import('../../types.js').HoldEntry} Hold */
 /** @typedef {import('../../types.js').AddressedActor} Actor */
@@ -14,6 +16,7 @@ import { inventory, liveness } from './membership.js';
  * serial:<T>(fn:(now:number)=>T|Promise<T>)=>Promise<T>,
  * current:(id:string,now:number,visible:(entry:import('../../types.js').Entry|null)=>boolean)=>Promise<import('../../types.js').Entry|null>,
  * commit:(result:import('../../types.js').Result)=>Promise<{entry:import('../../types.js').Entry,error:import('../../types.js').Refusal|null}>,
+ * subscribe:(fn:(event:import('../../types.js').InboxEvent)=>void)=>()=>void,
  * processOps:Pick<import('../../types.js').ProcessOps,'probe'>, clock:()=>number}} InboxBoundary */
 
 const fail = (/** @type {string} */ code, /** @type {string} */ message) => { throw relayError(code, message); };
@@ -30,7 +33,7 @@ const opened = (hold) => ({ id: hold.id, revision: 1, expiresAt: hold.initialExp
 const closed = (hold) => ({ id: hold.id, close: hold.close });
 
 /** @param {InboxBoundary} inbox @param {QuietHostOptions} options */
-export function createQuietHost({ store, serial, current, commit, processOps, clock }, { host, verify, readRegistry }) {
+export function createQuietHost({ store, serial, current, commit, subscribe, processOps, clock }, { host, verify, readRegistry }) {
   const read = async () => {
     try { return await readRegistry({ deadline: performance.now() + 1000 }); }
     catch { return null; }
@@ -42,7 +45,13 @@ export function createQuietHost({ store, serial, current, commit, processOps, cl
     return entry;
   }
   /** @param {Hold} entry */
-  async function save(entry) { return /** @type {Hold} */ ((await commit({ entry, changed: true, error: null })).entry); }
+  async function save(entry) {
+    if (entry.state === 'active' && entry.acquiredAt === null) {
+      const acquiredAt = verdict(entry) === 'all quiet' && entry.updatedAt <= entry.deadline ? entry.updatedAt : null;
+      entry = { ...entry, acquiredAt, deadlineMissed: entry.deadlineMissed || (acquiredAt === null && entry.updatedAt >= entry.deadline) };
+    }
+    return /** @type {Hold} */ ((await commit({ entry, changed: true, error: null })).entry);
+  }
   /** @param {Request['call']} call @param {string} id @param {number} revision @param {Record<string,unknown>} [fields] */
   const frame = (call, id, revision, fields = {}) => /** @type {Request} */ ({ schema: 1, call, id, revision, host, purpose: 'quiet-host', ...fields });
   /** @param {Request} proposal */
@@ -72,7 +81,259 @@ export function createQuietHost({ store, serial, current, commit, processOps, cl
     if (done.revision !== revision + 1 || done.expiresAt !== expiresAt) fail('ID_CONFLICT', 'extension operation ID already used');
     return { id: hold.id, revision: done.revision, expiresAt: done.expiresAt };
   }
+  /** @typedef {import('../../types.js').HoldRow} Row */
+  /** @typedef {import('../../types.js').PeerMember} Member */
+  /** @type {Map<string,{verdict:string,since:number}>} */
+  const verdicts = new Map();
+  /** @type {Map<string,{count:number,timer:NodeJS.Timeout,running:boolean}>} */
+  const watches = new Map();
+  const allHolds = () => store.all().filter((e) => e.kind === 'hold');
+  /** @param {Hold} hold @param {Actor} actor */
+  const aggregate = (hold, actor) => 'kind' in actor || isDeepStrictEqual(actor, hold.exemption?.member);
+  /** @param {Hold} hold @param {Member} actor */
+  const rowFor = (hold, actor) => hold.rows.find((row) => matches(row, actor));
+  /** @param {Actor} actor @param {Awaited<ReturnType<typeof read>>} snapshot */
+  function bound(actor, snapshot) {
+    if ('kind' in actor) return true;
+    const agent = snapshot?.agents[actor.agentId];
+    if (!agent || !isDeepStrictEqual(agent.process, actor.process)) return false;
+    if (agent.scope !== 'worker' && Object.values(snapshot?.agents ?? {}).filter((a) => a.scope !== 'worker'
+      && isDeepStrictEqual(a.process, actor.process)).length !== 1) return false;
+    return liveness(actor.process, processOps, { deadline: performance.now() + 1000 }) === 'alive';
+  }
+  /** @param {Hold} hold @param {Row} row */
+  function overlap(hold, row) {
+    return allHolds().find((other) => other.id !== hold.id && other.state === 'active' && other.expiresAt > clock()
+      && other.rows.some((candidate) => candidate.agentId === row.agentId && isDeepStrictEqual(candidate.process, row.process)
+        && candidate.live !== 'gone' && !containedBy(other, candidate)))?.id ?? null;
+  }
+  /** @param {Hold} hold @param {Actor} actor */
+  function view(hold, actor) {
+    const rowView = (/** @type {Row} */ row) => {
+      const overlapping = hold.close ? overlap(hold, row) : null;
+      const outcome = releaseOutcome(hold, row, overlapping);
+      return { ...row, ...rowStatus(hold, row), release: outcome,
+        withheld: outcome === 'released with continuation withheld' ? overlapping ?? row.observation?.withheld : null };
+    };
+    const common = { id: hold.id, revision: hold.revision, expiresAt: hold.expiresAt, close: hold.close };
+    if (!aggregate(hold, actor)) {
+      const row = 'kind' in actor ? undefined : rowFor(hold, actor);
+      if (!row) throw relayError('FORBIDDEN', 'no quiet-host row for this incarnation');
+      return { ...common, row: rowView(row) };
+    }
+    const state = verdict(hold);
+    const since = verdicts.get(hold.id);
+    if (!since || since.verdict !== state) verdicts.set(hold.id, { verdict: state, since: clock() });
+    const rows = hold.rows.map(rowView);
+    const knownInventory = !hold.overflow && !hold.inventoryUnavailable;
+    return { ...common, verdict: state, verdictSince: verdicts.get(hold.id)?.since, snapshot: hold.snapshot,
+      issuer: hold.issuer, exemption: hold.exemption, deadline: hold.deadline, assumption: ASSUMPTION,
+      deadlineMissed: hold.deadlineMissed || (hold.acquiredAt === null && clock() >= hold.deadline),
+      coverage: hold.coverage, gaps: hold.gaps, inventoryUnavailable: hold.inventoryUnavailable, overflow: hold.overflow, rows,
+      release: hold.close ? { requested: true,
+        allDischarged: knownInventory && rows.every((r) => r.live === 'gone' || r.observation?.discharged === true),
+        allContinued: knownInventory && rows.every((r) => ['nothing owed','continued','continued after a human prompt'].includes(r.release ?? '')),
+      } : null };
+  }
+
+  let inventorySequence = 0;
+  /** @type {Map<string,number>} */
+  const lastInventory = new Map();
+  /** @param {Hold} entry @param {Awaited<ReturnType<typeof read>>} snapshot */
+  function membership(entry, snapshot) {
+    const timing = { deadline: performance.now() + 1000 };
+    const found = inventory(snapshot, processOps, timing, 'entrant', entry.exemption?.member);
+    const rows = entry.rows.map((row) => {
+      const present = found.rows.find((r) => r.agentId === row.agentId && isDeepStrictEqual(r.process, row.process));
+      const live = present?.live ?? liveness(row.process, processOps, timing);
+      const root = present ? present.root : row.root;
+      const waits = row.waits.filter((wait) => liveness(wait.process, processOps, timing) !== 'gone');
+      if (row.live === live && isDeepStrictEqual(root, row.root) && waits.length === row.waits.length) return row;
+      return { ...row, live, root, waits };
+    });
+    let overflow = entry.overflow || found.overflow;
+    if (entry.state === 'active') for (const candidate of found.rows) {
+      if (rows.some((row) => row.agentId === candidate.agentId && isDeepStrictEqual(row.process, candidate.process))) continue;
+      if (rows.length === HOLD_LIMITS.rows) { overflow = true; break; }
+      rows.push(candidate);
+    }
+    return { rows, overflow, inventoryUnavailable: entry.state === 'closed' ? entry.inventoryUnavailable : snapshot === null };
+  }
+  /** @param {Hold} before @param {ReturnType<typeof membership>} patch @param {number} sequence @param {number} now */
+  async function reconcile(before, patch, sequence, now) {
+    const entry = await get(before.id, now);
+    if (entry.seq !== before.seq || (lastInventory.get(entry.id) ?? -1) > sequence) return entry;
+    lastInventory.set(entry.id, sequence);
+    if (entry.overflow === patch.overflow && entry.inventoryUnavailable === patch.inventoryUnavailable
+      && isDeepStrictEqual(entry.rows, patch.rows)) return entry;
+    return save(updateHold(entry, now, 'membership', patch));
+  }
+  /** @param {Hold} before @param {Row} row */
+  async function inspect(before, row) {
+    if (row.live === 'gone' || !row.process) return;
+    const member = { agentId: row.agentId, process: row.process };
+    const reply = await verify(frame('observe', before.id, before.revision,
+      { member, root: row.root, waits: row.waits, slots: before.close ? ['ended','discharged','continued'] : ['fenced','load','stopped','ended','root'],
+        evidenceRevision: row.observation?.revision ?? 0 }));
+    return serial(async (now) => {
+      const entry = await get(before.id, now);
+      const held = rowFor(entry, member);
+      if (entry.revision !== before.revision || held !== row) return;
+      const observation = /** @type {Row['observation']} */ (reply?.observation ? { ...reply.observation } : null);
+      let updated = row;
+      if (!observation) updated = { ...row, unavailable: true };
+      else {
+        const prior = row.observation;
+        if (prior && observation.revision < prior.revision) return;
+        if (entry.close) {
+          if (observation.continued && (!row.waited && !prior?.stopped || overlap(entry, row))) return;
+          Object.assign(observation, { fenced: prior?.fenced ?? null, load: prior?.load ?? null,
+            stopped: prior?.stopped ?? false, root: prior?.root ?? null });
+        } else if (observation.discharged || observation.continued || observation.withheld) return;
+        const next = { ...observation, stopped: Boolean(prior?.stopped || observation.stopped),
+          discharged: Boolean(prior?.discharged || observation.discharged),
+          continued: prior?.continued ?? observation.continued };
+        if (prior && next.revision === prior.revision && !isDeepStrictEqual(prior, next)) return;
+        updated = { ...row, observation: next, unavailable: false };
+      }
+      if (!isDeepStrictEqual(row, updated)) await save(updateHold(entry, now, 'observe', { rows: entry.rows.map((r) => r === row ? updated : r) }));
+    });
+  }
+  /** @param {Hold} entry */
+  async function refresh(entry) {
+    const reply = await verify(frame('coverage', entry.id, entry.revision));
+    entry = await serial(async (now) => {
+      const current = await get(entry.id, now);
+      if (current.seq !== entry.seq || current.close) return current;
+      const coverage = reply?.coverage ?? null;
+      return isDeepStrictEqual(current.coverage, coverage) ? current : save(updateHold(current, now, 'coverage', { coverage }));
+    });
+    // Four observations at a time fit the verifier's child limit.
+    for (let offset = 0; offset < entry.rows.length; offset += 4) {
+      await Promise.all(entry.rows.slice(offset, offset + 4).map((row) => inspect(entry, row)));
+    }
+  }
+  /** @param {string} id */
+  async function reconcileOne(id) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const before = await serial((now) => get(id, now));
+      const sequence = ++inventorySequence;
+      const snapshot = await read(), patch = membership(before, snapshot);
+      const entry = await serial(async (now) => {
+        const current = await get(id, now);
+        return current.seq !== before.seq ? null : reconcile(before, patch, sequence, now);
+      });
+      if (entry) return { snapshot, entry };
+    }
+    throw relayError('LOOKUP_CHANGED', 'quiet-host lifecycle or membership changed during reconciliation');
+  }
+  /** @param {string} id @param {Actor} actor @param {boolean} verified */
+  async function status(id, actor, verified) {
+    const { snapshot, entry } = await reconcileOne(id);
+    const allowed = bound(actor, snapshot);
+    if (!allowed) fail('FORBIDDEN', 'quiet-host binding cannot be confirmed');
+    if (verified) {
+      if (!aggregate(entry, actor)) fail('FORBIDDEN', 'verified status requires aggregate authority');
+      await refresh(entry);
+    }
+    return serial(async (now) => view(await get(id, now), actor));
+  }
+  /** @param {string} id */
+  async function poll(id) {
+    const { entry } = await reconcileOne(id);
+    if (entry.close) return;
+    const rows = entry.rows.filter((row) => ['busy','unfenced'].includes(rowStatus(entry, row).state));
+    for (let offset = 0; offset < rows.length; offset += 4) await Promise.all(rows.slice(offset, offset + 4).map((row) => inspect(entry, row)));
+  }
+
   return {
+    /** @param {unknown} agentId */
+    async lookup(agentId) {
+      if (!isAddressedAgentId(agentId)) fail('INVALID_INPUT', 'lookup needs a registry agent ID');
+      const id = /** @type {string} */ (agentId);
+      for (let i = 0; i < 2; i++) {
+        const active = await serial((now) => allHolds().filter((hold) => hold.state === 'active' && hold.expiresAt > now));
+        if (!active.length) return { obligations: [] };
+        const sequence = ++inventorySequence;
+        const snapshot = await read();
+        const agent = snapshot?.agents[id];
+        if (!agent || !agent.process) fail('BINDING_UNCONFIRMED', 'guard lookup has no exact registry binding');
+        const actor = holdMember({ agentId: id, process: agent?.process });
+        if (!bound(actor, snapshot)) fail('BINDING_UNCONFIRMED', 'guard lookup cannot verify the binding');
+        const patches = new Map(active.map((hold) => [hold.id, membership(hold, snapshot)]));
+        const result = await serial(async (now) => {
+          const current = allHolds().filter((hold) => hold.state === 'active' && hold.expiresAt > now);
+          if (current.some((hold) => !patches.has(hold.id) || !active.some((before) => before.id === hold.id && before.seq === hold.seq))) return null;
+          const obligations = [];
+          for (const candidate of current) {
+            const hold = await reconcile(candidate, /** @type {ReturnType<typeof membership>} */ (patches.get(candidate.id)), sequence, now);
+            if (isDeepStrictEqual(actor, hold.exemption?.member)) continue;
+            const row = rowFor(hold, actor), root = row ? containedBy(hold, row) : null;
+            if (root && isDeepStrictEqual(root, hold.exemption?.member)) continue;
+            if (!row) fail('CAPACITY', 'quiet-host cannot record another binding');
+            if (hold.state === 'active' && hold.expiresAt > clock()) obligations.push({ id: hold.id, expiresAt: hold.expiresAt });
+          }
+          return { obligations };
+        });
+        if (result) return result;
+      }
+      throw relayError('LOOKUP_CHANGED', 'quiet-host requests changed during lookup');
+    },
+    /** @param {{actor:unknown,id:unknown,verified?:boolean}} input */
+    status: (input) => status(requestId(input.id), actorOf(input.actor), input.verified === true),
+    /** @param {{actor:unknown,id:unknown}} input @param {(value:ReturnType<typeof view>)=>void} send @param {()=>void} lost */
+    async watch(input, send, lost) {
+      const id = requestId(input.id), actor = actorOf(input.actor);
+      const initial = await status(id, actor, false);
+      if (!('rows' in initial)) fail('FORBIDDEN', 'watch requires aggregate authority');
+      let active = true;
+      const dispose = subscribe((event) => {
+        if (event.type !== 'entry' || event.entry.kind !== 'hold' || event.entry.id !== id) return;
+        const entry = event.entry;
+        void (async () => {
+          if (!('kind' in actor) && !bound(actor, await read())) throw relayError('FORBIDDEN', 'watch binding lost');
+          if (active) send(view(entry, actor));
+        })().catch(() => { if (active) lost(); });
+      });
+      let watch = watches.get(id);
+      if (!watch) {
+        const timer = setInterval(() => {
+          const current = watches.get(id);
+          if (!current || current.running) return;
+          current.running = true;
+          void poll(id).catch(() => {}).finally(() => { current.running = false; });
+        }, 1000);
+        watch = { timer, running: false, count: 0 };
+        watches.set(id, watch);
+      }
+      watch.count++;
+      send(view(await serial((now) => get(id, now)), actor));
+      return { seq: store.get(id)?.seq ?? 0, unsubscribe: () => {
+        if (!active) return;
+        active = false;
+        dispose();
+        const current = watches.get(id);
+        if (current && --current.count === 0) { clearInterval(current.timer); watches.delete(id); }
+      } };
+    },
+    /** @param {{actor:unknown,id:unknown}} input @param {boolean} receipt */
+    async memberEvent(input, receipt) {
+      const id = requestId(input.id), actor = actorOf(input.actor);
+      if ('kind' in actor) throw relayError('FORBIDDEN', 'recipient event requires a bound agent');
+      if (!bound(actor, await read())) fail('FORBIDDEN', 'quiet-host binding cannot be confirmed');
+      const before = await serial(async (now) => {
+        const entry = await get(id, now);
+        const row = rowFor(entry, actor);
+        if (!row) throw relayError('FORBIDDEN', 'no quiet-host row for this incarnation');
+        if (receipt && !entry.close && row.receivedAt === null) return save(updateHold(entry, now, 'received', {
+          rows: entry.rows.map((r) => r === row ? { ...r, receivedAt: now } : r),
+        }));
+        return entry;
+      });
+      const row = rowFor(before, actor);
+      if (!receipt && row) await inspect(before, row);
+      return serial(async (now) => view(await get(id, now), actor));
+    },
     /** @param {{actor:unknown,id:unknown,deadline:unknown,expiresAt:unknown,exemption:unknown}} input */
     async open(input) {
       const actor = actorOf(input.actor);
@@ -95,9 +356,9 @@ export function createQuietHost({ store, serial, current, commit, processOps, cl
         if (prior?.kind === 'hold') return replayOpen(prior, p);
         if (prior) fail('ID_CONFLICT', 'request ID already used by the inbox');
         if (now >= expiresAt) fail('STALE_HOLD', 'authorization completed after expiry');
-        const entry = makeHold({ id, host, openedAt: now, ...p, deadline: Math.max(now, deadline),
+        const entry = makeHold({ id, host, openedAt: now, ...p,
           snapshot: snapshot ? `${snapshot.generation}:${snapshot.revision}` : null, rows: members.rows });
-        return opened(await save({ ...entry, deadline, deadlineMissed: now > deadline, coverage: reply?.coverage ?? null,
+        return opened(await save({ ...entry, deadlineMissed: now > deadline, coverage: reply?.coverage ?? null,
           overflow: members.overflow, inventoryUnavailable: members.inventoryUnavailable }));
       });
     },

@@ -94,6 +94,16 @@ export async function serveSocket({ inbox, socketPath, processOps, reattachMs = 
   const handlers = {
     'quiet-host.open': (req) => quietHost().open({ actor: req.actor, id: req.id, deadline: req.deadline, expiresAt: req.expiresAt, exemption: req.exemption }),
     'quiet-host.extend': (req) => quietHost().extend({ actor: req.actor, id: req.id, operationId: req.operationId, revision: req.revision, expiresAt: req.expiresAt }),
+    'quiet-host.lookup': (req) => quietHost().lookup(req.agentId),
+    'quiet-host.status': (req) => {
+      if (req.verified !== undefined && typeof req.verified !== 'boolean') throw relayError('INVALID_INPUT', 'verified must be boolean');
+      return quietHost().status({ actor: req.actor, id: req.id, verified: req.verified });
+    },
+    'quiet-host.watch': (req, socket) => registerWatch(socket,
+      () => quietHost().watch({ actor: req.actor, id: req.id }, (status) => send(socket, { type: 'quiet-host.status', status }),
+        () => socket.destroy())),
+    'quiet-host.received': (req) => quietHost().memberEvent({ actor: req.actor, id: req.id }, true),
+    'quiet-host.check': (req) => quietHost().memberEvent({ actor: req.actor, id: req.id }, false),
     'quiet-host.close': (req) => quietHost().close({ actor: req.actor, id: req.id, operationId: req.operationId }),
     async ask(req, socket) {
       const message = kind(validateMessage(req.message), 'question');
