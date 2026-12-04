@@ -4,6 +4,8 @@ import { withLock } from '../bus/lock.js';
 import { createProcessOps } from '../bus/proc.js';
 import { readSnapshot } from '../bus/transaction.js';
 import { ensurePrivateDir, relayError } from '../interaction/support.js';
+import { hostname } from 'node:os';
+import { holdVerifier } from './quiet-host/verifier.js';
 import * as fs from 'node:fs/promises';
 import { expectAnswers } from '../routes/index.js';
 import { bindingProbes } from './binding/index.js';
@@ -20,6 +22,12 @@ export async function runServe({ env = process.env, signal, io = fs, clock = Dat
   log = (line) => process.stderr.write(`relay serve: ${line}\n`), onCommit = () => {}, reattachMs = 10000, ready = () => {} } = {}) {
   const processOps = injectedOps ?? createProcessOps();
   const config = serveConfig(env);
+  if (config.holdVerifier) {
+    try {
+      if (!(await io.stat(config.holdVerifier)).isFile()) throw new Error('not a regular file');
+      await io.access(config.holdVerifier, fs.constants.X_OK);
+    } catch (cause) { throw relayError('INVALID_CONFIG', 'RELAY_HOLD_VERIFIER is not an executable file', cause); }
+  }
   const registryPaths = paths(env), { stateDir } = registryPaths, sp = servePaths(stateDir);
   checkSocketPath(sp.socketPath); // before the lock, the inbox, or a Codex connection
   await ensurePrivateDir(stateDir, { io });
@@ -39,7 +47,10 @@ export async function runServe({ env = process.env, signal, io = fs, clock = Dat
       if (at !== null) timer = setTimeout(() => (/** @type {import("../types.js").Inbox} */ (inbox)).sweep().then(arm, report), Math.min(Math.max(0, at - clock()), 2 ** 31 - 1));
     };
     const bindings = bindingProbes(registryPaths);
+    const verifierLifetime = new AbortController();
     const opened = await openInbox({ stateDir, io, clock, expectAnswers, processOps, probeBindings: injectedOps ? undefined : bindings.probe, addressedAdmission: config.addressedAdmission,
+      quietHost: { host: hostname(), readRegistry: (timing) => readSnapshot({ paths: registryPaths, ...timing }),
+        verify: holdVerifier(config.holdVerifier, env, verifierLifetime.signal) },
       readAgents: async (timing) => (await readSnapshot({ paths: registryPaths, ...timing }))?.agents ?? null,
       onCommit: (entry) => { onCommit(entry); queueMicrotask(arm); } });
     inbox = opened.inbox;
@@ -63,7 +74,7 @@ export async function runServe({ env = process.env, signal, io = fs, clock = Dat
       const failure = await Promise.race([stopped, inbox.halted]);
       if (failure) throw failure; // the unit restarts us and startup reconciles
     } finally {
-      stopping = true; clearTimeout(timer); clearInterval(daily);
+      stopping = true; verifierLifetime.abort(); clearTimeout(timer); clearInterval(daily);
       signal?.removeEventListener('abort', /** @type {() => void} */ (onAbort));
       const cleaned=await Promise.allSettled([codex?.close(),web?.close(),socket?.close()]);
       await bindings.close();

@@ -86,8 +86,15 @@ export async function serveSocket({ inbox, socketPath, processOps, reattachMs = 
       return { seq };
     } catch (error) { socket.watching = false; throw error; }
   }
+  const quietHost = () => {
+    if (!inbox.quietHost) throw relayError('VERIFIER_UNAVAILABLE', 'quiet-host service is unavailable');
+    return inbox.quietHost;
+  };
   /** @type {Record<string, (req: Record<string, any>, socket: ServiceSocket) => unknown>} */
   const handlers = {
+    'quiet-host.open': (req) => quietHost().open({ actor: req.actor, id: req.id, deadline: req.deadline, expiresAt: req.expiresAt, exemption: req.exemption }),
+    'quiet-host.extend': (req) => quietHost().extend({ actor: req.actor, id: req.id, operationId: req.operationId, revision: req.revision, expiresAt: req.expiresAt }),
+    'quiet-host.close': (req) => quietHost().close({ actor: req.actor, id: req.id, operationId: req.operationId }),
     async ask(req, socket) {
       const message = kind(validateMessage(req.message), 'question');
       if (typeof req.handback !== 'boolean') throw relayError('INVALID_MESSAGE', 'ask needs a boolean handback');
@@ -195,7 +202,7 @@ export async function serveSocket({ inbox, socketPath, processOps, reattachMs = 
     // An addressed operation can yield for evidence first. Later lines on this socket
     // must wait for that operation before entering either path.
     const run = socket.barrier ? socket.barrier.then(respond) : respond();
-    if (addressed) {
+    if (addressed || req.op.startsWith('quiet-host.')) {
       socket.barrier = run;
       try { await run; }
       finally { if (socket.barrier === run) delete socket.barrier; }

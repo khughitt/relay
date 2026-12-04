@@ -5,6 +5,8 @@ import { isAbsolute } from 'node:path';
 const invalid = (message) => { throw relayError('INVALID_CONFIG', message); };
 /** @param {NodeJS.ProcessEnv} env */
 export function serveConfig(env) {
+  const holdVerifier = env.RELAY_HOLD_VERIFIER ?? null;
+  if (holdVerifier !== null && (!isAbsolute(holdVerifier) || holdVerifier.includes('\0'))) invalid('RELAY_HOLD_VERIFIER must be an absolute executable path');
   const admission = env.RELAY_ADDRESSED_ADMISSION;
   if (admission !== undefined && admission !== '0' && admission !== '1') invalid('RELAY_ADDRESSED_ADMISSION must be 0 or 1');
   const addressedAdmission = admission === '1';
@@ -26,8 +28,8 @@ export function serveConfig(env) {
   if (clientDir !== undefined && (typeof clientDir !== 'string' || !isAbsolute(clientDir))) invalid('RELAY_CLIENT_DIR must be absolute');
   if (port === undefined) {
     if (host !== undefined || login !== undefined || clientDir !== undefined) invalid('RELAY_SERVE_HOST, RELAY_SERVE_LOGIN and RELAY_CLIENT_DIR need RELAY_HTTP_PORT');
-    return { http: null, codex, addressedAdmission };
+    return { http: null, codex, addressedAdmission, holdVerifier };
   }
   if (typeof port !== 'string' || !/^[1-9][0-9]{0,4}$/.test(port) || Number(port) > 65535) invalid('RELAY_HTTP_PORT must be a port number');
-  return { codex, addressedAdmission, http: { port: Number(port), serveHost: host ?? null, serveLogin: login ?? null, clientDir: clientDir ?? null } };
+  return { codex, addressedAdmission, holdVerifier, http: { port: Number(port), serveHost: host ?? null, serveLogin: login ?? null, clientDir: clientDir ?? null } };
 }

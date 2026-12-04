@@ -81,7 +81,7 @@ export function validateHold(value) {
     || !uuid(value.id) || value.purpose !== 'quiet-host' || !isDeepStrictEqual(LOCAL_ISSUER, value.issuer)
     || !holdText(value.host) || !(value.snapshot === null || holdText(value.snapshot))
     || ![value.openedAt, value.deadline, value.initialExpiry, value.expiresAt, value.revision].every(holdTime)
-    || value.openedAt > value.deadline || value.deadline > value.initialExpiry || value.initialExpiry <= value.openedAt
+    || value.deadline > value.initialExpiry || value.initialExpiry <= value.openedAt
     || !Array.isArray(value.rows) || value.rows.length > HOLD_LIMITS.rows || !value.rows.every(validRow)
     || !Array.isArray(value.extensions) || value.extensions.length > HOLD_LIMITS.extensions
     || !value.extensions.every((e, i, all) => holdFields(e,'id expiresAt revision') && uuid(e.id)
