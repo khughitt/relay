@@ -4,7 +4,7 @@
 // the host the operator declares in the sibling `probing-hosts.json` writes it.
 import * as fs from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
-import { HARNESSES } from '../install/qualification.js';
+import { HARNESSES } from '../install/qualification-vocabulary.js';
 import { isDeepStrictEqual } from 'node:util';
 import { withLock } from '../bus/lock.js';
 import { relayError } from '../protocol.js';

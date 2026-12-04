@@ -8,7 +8,8 @@ import { isDeepStrictEqual } from 'node:util';
 import { paths } from '../bus/paths.js';
 import { withLock } from '../bus/lock.js';
 import { checkPrivate, ensurePrivateDir } from '../bus/store.js';
-import { AT, HARNESSES, parseContractBlock } from '../install/qualification.js';
+import { parseContractBlock } from '../install/qualification.js';
+import { AT, HARNESSES } from '../install/qualification-vocabulary.js';
 import { relayError } from '../protocol.js';
 import { writeDurableJson } from './durable-json.js';
 
