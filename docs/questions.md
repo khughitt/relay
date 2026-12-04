@@ -280,7 +280,9 @@ Every path, including static assets, is guarded:
 
 - **Activation and admission:** Off unless all four environment variables are set: `RELAY_CODEX_BIN`, `RELAY_CODEX_HOME`, `RELAY_CODEX_SOCKET`, and `RELAY_CODEX_EVIDENCE` (pointing to `docs/evidence/codex-question-0.166.0.json`). Startup verifies the binary version (`0.166.0`) and evidence record (`CODEX_DISABLED` diagnostic when disabled or mismatched).
 - **Thread join and projection:** Joins admitted `Active` threads holding `WaitingOnUserInput` flags and maps `requestUserInput` questions into the inbox while presence is `'away'`. Public responses project a connector-owned Codex entry's route to `{ handback: true, waiter: null }` and omit private rollout paths, terminal proof, and connector generation metadata.
+- A complete loaded-thread scan evicts state for unloaded threads. Daemon replacement discards the old thread state. Within a connection, a raced join suppresses further joins for that thread's observed waiting episode.
 - **Observation and confirmation shape:** Codex's native answer map preserves full string arrays (`{ answers: Record<string, { answers: string[] }> }`, including empty arrays) in `observed` and `observations[].answers`, never flattened into Claude Code's string map. Moving `handed -> consumed` requires both the exact-call answer map and the observed protocol turn end. For re-probing Codex versions, see `docs/runbooks/codex-question-reproof.md` in the repository.
+- Receipt readers check file identity and size around bounded asynchronous chunk reads. A read interrupted by reader shutdown supplies no receipt evidence. Retained entries can still receive rollout observations after their thread unloads.
 
 ## Failure modes
 

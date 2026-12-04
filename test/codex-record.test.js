@@ -36,6 +36,26 @@ test('reads only appended bytes and holds a partial trailing line',async t=>{
  f.append(line.slice(25,-1));r=await f.record.read();assert.equal(r.outputs.size,0);f.append('\n');r=await f.record.read();assert.equal(r.outputs.size,1);
  f.append(end(null,'turn_aborted'));await f.record.read();assert.equal((await f.record.read()).abortsWithoutTurn,1);
 });
+test('overlapping rollout reads share a consistent offset', async t => {
+ const f = fixture(t, call() + row({text:'x'.repeat(70_000)}, 'session_meta') + output());
+ const [first, second] = await Promise.all([f.record.read(), f.record.read()]);
+ for (const snapshot of [first, second]) {
+  assert.equal(snapshot.state, 'ok');
+  assert.deepEqual([...snapshot.outputs], [['c', JSON.stringify(answer)]]);
+ }
+});
+test('close invalidates active and queued reads before releasing the rollout', async t => {
+ const f = fixture(t, call() + row({text:'x'.repeat(70_000)}, 'session_meta') + output());
+ const active = f.record.read();
+ await Promise.resolve();
+ const queued = f.record.read();
+ const [first, second] = await Promise.all([active, queued, f.record.close(), f.record.close()]);
+ for (const snapshot of [first, second, await f.record.read()]) {
+  assert.equal(snapshot.state, 'unknown');
+  assert.equal(snapshot.code, 'identity-changed');
+  assert.equal(snapshot.outputs.size, 0);
+ }
+});
 test('identity change, shrink, oversized and malformed lines make state unknown',async t=>{
  for(const [mutate,code,limits] of [
   [f=>{renameSync(f.path,f.path+'.old');writeFileSync(f.path,call())},'identity-changed',{}],

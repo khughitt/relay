@@ -40,7 +40,8 @@ export async function openCodexConnector({config,inbox,readSnapshot,processOps,s
   const readers=createReceiptReaders({home:config.home});
   /** @type {Map<string,any>} */ const threads=new Map();
   /** @type {Map<string,any>} */ const statuses=new Map();
-  /** @type {Set<string>} */ const raced=new Set();
+  /** @type {Map<string,number>} */ const raced=new Map();
+  /** @type {Map<string,string>} */ const receiptPaths=new Map();
   /** @type {import('../../types.js').Handle|null} */ let generation=null;
   /** @type {import('./rpc.js').Rpc|null} */ let rpc=null;
   /** @type {ReturnType<typeof createRequestDelivery>|null} */ let delivery=null;
@@ -55,11 +56,15 @@ export async function openCodexConnector({config,inbox,readSnapshot,processOps,s
     const snapshot=await readSnapshot();
     return Object.values(snapshot?.agents??{}).find(a=>a.harness==='codex'&&a.sessionId===id&&a.process&&processOps.probe(a.process).status==='alive');
   }
-  /** @param {any} t @param {string} [code] */
-  async function release(t,code) {
+  /** @param {any} t */
+  function retire(t) {
     t.abort?.abort();if(t.request)delivery?.resolved(t.request.params);
     t.request=null;t.selected=false;
-    if(code){const key=JSON.stringify([t.id,t.epoch]);if(!raced.has(key)){if(raced.size>=1000){connection?.abort();return;}raced.add(key);log(code);}}
+  }
+  /** @param {any} t @param {string} [code] */
+  async function release(t,code) {
+    retire(t);
+    if(code&&raced.get(t.id)!==t.epoch){raced.set(t.id,t.epoch);log(code);}
     if(t.subscribed||t.joining){t.subscribed=false;await rpc?.call('thread/unsubscribe',{threadId:t.id});}
   }
   /** @param {any} old */
@@ -82,7 +87,7 @@ export async function openCodexConnector({config,inbox,readSnapshot,processOps,s
     if(old&&(!isDeepStrictEqual(old.question,message)||!isDeepStrictEqual(old.route.connector,owner))){await release(t,'CODEX_JOIN_RACED');return;}
     await delivery?.admit(p,true);
     if(!old){const r=await inbox.codexAsk(message,owner);if(r.error)throw Error('CODEX_STORE');}
-    t.entryId=message.id;
+    else if(!owner.rolloutPath)receiptPaths.set(message.id,t.recordPath);
     await drain(message.id);
   }
   /** @param {string} id */
@@ -98,11 +103,12 @@ export async function openCodexConnector({config,inbox,readSnapshot,processOps,s
     });t.sentId=e.answer.body.answerId;}catch{if(rpc?.error)connection?.abort();}
   }
   async function reconcile() {
-    const paths=new Set();
+    const paths=new Set(),retainedReceipts=new Set();
     for(const e of entries()) {
       if(e.state==='consumed'||e.route.terminal&&e.observed!==null&&['released','withdrawn','undeliverable','expired'].includes(e.state))continue;
-      const owner=e.route.connector,t=threads.get(owner.tuple.threadId),path=owner.rolloutPath??t?.recordPath;
+      const owner=e.route.connector,path=owner.rolloutPath??receiptPaths.get(e.id);
       if(typeof path!=='string')continue;paths.add(path);
+      retainedReceipts.add(e.id);
       const snapshot=await readers.get(path).read();
       const terminal=e.route.terminal;
       if(snapshot.state!=='ok')continue;
@@ -114,6 +120,7 @@ export async function openCodexConnector({config,inbox,readSnapshot,processOps,s
       }
       await drain(e.id);
     }
+    for(const id of receiptPaths.keys())if(!retainedReceipts.has(id))receiptPaths.delete(id);
     for(const t of threads.values())if(t.selected&&t.recordPath)paths.add(t.recordPath);
     await readers.prune(paths);
   }
@@ -128,10 +135,11 @@ export async function openCodexConnector({config,inbox,readSnapshot,processOps,s
     }
     const id=p?.threadId;if(!validId(id))return;
     if(m.method==='thread/status/changed') {
-      if(!statuses.has(id)&&statuses.size>=1000){connection?.abort();return;}
-      const previous=statuses.get(id),isWaiting=waiting(p.status);
+      const previous=statuses.get(id);
+      if(!previous)return; // A new thread gets a fresh status read after loaded-list discovery.
+      const isWaiting=waiting(p.status);
       const status=statusProjection(p.status);
-      statuses.set(id,{status,revision:++revision,epoch:(previous?.epoch??0)+(isWaiting&&!waiting(previous?.status)?1:0)});
+      statuses.set(id,{status,revision:++revision,epoch:previous.epoch+(isWaiting&&!waiting(previous.status)?1:0)});
       const t=threads.get(id);
       if(t&&!isWaiting){t.abort?.abort();if(t.request)delivery?.resolved(t.request.params);if(status.type==='idle'||status.type==='notLoaded')void enqueue(()=>release(t));}
       return;
@@ -176,15 +184,13 @@ export async function openCodexConnector({config,inbox,readSnapshot,processOps,s
     if(!metadata||metadata.id!==id||typeof metadata.ephemeral!=='boolean'||typeof metadata.threadSource!=='string'||typeof metadata.cwd!=='string'||Buffer.byteLength(metadata.cwd)>4096||Buffer.byteLength(metadata.threadSource)>256)return;
     if(metadata.ephemeral&&['system','thread_title'].includes(metadata.threadSource))return;
     if(statuses.get(id)?.revision===version){const prior=statuses.get(id);statuses.set(id,{status:{type:metadata.status?.type,activeFlags:waiting(metadata.status)?['waitingOnUserInput']:[]},epoch:(prior?.epoch??0)+(waiting(metadata.status)&&!waiting(prior?.status)?1:0),revision:++revision});}
-    const observed=statuses.get(id),key=JSON.stringify([id,observed.epoch]);
+    const observed=statuses.get(id);
     const history=entries().filter(e=>e.route.connector.tuple.threadId===id);
     if(existing?.discoveryConnection!==connection&&history.length&&!history.some(e=>['pending','answered','handed'].includes(e.state))){
-      if(threads.size>=1000||raced.size>=1000){connection?.abort();return;}
-      const t=existing??{id};t.discoveryConnection=connection;threads.set(id,t);if(waiting(observed.status))raced.add(key);return;
+      const t=existing??{id};t.discoveryConnection=connection;threads.set(id,t);if(waiting(observed.status))raced.set(id,observed.epoch);return;
     }
-    if(!waiting(observed?.status)||raced.has(key))return;
+    if(!waiting(observed.status)||raced.get(id)===observed.epoch)return;
     const latest=await row(id);if(!latest||!waiting(statuses.get(id)?.status)||statuses.get(id)?.epoch!==observed.epoch)return;
-    if(threads.size>=1000&&!existing){connection?.abort();return;}
     const t=existing??{id};Object.assign(t,{discoveryConnection:connection,joining:true,selected:false,subscribed:false,epoch:observed.epoch,cwd:metadata.cwd,request:null,sentId:null});threads.set(id,t);
     let resolveReplay=()=>{};const replayed=new Promise(/** @param {(value?:unknown)=>void} resolve */ resolve=>{resolveReplay=resolve});t.replayed=resolveReplay;
     try {
@@ -208,7 +214,18 @@ export async function openCodexConnector({config,inbox,readSnapshot,processOps,s
     for(let page=0;page<100;page++) {
       /** @type {any} */ const result=await rpc?.call('thread/loaded/list',{limit:100,...(cursor?{cursor}:{})});
       if(!Array.isArray(result?.data)||result.data.some((/** @type {any} */ id)=>!validId(id))||ids.length+result.data.length>1000)throw Error('CODEX_DISCOVERY');
-      ids.push(...result.data);if(result.nextCursor===null){for(const id of new Set(ids))await discover(id);return;}
+      ids.push(...result.data);
+      if(result.nextCursor===null) {
+        const loaded=new Set(ids);
+        for(const id of statuses.keys())if(!loaded.has(id)){
+          const t=threads.get(id);
+          if(t){retire(t);t.subscribed=false;threads.delete(id);}
+          statuses.delete(id);raced.delete(id);
+        }
+        for(const id of loaded)if(!statuses.has(id))statuses.set(id,{status:null,revision:0,epoch:0});
+        for(const id of loaded)await discover(id);
+        return;
+      }
       if(!validId(result.nextCursor)||cursors.has(result.nextCursor))throw Error('CODEX_DISCOVERY');cursors.add(result.nextCursor);cursor=result.nextCursor;
     }
     throw Error('CODEX_DISCOVERY');
@@ -220,6 +237,7 @@ export async function openCodexConnector({config,inbox,readSnapshot,processOps,s
       try {
         const found=await identity(config,processOps);if(!found)throw Error('CODEX_IDENTITY');
         for(const e of entries())if(!isDeepStrictEqual(e.route.connector.generationBinding,found))await inbox.codexGone(e.id,e.route.connector,'replacement');
+        if(!isDeepStrictEqual(generation,found)){threads.clear();statuses.clear();}
         generation=found;
         rpc=await connect({socketPath:config.socket,signal:connection.signal,onMessage:receive,onFailure:()=>connection?.abort()});
         delivery=createRequestDelivery({send:(m,beforeWrite)=>/** @type {import('./rpc.js').Rpc} */ (rpc).send(m,()=>{if(connection?.signal.aborted||!generation||processOps.probe(generation).status!=='alive')throw Error('revoked');beforeWrite();}),onSuperseded:gone});
@@ -233,7 +251,7 @@ export async function openCodexConnector({config,inbox,readSnapshot,processOps,s
       finally {
         lifetime.signal.removeEventListener('abort',stop);connection.abort();delivery?.close();await rpc?.close();
         for(const t of threads.values()){t.abort?.abort();t.selected=false;t.joining=false;t.subscribed=false;t.request=null;t.sentId=null;t.record=null;}
-        await chain;rpc=null;delivery=null;
+        await chain;raced.clear();rpc=null;delivery=null;
       }
       if(!lifetime.signal.aborted)try{await pause(backoff,undefined,{signal:lifetime.signal});backoff=Math.min(30000,backoff*2);}catch{}
     }
@@ -247,5 +265,5 @@ export async function openCodexConnector({config,inbox,readSnapshot,processOps,s
   });
   const observer=setInterval(()=>{if(!closed)void enqueue(reconcile);},pollMs);
   const running=run();
-  return {idle:()=>chain,async close(){if(closed)return running;closed=true;clearInterval(observer);unsubscribe();lifetime.abort();connection?.abort();await running;await chain;await readers.close();signal?.removeEventListener('abort',abort);threads.clear();statuses.clear();raced.clear();}};
+  return {idle:()=>chain,async close(){if(closed)return running;closed=true;clearInterval(observer);unsubscribe();lifetime.abort();connection?.abort();await running;await chain;await readers.close();signal?.removeEventListener('abort',abort);threads.clear();statuses.clear();raced.clear();receiptPaths.clear();}};
 }

@@ -5,11 +5,19 @@ import { performance } from 'node:perf_hooks';
 import { relayError } from '../protocol.js';
 
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const SQLITE_BUSY_TIMEOUT_MS = 250;
+const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 /** @typedef {{idx: number, model: string|null, label: string|null, lastStep: number, cascade: string|null, trajectory: string|null, rootCascade: string|null}} Generation */
 /** @typedef {{kind: 'root'|'subagent', rootConversationId: string} | {kind: 'unknown', diagnostic: import('../types.js').Diagnostic}} ConversationClassification */
 /** @param {string} message @returns {never} */
 function invalid(message) { throw relayError('INVALID_RECORD', message); }
+
+/** @param {Uint8Array} bytes @param {'generation'|'trajectory metadata'} record */
+function decodeText(bytes, record) {
+  try { return decoder.decode(bytes); }
+  catch (cause) { throw relayError('INVALID_RECORD', `${record} contains invalid UTF-8`, cause); }
+}
 
 /** @param {Uint8Array} buf @returns {Array<{field: number, wire: 0|1|2|5, value: bigint|Uint8Array}>} */
 export function decodeFields(buf) {
@@ -49,22 +57,16 @@ export function generationOf(idx, blob) {
   const result = { idx, model: null, label: null, lastStep: 0, cascade: null, trajectory: null, rootCascade: null };
   /** @type {string|null} */
   let lastStep = null;
-  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
-  /** @param {Uint8Array} bytes */
-  const text = (bytes) => {
-    try { return decoder.decode(bytes); }
-    catch (cause) { throw relayError('INVALID_RECORD', 'generation contains invalid UTF-8', cause); }
-  };
   for (const { field, wire, value } of decodeFields(metadata.value)) {
     if (wire !== 2 || !(value instanceof Uint8Array)) continue;
-    if (field === 19) result.model = text(value);
-    if (field === 21) result.label = text(value);
+    if (field === 19) result.model = decodeText(value, 'generation');
+    if (field === 21) result.label = decodeText(value, 'generation');
     if (field !== 20) continue;
     let key = null, entry = null;
     for (const part of decodeFields(value)) {
       if (part.wire !== 2 || !(part.value instanceof Uint8Array)) continue;
-      if (part.field === 1) key = text(part.value);
-      if (part.field === 2) entry = text(part.value);
+      if (part.field === 1) key = decodeText(part.value, 'generation');
+      if (part.field === 2) entry = decodeText(part.value, 'generation');
     }
     if (key === 'last_step_index') lastStep = entry;
     if (key === 'cascade_id') result.cascade = entry;
@@ -83,12 +85,6 @@ export function generationOf(idx, blob) {
  */
 export function trajectoryRootOf(conversation, blob) {
   if (typeof conversation !== 'string' || !UUID.test(conversation)) invalid('invalid conversation id');
-  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
-  /** @param {Uint8Array} bytes */
-  const text = (bytes) => {
-    try { return decoder.decode(bytes); }
-    catch (cause) { throw relayError('INVALID_RECORD', 'trajectory metadata contains invalid UTF-8', cause); }
-  };
   /** @type {string|null} */
   let parent = null;
   /** @type {string|null} */
@@ -96,8 +92,8 @@ export function trajectoryRootOf(conversation, blob) {
   for (const { field, wire, value } of decodeFields(blob)) {
     if (field !== 5 && field !== 6) continue;
     if (wire !== 2 || !(value instanceof Uint8Array)) invalid(`trajectory metadata field ${field} is not bytes`);
-    if (field === 5) parent = text(value);
-    if (field === 6) root = text(value);
+    if (field === 5) parent = decodeText(value, 'trajectory metadata');
+    if (field === 6) root = decodeText(value, 'trajectory metadata');
   }
   if (root === null || !UUID.test(root)) invalid('trajectory metadata has no valid root_conversation_id');
   if (root === conversation) {
@@ -153,7 +149,7 @@ export async function classifyConversation(database, {
     return unknown(error?.message || 'node:sqlite unavailable');
   }
   if (clock() >= deadline) throw relayError('DEADLINE_EXCEEDED', 'registry deadline exceeded');
-  const timeout = Math.max(0, Math.min(250, Math.floor(deadline - clock())));
+  const timeout = Math.max(0, Math.min(SQLITE_BUSY_TIMEOUT_MS, Math.floor(deadline - clock())));
   let db;
   try {
     db = new sqlite.DatabaseSync(database, { readOnly: true, timeout });
@@ -211,6 +207,8 @@ export async function issuingGeneration(database, { conversation, step, importSq
   let db;
   try {
     db = new sqlite.DatabaseSync(database, { readOnly: true });
+    // The DatabaseSync timeout option is unavailable before Node 22.16.
+    db.exec(`PRAGMA busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS}`);
     for (const row of db.prepare('select idx, data from gen_metadata order by idx desc').iterate()) {
       if (typeof row.idx !== 'number' || !(row.data instanceof Uint8Array)) invalid('invalid gen_metadata row');
       const generation = generationOf(row.idx, row.data);

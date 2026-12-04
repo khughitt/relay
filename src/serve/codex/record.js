@@ -1,11 +1,13 @@
 // @ts-check
 import {parseAnswers} from '../../interaction/codex-contract.js';
 import {createHash} from 'node:crypto';
-import {openSync,closeSync,readSync,lstatSync,fstatSync,realpathSync,constants} from 'node:fs';
+import {openSync,closeSync,read,close,fstat,lstatSync,fstatSync,realpathSync,constants} from 'node:fs';
+import {lstat} from 'node:fs/promises';
 import {resolve,relative,isAbsolute,dirname} from 'node:path';
-import {isDeepStrictEqual} from 'node:util';
+import {isDeepStrictEqual,promisify} from 'node:util';
 import {setTimeout as pause} from 'node:timers/promises';
 const baselines=new WeakMap(),orders=new WeakMap();
+const readAt=promisify(read),closeFd=promisify(close),statFd=promisify(fstat);
 /** @param {string} code @returns {never} */
 function fail(code){throw Object.assign(new Error(code),{code})}
 /** @param {string} root @param {string} path */
@@ -56,29 +58,48 @@ export function openRolloutRecord({path,sessionsDir,uid,maxLineBytes=1024*1024,m
    else fail('malformed-line');
   }
  }
- return {
-  get state(){return result.state},
-  async read() {
+ async function readNext() {
    if(result.state!=='ok')return result;
    try {
     if(closed)return unknown('identity-changed');
-    const current=lstatSync(path),held=fstatSync(fd);
+    const current=await lstat(path);
+    if(closed)return unknown('identity-changed');
+    const held=await statFd(fd);
+    if(closed)return unknown('identity-changed');
     if(current.isSymbolicLink()||!same(identity,current)||!same(identity,held))return unknown('identity-changed');
     if(held.size<offset||held.size<previousSize)return unknown('shrunk');
     previousSize=held.size;
-    if(held.size>maxReadBytes)return unknown('read-limit');
+    if(Math.max(current.size,held.size)>maxReadBytes)return unknown('read-limit');
     while(offset<held.size) {
      const buffer=Buffer.alloc(Math.min(65536,held.size-offset));
-     const n=readSync(fd,buffer,0,buffer.length,offset);if(n===0)return unknown('shrunk');offset+=n;
-     const data=Buffer.concat([tail,buffer.subarray(0,n)]);let from=0,next;
+     const {bytesRead}=await readAt(fd,buffer,0,buffer.length,offset);
+     if(closed)return unknown('identity-changed');
+     if(bytesRead===0)return unknown('shrunk');
+     offset+=bytesRead;
+     const data=Buffer.concat([tail,buffer.subarray(0,bytesRead)]);let from=0,next;
      while((next=data.indexOf(10,from))!==-1) {if(next-from>maxLineBytes)return unknown('line-limit');accept(data.subarray(from,next));from=next+1}
      tail=Buffer.from(data.subarray(from));if(tail.length>maxLineBytes)return unknown('line-limit');
     }
-    if(!same(identity,lstatSync(path))||fstatSync(fd).size<offset)return unknown('identity-changed');
+    const finalHeld=await statFd(fd);
+    if(closed)return unknown('identity-changed');
+    const finalPath=await lstat(path);
+    if(closed||!same(identity,finalPath)||!same(identity,finalHeld)||Math.min(finalPath.size,finalHeld.size)<offset)return unknown('identity-changed');
+    if(Math.max(finalPath.size,finalHeld.size)>maxReadBytes)return unknown('read-limit');
     return result;
    }catch(caught){const e=/** @type {NodeJS.ErrnoException} */ (caught);return unknown(['line-limit','malformed-line'].includes(e.code??'')?/** @type {string} */ (e.code):'identity-changed')}
+ }
+ // Serialize mutations of offset and tail, and keep the descriptor open until a pending syscall returns.
+ /** @type {Promise<unknown>} */ let pending=Promise.resolve();
+ /** @type {Promise<void>|undefined} */ let closing;
+ return {
+  get state(){return result.state},
+  read() {
+   if(closed)return readNext();
+   const snapshot=pending.then(readNext);
+   pending=snapshot;
+   return snapshot;
   },
-  async close(){if(!closed){closed=true;closeSync(fd)}}
+  close(){closed=true;return closing??=pending.then(()=>closeFd(fd))}
  };
 }
 /** @param {{read:()=>Promise<{state:string,calls:Map<string,{name:string,namespace:string|null}>}>}} record @param {string} itemId @param {{waitMs?:number,pollMs?:number,signal?:AbortSignal,now?:()=>number,sleep?:(ms:number)=>Promise<unknown>}} [options] */

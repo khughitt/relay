@@ -119,6 +119,27 @@ test('reads while a writer holds a transaction', async (t) => {
   }
 });
 
+test('issuingGeneration applies a 250 ms busy timeout under an exclusive SQLite lock', async (t) => {
+  const { database } = agyStore(t, { conversation, rows: [generation(1)] });
+  const writer = new DatabaseSync(database);
+  const busy = [];
+  const importSqlite = async () => ({ DatabaseSync: class extends DatabaseSync {
+    prepare(sql) {
+      busy.push(super.prepare('PRAGMA busy_timeout').get().timeout);
+      return super.prepare(sql);
+    }
+  } });
+  try {
+    writer.exec('PRAGMA journal_mode = DELETE; BEGIN EXCLUSIVE');
+    await assert.rejects(read(database, 3, { importSqlite }),
+      (error) => error.code === 'IO_ERROR' && error.cause?.errcode === 5);
+    assert.deepEqual(busy, [250]);
+  } finally {
+    writer.close();
+  }
+  assert.equal((await read(database, 3)).generation.idx, 0);
+});
+
 test('distinguishes an unavailable sqlite module from other import errors', async (t) => {
   const { database } = agyStore(t, { conversation, rows: [] });
   await assert.rejects(read(database, 3, { importSqlite: async () => { throw Object.assign(new Error('missing'), { code: 'ERR_UNKNOWN_BUILTIN_MODULE' }); } }),

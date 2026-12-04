@@ -102,8 +102,7 @@ test('rejects uppercase conversation before inspecting ancestry', async () => {
   await assert.rejects(resolve({ ANTIGRAVITY_CONVERSATION_ID: conversation.toUpperCase() }, { ancestors: () => { throw new Error('unexpected ancestry'); } }), { code: 'INVALID_INPUT' });
 });
 
-test('accepts a lowercase UUIDv7 conversation', async (t) => {
-  const id = '01a14985-3a99-7e12-9643-455088b7d4ec';
+for (const id of ['01a14985-3a99-7e12-9643-455088b7d4ec', '01a14985-3a99-fe12-0643-455088b7d4ec']) test(`accepts lowercase conversation ID ${id}`, async (t) => {
   const { env } = fixture(t, [generation({ cascade: id })], id);
   assert.equal((await resolve(env)).answer.verified, true);
 });

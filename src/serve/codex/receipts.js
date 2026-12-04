@@ -15,17 +15,24 @@ export function createReceiptReaders({home,maxBytes=64*1024*1024,maxReaders=16})
     if(readers.size>=maxReaders)return refused;
     /** @type {ReturnType<typeof openRolloutRecord>|null} */ let raw=null;
     let charge=0;
-    const disable=()=>{const before=raw;raw=null;charge=0;void before?.close();return unknown();};
+    /** @type {Promise<void>|undefined} */ let closing;
     const reader={get charge(){return charge;},async read(){
       if(!raw)return unknown();
       try{
         charge=Math.max(charge,lstatSync(path).size);
-        if([...readers.values()].reduce((sum,r)=>sum+r.charge,0)>maxBytes)return disable();
-        const snapshot=await raw.read();return snapshot.state==='ok'?snapshot:disable();
-      }catch{return disable();}
-    },async close(){const before=raw;raw=null;charge=0;await before?.close();}};
+        if([...readers.values()].reduce((sum,r)=>sum+r.charge,0)<=maxBytes){
+          const snapshot=await raw.read();
+          if(raw&&snapshot.state==='ok')return snapshot;
+        }
+      }catch{/* An unreadable rollout supplies no receipt evidence. */}
+      await reader.close();return unknown();
+    },async close(){if(raw){closing=raw.close();raw=null;}charge=0;await closing;}};
     readers.set(path,reader);
-    try{charge=lstatSync(path).size;if([...readers.values()].reduce((sum,r)=>sum+r.charge,0)>maxBytes)disable();else raw=openRolloutRecord({path,sessionsDir:join(home,'sessions'),uid:/** @type {number} */ (process.getuid?.())});}catch{disable();}
+    try{
+      charge=lstatSync(path).size;
+      if([...readers.values()].reduce((sum,r)=>sum+r.charge,0)<=maxBytes)raw=openRolloutRecord({path,sessionsDir:join(home,'sessions'),uid:/** @type {number} */ (process.getuid?.())});
+    }catch{/* Missing or unsafe rollouts remain unknown for this reader. */}
+    if(!raw)charge=0;
     return reader;
   }
   return {get,async prune(/** @type {Set<string>} */ paths){for(const [path,r] of readers)if(!paths.has(path)){await r.close();readers.delete(path);}},async close(){for(const r of readers.values())await r.close();readers.clear();}};
