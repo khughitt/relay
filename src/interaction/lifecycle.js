@@ -1,5 +1,6 @@
 // @ts-check
 import { relayError } from '../protocol.js';
+import { applyHoldClock, holdTerminal, validateHold } from './hold.js';
 import { validateHandle } from '../handle.js';
 import { isDeepStrictEqual } from 'node:util';
 import {validateOwner,parseAnswers,nativeAnswers as codexAnswers} from './codex-contract.js';
@@ -13,7 +14,7 @@ const TERMINAL = ['consumed', 'unconfirmed', 'undeliverable', 'released', 'withd
 /** @type {Record<string, string>} */
 const CLOSED = { withdrawn: 'WITHDRAWN', expired: 'EXPIRED', released: 'RELEASED', undeliverable: 'UNDELIVERABLE' };
 /** @param {import("../types.js").Entry} entry */
-export const isTerminal = (entry) => entry.kind === 'notice' ? entry.state === 'expired' : TERMINAL.includes(entry.state);
+export const isTerminal = (entry) => entry.kind === 'hold' ? holdTerminal(entry) : entry.kind === 'notice' ? entry.state === 'expired' : TERMINAL.includes(entry.state);
 
 /** @template {import("../types.js").Entry} E @param {E} entry @returns {import("../types.js").Result<E>} */
 const keep = (entry) => ({ entry, changed: false, error: null });
@@ -205,6 +206,7 @@ export function applyTake(entry, now, actor) {
 }
 /** @template {import("../types.js").Entry} E @param {E} entry @param {number} now @returns {import("../types.js").Result<E>} */
 export function applyClock(entry, now) {
+  if (entry.kind === 'hold') return /** @type {import('../types.js').Result<E>} */ (applyHoldClock(entry, now));
   if (entry.kind === 'notice') return entry.state === 'active' && now >= entry.notice.body.expiresAt ? move(entry, now, 'expired', 'expiry') : keep(entry);
   if (entry.state === 'pending' && now >= entry.question.body.expiresAt) return move(entry, now, 'expired', 'expiry');
   // Native handoff expires here; detached answers remain available through take until pruning.
@@ -216,6 +218,7 @@ export function applyClock(entry, now) {
 export const applySeen = (entry, now) => entry.kind === 'notice' && !entry.seen ? annotate(entry, now, 'seen', { seen: true }) : keep(entry);
 /** @param {import("../types.js").Entry} entry */
 export function nextDeadline(entry) {
+  if (entry.kind === 'hold') return entry.state === 'active' ? entry.expiresAt : null;
   if (entry.kind === 'notice') return entry.state === 'active' ? entry.notice.body.expiresAt : null;
   if (entry.state === 'pending' || (entry.state === 'answered' && !isAddressed(entry))) return entry.question.body.expiresAt;
   if (entry.state === 'handed') return (/** @type {number} */ (entry.handedAt)) + CONFIRM_WINDOW_MS;
@@ -409,7 +412,8 @@ export function validateEntry(v) {
       || !v.log.every((l) => object(l) && keys(l, ['seq', 'at', 'state', 'cause']) && seqOk(l.seq) && l.seq <= v.seq && ms(l.at) && typeof l.cause === 'string')
       || v.log.at(-1).seq !== v.seq || v.log.at(-1).at !== v.updatedAt || v.log.at(-1).state !== v.state) fail('invalid entry frame');
     const framed = /** @type {EntryFrame} */ (v);
-    if (v.kind === 'notice') validateNotice(framed);
+    if (v.kind === 'hold') validateHold(framed);
+    else if (v.kind === 'notice') validateNotice(framed);
     else validateQuestion(framed);
     return /** @type {import("../types.js").StoredEntry} */ (v);
   } catch (caught) { const error = /** @type {import('../types.js').Failure} */ (caught);

@@ -74,7 +74,7 @@ export async function runInbox({ action, args = [], decline = false, since, file
     if (action === 'list') {
       if (args.length) throw usage('inbox list takes no arguments');
       const r = unwrapReply(await conn.request('list', since === undefined ? {} : { since }));
-      const records = r.entries.map((/** @type {import("../types.js").Entry} */ entry) => {
+      const records = r.entries.map((/** @type {import("../types.js").PublicEntry} */ entry) => {
         const status = humanState(entry) + (entry.kind === 'question' && entry.presentation === 'desktop' ? ' (desktop)' : '');
         const actor = entry.kind === 'notice' ? 'notice' : entry.question.from.agentId ?? 'user';
         const title = entry.kind === 'notice' ? entry.notice.body.title : entry.question.body.items[0].prompt;

@@ -1,8 +1,10 @@
 // @ts-check
+/** @param {import('../types.js').Entry|null} entry */
+export const inboxVisible = (entry) => entry?.kind !== 'hold' && !(entry?.kind === 'question' && entry.route.addressed);
 /** @param {import('../types.js').Entry|null} entry @returns {import('../types.js').PublicEntry|null} */
 export function publicEntry(entry) {
-  if(entry?.kind!=='question')return entry;
-  if(entry.route.addressed)return null;
+  if (!inboxVisible(entry) || entry?.kind === 'hold') return null;
+  if (entry?.kind !== 'question') return entry;
   if(!entry.route.connector)return {...entry,route:entry.route};
   // This is a public capability view; the durable owner never becomes a hook waiter.
   return {...entry,route:{handback:true,waiter:null}};

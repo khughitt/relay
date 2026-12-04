@@ -468,3 +468,57 @@ test('an interrupted addressed replacement keeps the original binding, including
   assert.equal(recovered.get(q.id).supersededBy, next.q.id);
   assert.deepEqual(recovered.get(next.q.id).route.addressed.recipient, recipient);
 });
+
+test('quiet-host entries survive mixed-store replay, expiry and unresolved release retention', async (t) => {
+  const p = await tempState(t);
+  let { store } = await loadStore(p.stateDir, { now: NOW });
+  const { makeHold } = await import('../../src/interaction/hold.js');
+  const hold = makeHold({
+    id: '73fc91e0-2c05-45a5-a048-1768fb18099b', openedAt: NOW, deadline: NOW + 50,
+    expiresAt: NOW + 100, exemption: null, host: HANDLE.host, snapshot: 'fixture',
+    rows: [{ agentId: 'claude-code:fixture', process: HANDLE, source: 'issuance', root: null,
+      live: 'alive', receivedAt: null, waits: [], waited: false, observation: null, unavailable: false }],
+  });
+  await store.put(entry());
+  const { q, sender, recipient } = addressedQuestion();
+  await store.put(L.createAddressedEntry(q, sender, recipient, NOW));
+  const opened = await store.put(hold);
+  ({ store } = await loadStore(p.stateDir, { now: NOW }));
+  assert.deepEqual(store.get(hold.id), opened);
+  assert.equal(L.nextDeadline(opened), NOW + 100);
+  const closed = await store.put(L.applyClock(opened, NOW + 101).entry);
+  ({ store } = await loadStore(p.stateDir, { now: NOW + 101 }));
+  assert.deepEqual(store.get(hold.id), closed);
+  assert.equal(closed.close.reason, 'expiry');
+  assert.equal(closed.close.revision, 2);
+  assert.deepEqual(await store.prune(NOW + 102 + RETENTION_MS), []);
+});
+
+test('bounded UTF-8 rows reserve space for wait and close at full cohort capacity', async (t) => {
+  const { HOLD_LIMITS, makeHold, updateHold, closeHold, LOCAL_ISSUER } = await import('../../src/interaction/hold.js');
+  const { randomUUID } = await import('node:crypto');
+  const { store } = await loadStore((await tempState(t)).stateDir, { now: NOW });
+  const text = '"'.repeat(128) + 'é'.repeat(64);
+  const rows = Array.from({ length: HOLD_LIMITS.rows }, (_, i) => ({
+    agentId: 'claude-code:' + '🚀'.repeat(250) + i, process: HANDLE, root: null, source: 'issuance',
+    live: 'alive', receivedAt: null, waited: true, unavailable: false,
+    waits: Array.from({ length: HOLD_LIMITS.waits }, () => ({ id: randomUUID(), process: HANDLE })),
+    observation: { revision: 1, configuration: text, refs: Array(HOLD_LIMITS.refs).fill(text), fenced: true,
+      load: 'busy', stopped: true, ended: false, discharged: false, continued: null, withheld: null, missing: null, root: null },
+  }));
+  let hold = await store.put(makeHold({ id: randomUUID(), openedAt: NOW, deadline: NOW + 50, expiresAt: NOW + 100,
+    exemption: null, host: HANDLE.host, snapshot: 'fixture', rows }));
+  for (let revision = 2; revision <= HOLD_LIMITS.log + 2; revision++) {
+    const [first, ...rest] = hold.rows;
+    hold = await store.put(updateHold(hold, NOW + revision, 'observe', { rows: [
+      { ...first, observation: { ...first.observation, revision } }, ...rest,
+    ] }));
+  }
+  assert.equal(hold.log.length, HOLD_LIMITS.log);
+  const seq = store.seq();
+  await assert.rejects(store.put(updateHold(hold, NOW + 51, 'entrant', { rows: [...hold.rows, rows[0]] })), { code: 'INVALID_ENTRY' });
+  assert.equal(store.seq(), seq);
+  const closed = await store.put(closeHold(hold, { at: NOW + 51, actor: LOCAL_ISSUER, reason: 'explicit', operationId: randomUUID() }, NOW + 51));
+  assert.equal(closed.state, 'closed');
+  assert.equal(closed.rows[0].waits.length, HOLD_LIMITS.waits);
+});

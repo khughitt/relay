@@ -2,6 +2,7 @@
 import { relayError, readJson } from '../interaction/support.js';
 import * as fs from 'node:fs/promises';
 import { join } from 'node:path';
+import { inboxVisible as publicEntry } from './public-entry.js';
 import { createAddressed } from './addressed.js';
 import { boundedQuestion } from '../routes/index.js';
 import { isCursor, checkSelection } from './inbox-selection.js';
@@ -15,8 +16,6 @@ import {validateOwner} from '../interaction/codex-contract.js';
 // the clock is applied to an entry before any write to it, and listeners hear each persisted
 // change after the store has it.
 const MODES = ['here', 'away'];
-/** @param {import('../types.js').Entry|null} entry */
-const publicEntry = (entry) => !L.isAddressed(entry);
 /** @param {{stateDir: string, clock?: () => number, io?: typeof fs, expectAnswers: typeof import("../routes/index.js").expectAnswers, onCommit?: (entry: import("../types.js").Entry) => void, addressedAdmission?: boolean,
  *  readAgents?: (timing?: import("../types.js").Deadline) => Promise<Record<string, import("../types.js").Agent>|null>,
  *  probeBindings?: import("./binding/index.js").ProbeBindings,
@@ -114,7 +113,7 @@ export async function openInbox({ stateDir, clock = Date.now, io = fs, expectAns
       const question = boundedQuestion(message);
       const duplicate=store.all().find(e=>e.kind==='question'&&e.question.body.native?.harness==='codex'&&question.body.native?.harness==='codex'&&e.question.body.native.callId===question.body.native.callId);
       if(duplicate&&duplicate.id!==question.id)return {entry:duplicate,error:{code:'ID_CONFLICT'}};
-      if (L.isAddressed(store.get(question.id))) return { entry: null, error: { code: 'ID_CONFLICT' } };
+      if (!publicEntry(store.get(question.id))) return { entry: null, error: { code: 'ID_CONFLICT' } };
       const existing = await current(question.id, now);
       if(existing?.kind==='question'&&route.connector&&!isDeepStrictEqual(existing.route.connector,route.connector))return {entry:existing,error:{code:'OWNER_CONFLICT'}};
       if (existing) return existing.kind === 'question' && isDeepStrictEqual(existing.question, question)
@@ -179,7 +178,7 @@ export async function openInbox({ stateDir, clock = Date.now, io = fs, expectAns
     }),
     /** @param {import("../types.js").NoticeMessage} message */
     notify: (message) => serial(async (now) => {
-      if (L.isAddressed(store.get(message.id))) return { entry: null, error: { code: 'ID_CONFLICT' } };
+      if (!publicEntry(store.get(message.id))) return { entry: null, error: { code: 'ID_CONFLICT' } };
       const existing = await current(message.id, now);
       if (existing) return existing.kind === 'notice' && isDeepStrictEqual(existing.notice, message)
         ? { entry: existing, error: null } : { entry: existing, error: { code: 'ID_CONFLICT' } };

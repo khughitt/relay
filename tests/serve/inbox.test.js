@@ -779,3 +779,27 @@ for (const changed of ['binding', 'second write']) {
     assert.equal(inbox.retained()[0].route.addressed.receivedAt, null);
   });
 }
+
+test('generic inbox paths cannot see or mutate a quiet-host hold', async (t) => {
+  const { p, open } = await setup(t);
+  const { loadStore } = await import('../../src/interaction/store.js');
+  const { makeHold } = await import('../../src/interaction/hold.js');
+  const { publicView } = await import('../../src/serve/public-entry.js');
+  const { store } = await loadStore(p.stateDir, { now: NOW });
+  const hold = await store.put(makeHold({
+    id: '73fc91e0-2c05-45a5-a048-1768fb18099b', openedAt: NOW, deadline: NOW + 50,
+    expiresAt: NOW + 100, exemption: null, host: HANDLE.host, snapshot: 'fixture', rows: [],
+  }));
+  const { inbox } = await open();
+  const events = [];
+  await inbox.watch(0, (event) => events.push(event));
+  assert.deepEqual(events, []);
+  assert.deepEqual((await inbox.snapshot({ since: 0 })).entries, []);
+  assert.equal(await inbox.fetch(hold.id), null);
+  assert.equal((await inbox.take(hold.id)).error.code, 'NOT_FOUND');
+  assert.equal((await inbox.seen(hold.id)).error.code, 'NOT_FOUND');
+  assert.equal((await ask(inbox, questionMessage({ id: hold.id }))).error.code, 'ID_CONFLICT');
+  assert.equal((await inbox.notify(noticeMessage({ id: hold.id }))).error.code, 'ID_CONFLICT');
+  assert.deepEqual(publicView({ entry: hold, entries: [hold] }), { entry: null, entries: [] });
+  assert.deepEqual(inbox.retained(), [hold]);
+});
