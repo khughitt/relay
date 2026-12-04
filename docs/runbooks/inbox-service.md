@@ -211,6 +211,21 @@ under that procedure. Preserve the registry and inbox data. Never sweep control 
 temporary files with a wildcard. Restart the unit and inspect its journal before
 restoring hook invocations.
 
+## Quiet-host verifier
+
+Set `RELAY_HOLD_VERIFIER` only in the service environment. It names the
+absolute path to HQ's executable and requires an executable file. The service
+refuses a new hold or extension when the setting is absent or the verifier
+cannot authorize it. Recovery, explicit closes and expiry use the persisted
+request and remain available during verifier loss.
+
+Keep the production setting unset during the current rollback window. The
+designated rollback reader quarantines quiet-host and addressed entries. Before
+any live writes, the rollback procedure needs a compatible reader or a closed
+rollback window, the inbox backup and tested restore, and authorization for
+activation. The [socket and verifier contract](../questions.md#quiet-host-socket-contract)
+describes the isolated fixture interface.
+
 ## Codex blocking question connector
 
 The four opt-in absolute paths are `RELAY_CODEX_BIN`, `RELAY_CODEX_HOME`,

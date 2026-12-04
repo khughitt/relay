@@ -213,6 +213,95 @@ The private socket trusts same-UID clients to apply that local identity
 check. Human inbox, native connector, joined-pair notice and HTTP routes
 exclude addressed entries, including point lookups and replay.
 
+## Quiet-host socket contract
+
+A `kind: "hold"`, `purpose: "quiet-host"` entry uses the inbox's durable
+sequence and a separate lifecycle revision. Ordinary inbox, phone and joined
+peer operations have no access to holds. Issuance records one registry snapshot
+identity. Later arrivals and replacement processes receive their own rows.
+A guard lookup reconciles its exact registry identity before returning a
+positive obligation.
+
+The `quiet-host.` socket prefix provides these operations over the ordinary
+request/response frame. Session actors use an exact `{agentId, process}`
+binding resolved by the CLI. Local user recovery uses `{kind: "local-user"}`
+from an outside CLI process with no native session hints. Like the other local
+inbox operations, Relay's private socket is available to clients trusted by
+the local user.
+
+| Operation | Fields | Authority |
+| --- | --- | --- |
+| `open` | `actor, id, deadline, expiresAt, exemption` | Local user and positive HQ authorization |
+| `extend` | `actor, id, operationId, revision, expiresAt` | Local user and positive HQ authorization |
+| `close` | `actor, id, operationId` | Local user or exact designated exempt session |
+| `lookup` | `agentId` | Local guard, response contains only request IDs and expiries |
+| `status` | `actor, id, verified?` | Local user and exact exempt session see aggregate status. A bound recipient sees its row. Verified reads require aggregate access. |
+| `watch` | `actor, id` | Aggregate access. Pushes use `type: "quiet-host.status"` and a `status` field. |
+| `received`, `check` | `actor, id` | Exact bound recipient |
+| `wait`, `detach` | `actor, id, attachmentId, process` | Exact bound recipient. After receiving a close, `detach` also takes its `releasedRevision`. |
+
+A wait attach returns `id`, `attachmentId`, `expiresAt`, `outcome`, and
+`close`. After a held reply the socket can receive `type: "quiet-host.closed"`
+with the same fields and the committed close. The acknowledgement records that
+the client received the close. Only HQ evidence can establish discharge or
+continuation. A disconnect preserves the attachment; clean detach or confirmed
+death removes it. Explicit close and expiry answer the same waits.
+
+The recorded verdict is current evidence since the service started. Verified
+status checks coverage and refreshes each row. An aggregate watch reconciles
+membership once per second and rechecks only busy or unfenced rows. Coverage
+is matched by harness name and status displays the shared-installer assumption,
+tested version, mode, configuration and gaps. Unknown liveness, uncovered
+routes and unavailable evidence remain visible. The exempt session's host-load
+checks judge the measurement itself.
+
+### HQ verifier
+
+The service sends one JSON object followed by a newline to the executable
+configured in `RELAY_HOLD_VERIFIER`. It allows four concurrent processes, one
+second per call and 64 KiB each for request and reply. A refused authorization
+prevents the write. Unavailable, invalid or uncorrelated responses give unknown.
+Each response echoes the full request in its `request` field. Relay fills in
+the immutable proposal, cohort member, wait handles and requested slots from
+its own state. Socket clients supply no evidence or executable paths.
+
+The following exchange authorizes an opening proposal.
+
+```json
+{"schema":1,"call":"authorize","id":"73fc91e0-2c05-45a5-a048-1768fb18099b","revision":0,"host":"test-host","purpose":"quiet-host","operationId":"73fc91e0-2c05-45a5-a048-1768fb18099b","issuer":{"kind":"local-user"},"deadline":1796414400000,"expiresAt":1796414460000,"exemption":null,"releaser":null}
+{"request":{"schema":1,"call":"authorize","id":"73fc91e0-2c05-45a5-a048-1768fb18099b","revision":0,"host":"test-host","purpose":"quiet-host","operationId":"73fc91e0-2c05-45a5-a048-1768fb18099b","issuer":{"kind":"local-user"},"deadline":1796414400000,"expiresAt":1796414460000,"exemption":null,"releaser":null},"authorized":true}
+```
+
+For `coverage`, the request has the same six context fields
+(`schema, call, id, revision, host, purpose`). The reply has `request` and
+`coverage`, as shown below.
+
+```json
+[{"harness":"codex","version":"fixture-1","mode":"interactive","configuration":"fixture","covered":true,"gaps":[]}]
+```
+
+For `observe`, the context is joined by `member` and `root` bindings,
+`waits` as attachment IDs and process handles, `slots`, and the current
+`evidenceRevision`. The reply has `request` and `observation`, as shown below.
+
+```json
+{"revision":2,"configuration":"fixture","refs":["test-worker-exited"],"fenced":true,"load":"drained","stopped":true,"ended":false,"discharged":false,"continued":null,"withheld":null,"missing":null,"root":null}
+```
+
+A `null` fence or load, or a `missing` reason, supplies incomplete evidence.
+After close the verifier's discharge and continuation observations use the
+close lifecycle revision. Active evidence fields stay sealed. A non-null
+`continued` is `prior-work` or `after-prompt`. A non-null `withheld` names
+an overlapping gate. Relay keeps the newest row evidence revision and
+discards conflicting or older replies and results for a replaced binding.
+
+Hold entries are bounded to 32 cohort and entrant rows, four waits per row,
+32 extension replays, sixteen log rows and 512 KiB serialized. Bindings use
+a 1536-byte representation limit and wait handles a 680-byte limit before
+attachment framing. Coverage admits sixteen harness records. Text observations
+and references use at most 256 UTF-8 bytes each, with four references per list.
+Inventory overflow remains visible and preserves capacity to close and detach.
+
 ## Peer runs
 
 A peer run joins two agent sessions on one task. It is a fold of notices in creation order, each entry's first log sequence (`src/peer/index.js`), with no store of its own. An entry's own `seq` moves when it is marked seen and orders nothing here. A run's notices carry `context.taskId` and the title `peer/1 <run uuid> <kind>`; all share the run's `expiresAt`, 7 days after it opens.

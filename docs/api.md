@@ -482,6 +482,28 @@ The extracted OpenCode plugin (`relay/opencode`) is installed by `relay install 
 
 Local tarball smoke tests cover package exports, portable JSON fixtures, the sole OpenCode plugin export, the pi extension's default export, the installed CLI, the packaged interaction schema (`schemas/interaction/message.schema.json`), and the shipped operator runbooks ([`inbox-service.md`](runbooks/inbox-service.md) and [`registry-lock-repair.md`](runbooks/registry-lock-repair.md)). Contributor release and probe procedures live in the repository at `docs/runbooks/release.md` and `docs/runbooks/answer-route-probes.md`.
 
+### Quiet-host holds
+
+The `relay quiet-host` commands use the private local service socket. Times are
+absolute UTC epoch milliseconds. Request, operation, and attachment IDs are UUIDs.
+
+| Command | Arguments and result |
+| --- | --- |
+| `open` | `ID --deadline MS --expires-at MS [--exemption FILE]`. Returns the committed opening revision, expiry and issuance snapshot. The optional JSON file contains `member` with `agentId` and `process`, a `reason`, and a boolean `releaser`. |
+| `extend` | `ID --revision N --expires-at MS [--operation-id UUID]`. The proposed expiry must be later than the current expiry. |
+| `close` | `ID [--operation-id UUID]`. Returns the saved close and its revision, including on replay. |
+| `lookup` | `AGENT-ID` such as `codex:thread-id`. Returns `state` and `obligations`. A guard refuses a start only for a positive unexpired obligation in a `known` reply. Both an empty known reply and an unknown reply permit the start. |
+| `status` | `ID [--verified]`. Reports the recorded state or verifies it with HQ. The result includes the acquisition deadline outcome, expiry, evidence coverage, and release progress. |
+| `watch` | `ID`. Streams the aggregate status as newline-delimited JSON. |
+| `received`, `check` | `ID`. A bound recipient records receipt or asks HQ to refresh its own row. |
+| `wait` | `ID [--slice-ms MS] [--attachment-id UUID]`. Waits on this request, retaining its attachment ID on reconnect. A slice returns `still held`, `released`, `cancelled` or service unavailable. The maximum slice is ten minutes. |
+
+Supply the same operation ID when retrying an extension. A successful wait
+reports release only from a correlated service close reply. If the service
+remains unavailable at the last known expiry, the wait reports that outcome
+and exits 1. The next guard lookup determines whether an extension applies.
+See [the quiet-host socket contract](questions.md#quiet-host-socket-contract).
+
 ## Error codes
 
 Errors are ordinary `Error` instances carrying `code` and optional internal `cause` (causes may retain OS errors internally but are not serialized into diagnostics).
