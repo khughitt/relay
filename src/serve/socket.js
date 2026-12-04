@@ -10,7 +10,7 @@ import { isUuid, validateMessage } from '../interaction/message.js';
 import { lineReader } from './lines.js';
 import {publicView} from './public-entry.js';
 import { checkSocketPath } from './socket-path.js';
-/** @typedef {import("node:net").Socket & {waiting: Map<string, Owner>, watching?: boolean, unwatch?: () => void}} ServiceSocket */
+/** @typedef {import("node:net").Socket & {waiting: Map<string, Owner>, barrier?: Promise<void>, watching?: boolean, unwatch?: () => void}} ServiceSocket */
 /** @typedef {{socket: ServiceSocket, previous: Owner|null|undefined, accepted: boolean, refused: boolean}} Owner */
 // relay serve's local socket (docs/questions.md, "Local socket protocol"). A connection that asked a question is that
 // question's waiter: it receives a state line on every transition, and its close is the asker's
@@ -179,16 +179,27 @@ export async function serveSocket({ inbox, socketPath, processOps, reattachMs = 
     }
     const reqId = req.reqId ?? null, handler = typeof req.op === 'string' && Object.hasOwn(handlers, req.op) ? handlers[req.op] : null;
     if (!handler) return send(socket, { reqId, ok: false, error: { code: 'UNKNOWN_OP', message: `unknown op ${JSON.stringify(req.op)}` } });
-    try {
-      const { error, ...result } = /** @type {{error?: import("../types.js").Refusal, entry?: import("../types.js").Entry|null} & Record<string, unknown>} */ (await handler(req, socket));
-      const addressed = req.op.startsWith('agent.');
-      if (!error) return send(socket, { reqId, ok: true, ...result }, addressed);
-      const { code, message, ...detail } = error;
-      return send(socket, { reqId, ok: false, error: { code, message: message ?? code }, entry: result.entry ?? null, ...detail }, addressed);
-    } catch (caught) { const error = /** @type {import('../types.js').Failure} */ (caught);
-      if (!error.code) report(error);
-      return send(socket, { reqId, ok: false, error: { code: error.code ?? 'INTERNAL', message: error.code ? error.message : 'internal error' } });
-    }
+    const addressed = req.op.startsWith('agent.');
+    const respond = async () => {
+      try {
+        const { error, ...result } = /** @type {{error?: import("../types.js").Refusal, entry?: import("../types.js").Entry|null} & Record<string, unknown>} */ (await handler(req, socket));
+        if (!error) return send(socket, { reqId, ok: true, ...result }, addressed);
+        const { code, message, ...detail } = error;
+        return send(socket, { reqId, ok: false, error: { code, message: message ?? code }, entry: result.entry ?? null, ...detail }, addressed);
+      } catch (caught) { const error = /** @type {import('../types.js').Failure} */ (caught);
+        if (!error.code) report(error);
+        return send(socket, { reqId, ok: false, error: { code: error.code ?? 'INTERNAL', message: error.code ? error.message : 'internal error' } });
+      }
+    };
+    // Public operations enter the inbox queue on dispatch (ask also reserves its waiter).
+    // An addressed operation can yield for evidence first. Later lines on this socket
+    // must wait for that operation before entering either path.
+    const run = socket.barrier ? socket.barrier.then(respond) : respond();
+    if (addressed) {
+      socket.barrier = run;
+      try { await run; }
+      finally { if (socket.barrier === run) delete socket.barrier; }
+    } else await run;
   }
   const server = net.createServer((rawSocket) => {
     const socket = /** @type {ServiceSocket} */ (rawSocket);
@@ -196,7 +207,8 @@ export async function serveSocket({ inbox, socketPath, processOps, reattachMs = 
     socket.on('error', () => {}); // always followed by close
     lineReader(socket, (line) => {
       if (closing) return;
-      const run = handle(socket, line); pending.add(run);
+      const run = handle(socket, line);
+      pending.add(run);
       run.finally(() => pending.delete(run));
     });
     socket.on('close', () => {

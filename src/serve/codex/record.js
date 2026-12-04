@@ -1,4 +1,5 @@
 // @ts-check
+import {parseAnswers} from '../../interaction/codex-contract.js';
 import {createHash} from 'node:crypto';
 import {openSync,closeSync,readSync,lstatSync,fstatSync,realpathSync,constants} from 'node:fs';
 import {resolve,relative,isAbsolute,dirname} from 'node:path';
@@ -90,16 +91,6 @@ export async function findProvenance(record,itemId,{waitMs=5000,pollMs=100,signa
   const left=deadline-now();if(left<=0)return 'unidentified';
   const ms=Math.min(pollMs,left);if(sleep)await sleep(ms);else await pause(ms,undefined,{signal});
  }
-}
-/** @param {unknown} text */
-export function parseAnswers(text) {
- if(typeof text!=='string')return null;
-
- let value;try{value=JSON.parse(text)}catch{return null}
- /** @param {unknown} v @returns {v is Record<string,any>} */
- const object=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
- if(!object(value)||Object.keys(value).length!==1||!object(value.answers)||Object.values(value.answers).some(v=>!object(v)||Object.keys(v).length!==1||!Array.isArray(v.answers)||v.answers.some((/** @type {unknown} */ a)=>typeof a!=='string')))return null;
- return value;
 }
 /** @param {any} record @param {string} itemId @param {unknown} savedAnswers */
 export function matchReceipt(record,itemId,savedAnswers) {

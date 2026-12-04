@@ -6,6 +6,7 @@ import { readSnapshot } from '../bus/transaction.js';
 import { ensurePrivateDir, relayError } from '../interaction/support.js';
 import * as fs from 'node:fs/promises';
 import { expectAnswers } from '../routes/index.js';
+import { bindingProbes } from './binding-probes.js';
 import { openInbox } from './inbox.js';
 import { serveSocket } from './socket.js';
 import { checkSocketPath, servePaths } from './socket-path.js';
@@ -15,8 +16,9 @@ import {validateEvidence} from './codex/evidence.js';
 import {openCodexConnector} from './codex/connector.js';
 const DAY_MS = 24 * 3600 * 1000;
 /** @param {{env?: NodeJS.ProcessEnv, signal?: AbortSignal, io?: typeof fs, clock?: () => number, processOps?: import("../types.js").ProcessOps, log?: (line: string) => void, onCommit?: (entry: import("../types.js").Entry) => void, reattachMs?: number, ready?: (info: {socketPath: string, httpPort: number|null}) => void}} [options] */
-export async function runServe({ env = process.env, signal, io = fs, clock = Date.now, processOps = createProcessOps(),
+export async function runServe({ env = process.env, signal, io = fs, clock = Date.now, processOps: injectedOps,
   log = (line) => process.stderr.write(`relay serve: ${line}\n`), onCommit = () => {}, reattachMs = 10000, ready = () => {} } = {}) {
+  const processOps = injectedOps ?? createProcessOps();
   const config = serveConfig(env);
   const registryPaths = paths(env), { stateDir } = registryPaths, sp = servePaths(stateDir);
   checkSocketPath(sp.socketPath); // before the lock, the inbox, or a Codex connection
@@ -36,7 +38,8 @@ export async function runServe({ env = process.env, signal, io = fs, clock = Dat
       const at = inbox.nextDeadline();
       if (at !== null) timer = setTimeout(() => (/** @type {import("../types.js").Inbox} */ (inbox)).sweep().then(arm, report), Math.min(Math.max(0, at - clock()), 2 ** 31 - 1));
     };
-    const opened = await openInbox({ stateDir, io, clock, expectAnswers, processOps, addressedAdmission: config.addressedAdmission,
+    const bindings = bindingProbes(registryPaths);
+    const opened = await openInbox({ stateDir, io, clock, expectAnswers, processOps, probeBindings: injectedOps ? undefined : bindings.probe, addressedAdmission: config.addressedAdmission,
       readAgents: async (timing) => (await readSnapshot({ paths: registryPaths, ...timing }))?.agents ?? null,
       onCommit: (entry) => { onCommit(entry); queueMicrotask(arm); } });
     inbox = opened.inbox;
@@ -63,6 +66,7 @@ export async function runServe({ env = process.env, signal, io = fs, clock = Dat
       stopping = true; clearTimeout(timer); clearInterval(daily);
       signal?.removeEventListener('abort', /** @type {() => void} */ (onAbort));
       const cleaned=await Promise.allSettled([codex?.close(),web?.close(),socket?.close()]);
+      await bindings.close();
       await inbox.idle();
       if(cleaned.some(result=>result.status==='rejected'))throw relayError('CLEANUP_FAILED','service cleanup failed');
     }

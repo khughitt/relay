@@ -689,3 +689,28 @@ test('an addressed watch cannot read new entries after that process changes sess
   assert.equal(await closed, true);
   assert.deepEqual(pushes.map((e) => e.entry.state), ['pending']);
 });
+
+test('a stalled addressed submit preserves its socket order and leaves other sockets free', async (t) => {
+  const now = Date.now();
+  const { q, sender, recipient } = addressedQuestion({ createdAt: now, body: { expiresAt: now + 60_000 } });
+  const started = Promise.withResolvers(), release = Promise.withResolvers();
+  const { client, socketPath } = await setup(t, { addressedAdmission: true,
+    readAgents: async () => { started.resolve(); await release.promise; return addressedRegistry(sender, recipient); },
+    processOps: { probe: () => ({ status: 'alive' }) },
+  });
+  const other = await connectSocket(socketPath);
+  t.after(() => other.close());
+  const submit = client.request('agent.submit', { actor: sender, recipient, message: q });
+  const receive = client.request('agent.receive', { actor: recipient, id: q.id, revision: 'r1' });
+  const status = client.request('agent.status', { actor: sender, id: q.id });
+  await started.promise;
+  try {
+    let snapshot;
+    other.request('list').then(reply => { snapshot = reply; });
+    await until(() => snapshot, { timeoutMs: 1500, what: 'a public list during the stalled lookup' });
+    assert.equal(snapshot.ok, true);
+  } finally { release.resolve(); }
+  assert.equal((await submit).ok, true);
+  assert.equal((await receive).ok, true);
+  assert.ok((await status).entry.route.addressed.receivedAt);
+});

@@ -4,7 +4,10 @@ import * as fs from 'node:fs/promises';
 import { join } from 'node:path';
 import { validateEntry } from '../src/interaction/lifecycle.js';
 import { RETENTION_MS } from '../src/interaction/store.js';
-import { tempState } from './helpers/fixture.js';
+import { bindingProbes } from '../src/serve/binding-probes.js';
+import { applyEvent } from '../src/bus/transaction.js';
+import { normalizeEvent } from '../src/adapters/index.js';
+import { tempState, localObservation } from './helpers/fixture.js';
 import { openInbox } from '../src/serve/inbox.js';
 import { CONFIRM_WINDOW_MS } from '../src/interaction/lifecycle.js';
 import { questionMessage, answerMessage, deferMessage, noticeMessage, withdrawalMessage, HANDLE, NOW, addressedQuestion, addressedAnswer, addressedRegistry } from './helpers/interaction.js';
@@ -677,4 +680,46 @@ test('addressed withdrawal and answer serialize in both orders and the winner su
   }
   ({ inbox } = await open());
   for (const saved of outcomes) assert.deepEqual((await inbox.addressed.status(sender, saved.id)).entry, saved);
+});
+
+test('a receipt rechecks entry and binding after a competing withdrawal', async t => {
+  const p = await tempState(t);
+  const { sender, recipient, q } = addressedQuestion();
+  let rows = addressedRegistry(sender, recipient);
+  const probing = Promise.withResolvers(), resume = Promise.withResolvers();
+  let stall = false;
+  const { inbox } = await openInbox({ stateDir: p.stateDir, clock: () => NOW, addressedAdmission: true,
+    readAgents: async () => {
+      const observed = rows;
+      if (stall) { stall = false; probing.resolve(); await resume.promise; }
+      return observed;
+    },
+    processOps: { probe: () => ({ status: 'alive' }) },
+  });
+  await inbox.addressed.submit(sender, recipient, q);
+  stall = true;
+  const receipt = inbox.addressed.receive(recipient, q.id, 'r1');
+  await probing.promise;
+  try {
+    assert.equal((await inbox.addressed.withdraw(sender, q.id)).entry.state, 'withdrawn');
+    rows = addressedRegistry(sender);
+  } finally { resume.resolve(); }
+  await assert.rejects(receipt, { code: 'BINDING_UNCONFIRMED' });
+  const { entry } = await inbox.addressed.status(sender, q.id);
+  assert.equal(entry.state, 'withdrawn');
+  assert.equal(entry.route.addressed.receivedAt, null);
+  assert.equal((await inbox.addressed.get(recipient, addressedQuestion().q.id)).error.code, 'NOT_FOUND');
+});
+
+test('the service probe worker checks the live process against the current registry', async t => {
+  const p = await tempState(t);
+  const event = normalizeEvent('codex', 'SessionStart', JSON.stringify({ session_id: 'inbox', cwd: p.stateDir }));
+  const { snapshot } = await applyEvent(event, localObservation(p));
+  const actor = { agentId: event.agentId, process: snapshot.agents[event.agentId].process };
+  const bindings = bindingProbes(p);
+  try {
+    assert.deepEqual(await bindings.probe([actor]), ['alive']);
+    await fs.unlink(p.agentsPath);
+    assert.deepEqual(await bindings.probe([actor]), ['unknown']);
+  } finally { await bindings.close(); }
 });

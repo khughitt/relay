@@ -173,7 +173,9 @@ registry handle. `agent.submit` also takes `recipient: {agentId, process}`
 and a question `message`. The service confirms both bindings against its
 registry and process evidence. Identical submissions replay the stored entry.
 An ID collision returns a conflict without exposing the occupying entry.
-A replacement must preserve both bindings.
+A replacement must preserve both bindings. Pipelined requests on the same
+socket wait for the preceding addressed operation. Other clients can read or
+update the human inbox while binding checks run.
 
 | Operation | Inputs beyond `actor` | Caller |
 | --- | --- | --- |

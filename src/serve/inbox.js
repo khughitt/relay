@@ -2,58 +2,27 @@
 import { relayError, readJson } from '../interaction/support.js';
 import * as fs from 'node:fs/promises';
 import { join } from 'node:path';
-import { randomUUID } from 'node:crypto';
-import { ADDRESS_BATCH, bindingStatus, monotonicMs, requireBinding } from '../identity/addressed.js';
+import { createAddressed } from './addressed.js';
+import { boundedQuestion } from '../routes/index.js';
+import { isCursor, checkSelection } from './inbox-selection.js';
+import { checkBindings } from './binding-check.js';
 import { createProcessOps } from '../bus/proc.js';
-import { checkAddressedQuestion } from '../interaction/message.js';
 import { isDeepStrictEqual } from 'node:util';
 import { loadStore, writeDurable } from '../interaction/store.js';
 import * as L from '../interaction/lifecycle.js';
-import { expiryLimit } from '../routes/index.js';
-import {validateOwner} from './codex/owner.js';
-// The service's inbox (docs/questions.md, "Lifecycle" and "HTTP protocol and guard"): every operation runs one at a time on a promise chain,
+import {validateOwner} from '../interaction/codex-contract.js';
+// The service's inbox (docs/questions.md, "Lifecycle" and "HTTP protocol and guard"): mutations run one at a time,
 // the clock is applied to an entry before any write to it, and listeners hear each persisted
 // change after the store has it.
 const MODES = ['here', 'away'];
-/** @typedef {import('../types.js').PeerMember} Member */
-/** @typedef {import('../types.js').AddressedActor} Actor */
-/** @typedef {import('../types.js').AddressedEntry} AddressedEntry */
 /** @param {import('../types.js').Entry|null} entry */
 const publicEntry = (entry) => !L.isAddressed(entry);
-/** @param {import('../types.js').Entry|null} entry @param {Member} recipient */
-const addressedTo = (entry, recipient) => L.isAddressed(entry) && isDeepStrictEqual(entry.route.addressed.recipient, recipient);
-const notFound = () => ({ entry: null, error: { code: 'NOT_FOUND' } });
-/** @param {AddressedEntry} entry */
-function routeEvidence(entry) {
-  const { recipient, attemptedAt, receivedAt } = entry.route.addressed;
-  const candidate = recipient.agentId.startsWith('claude-code:');
-  const disposition = entry.state === 'expired' ? 'expired; first boundary unknown'
-    : !candidate ? 'unsupported'
-    : attemptedAt === null ? 'route unconfirmed' : 'delivery attempted, display unconfirmed';
-  return { disposition, manualCoordination: receivedAt === null && entry.state === 'pending' };
-}
-// docs/questions.md ("Local socket protocol"): an asker's own expiry is lowered to createdAt plus its route's maximum. The clamp
-// depends on the message alone, so an identical resend clamps to the stored question and reattaches.
-/** @param {import("../types.js").QuestionMessage} message */
-function bounded(message) {
-  const latest = message.createdAt + expiryLimit(message);
-  return message.body.expiresAt <= latest ? message : { ...message, body: { ...message.body, expiresAt: latest } };
-}
-// A cursor or state filter a client sends is refused when invalid, never widened to everything.
-const ENTRY_STATES = Object.freeze([...new Set([...L.QUESTION_STATES, 'active', 'expired'])]);
-/** @param {number} v */
-const isCursor = (v) => Number.isSafeInteger(v) && v >= 0;
-/** @param {{since?: number, states?: string[]}} selection */
-function checkSelection({ since, states }) {
-  if (since !== undefined && !isCursor(since)) throw relayError('INVALID_INPUT', 'since must be a nonnegative sequence');
-  if (states !== undefined && !(Array.isArray(states) && states.every((state) => ENTRY_STATES.includes(state)))) {
-    throw relayError('INVALID_INPUT', `states must be an array of entry states (${ENTRY_STATES.join(', ')})`);
-  }
-}
 /** @param {{stateDir: string, clock?: () => number, io?: typeof fs, expectAnswers: typeof import("../routes/index.js").expectAnswers, onCommit?: (entry: import("../types.js").Entry) => void, addressedAdmission?: boolean,
  *  readAgents?: (timing?: import("../types.js").Deadline) => Promise<Record<string, import("../types.js").Agent>|null>,
+ *  probeBindings?: import("./binding-check.js").ProbeBindings,
  *  processOps?: Pick<import("../types.js").ProcessOps,'probe'>}} options */
-export async function openInbox({ stateDir, clock = Date.now, io = fs, expectAnswers, onCommit = () => {}, addressedAdmission = false, readAgents = async () => null, processOps = createProcessOps() }) {
+export async function openInbox({ stateDir, clock = Date.now, io = fs, expectAnswers, onCommit = () => {}, addressedAdmission = false, readAgents = async () => null, processOps = createProcessOps(),
+  probeBindings = checkBindings(readAgents, processOps) }) {
   const { store, rejected } = await loadStore(stateDir, { io, now: clock() });
   const presencePath = join(stateDir, 'presence.json');
   const saved = await readJson(presencePath, { io });
@@ -69,12 +38,25 @@ export async function openInbox({ stateDir, clock = Date.now, io = fs, expectAns
   const halted = Promise.withResolvers();
   /** @type {Promise<unknown>} */
   let chain = Promise.resolve();
+  let queued = 0;
   /** @template T @param {(now: number) => T|Promise<T>} fn @returns {Promise<T>} */
   const serial = (fn) => {
+    queued++;
     const run = chain.then(() => { if (failure) throw failure; return fn(clock()); });
-    chain = run.catch(() => {});
+    chain = run.then(() => { queued--; }, () => { queued--; });
     return run;
   };
+  // Never park binding evidence behind a queued write. If the queue is occupied
+  // when the probe finishes, drain it and collect new evidence before admission.
+  /** @template P,T @param {()=>Promise<P>} probe @param {(proof:P,now:number)=>T|Promise<T>} apply */
+  async function probed(probe, apply) {
+    for (;;) {
+      while (queued) await chain;
+      if (failure) throw failure;
+      const proof = await probe();
+      if (!queued) return serial(now => apply(proof, now));
+    }
+  }
   /** @template T @param {() => Promise<T>} write */
   async function persist(write) {
     try { return await write(); }
@@ -119,7 +101,7 @@ export async function openInbox({ stateDir, clock = Date.now, io = fs, expectAns
       const detached = message.body.native === null;
       if (detached && (waiter !== null || handback !== false || message.from.kind !== 'agent' || message.to.kind !== 'user'
         || message.createdAt > now + 1000)) throw relayError('INVALID_MESSAGE', 'detached ask requires an agent sender, user recipient, null waiter, false handback, and createdAt no more than one second ahead');
-      const question = bounded(message);
+      const question = boundedQuestion(message);
       const duplicate=store.all().find(e=>e.kind==='question'&&e.question.body.native?.harness==='codex'&&question.body.native?.harness==='codex'&&e.question.body.native.callId===question.body.native.callId);
       if(duplicate&&duplicate.id!==question.id)return {entry:duplicate,error:{code:'ID_CONFLICT'}};
       if (L.isAddressed(store.get(question.id))) return { entry: null, error: { code: 'ID_CONFLICT' } };
@@ -141,133 +123,8 @@ export async function openInbox({ stateDir, clock = Date.now, io = fs, expectAns
       for (const e of [n, w]) { onCommit(e); publish({ type: 'entry', entry: e }); }
       return { entry: n, error: null };
     });
-  /** @param {import('../types.js').Deadline} [timing] */
-  async function registry(timing) {
-    try { return await readAgents(timing); } catch { return null; }
-  }
-  /** @param {AddressedEntry} entry @param {Record<string,import('../types.js').Agent>|null} rows */
-  function statusView(entry, rows) {
-    const { sender, recipient } = entry.route.addressed;
-    const state = bindingStatus(sender, rows, processOps);
-    return { entry, routeEvidence: routeEvidence(entry), bindings: {
-      sender: state === 'gone' || state === 'replaced' ? `sender ${state}` : state,
-      recipient: bindingStatus(recipient, rows, processOps),
-    } };
-  }
-  /** @param {Member} member */
-  async function currentBinding(member) {
-    const rows = await registry();
-    requireBinding(member, rows, processOps);
-    return rows;
-  }
-  /** @param {Actor} actor @param {string} id @param {'sender'|'recipient'} role
-   * @param {(entry:AddressedEntry, now:number) => import('../types.js').Result} [mutate] */
-  const addressedOn = (actor, id, role, mutate) => serial(async () => {
-    const saved = store.get(id);
-    if (!L.isAddressed(saved) || ('kind' in actor ? role !== 'sender' : !isDeepStrictEqual(actor, saved.route.addressed[role]))) return notFound();
-    const rows = 'kind' in actor ? await registry() : await currentBinding(actor);
-    const now = clock();
-    const e = await current(id, now, L.isAddressed);
-    if (!L.isAddressed(e)) return notFound();
-    const result = mutate ? await commit(mutate(e, now)) : { entry: e, error: null };
-    return { ...statusView(/** @type {AddressedEntry} */ (result.entry), rows), error: result.error };
-  });
-  const addressed = {
-    /** @param {Member} sender @param {Member} recipient @param {import('../types.js').QuestionMessage} message */
-    submit: (sender, recipient, message) => serial(async () => {
-      if (!addressedAdmission) throw relayError('ADMISSION_DISABLED', 'addressed question admission is disabled');
-      const rows = await currentBinding(sender);
-      requireBinding(recipient, rows, processOps);
-      const now = clock();
-      if (message.createdAt > now + 1000) throw relayError('INVALID_MESSAGE', 'question createdAt is more than one second ahead');
-      checkAddressedQuestion(message, sender.agentId, recipient.agentId);
-      const question = bounded(message);
-      const newEntry = L.createAddressedEntry(question, sender, recipient, now);
-      const route = newEntry.route.addressed;
-      const saved = store.get(question.id);
-      if (saved) {
-        if (!L.isAddressed(saved) || !L.sameAddressedParties(saved.route.addressed, route) || !isDeepStrictEqual(saved.question, question)) {
-          return { entry: null, error: { code: 'ID_CONFLICT' } };
-        }
-        const currentEntry = (await commit(L.applyClock(saved, now))).entry;
-        return { ...statusView(/** @type {AddressedEntry} */ (currentEntry), rows), error: null };
-      }
-      const entry = L.applyClock(newEntry, now).entry;
-      const x = question.body.supersedes;
-      if (x === null) {
-        const result = await commit({ entry, changed: true, error: null });
-        return { ...statusView(/** @type {AddressedEntry} */ (result.entry), rows), error: result.error };
-      }
-      const previous = store.get(x);
-      if (!L.isAddressed(previous) || !L.sameAddressedParties(previous.route.addressed, route)) {
-        return { entry: null, error: { code: 'NOT_SUPERSEDABLE' } };
-      }
-      const predecessor = await current(x, now, L.isAddressed);
-      const refusal = L.checkSupersede(predecessor, question, route);
-      if (refusal || entry.state === 'expired') return { entry: null, error: refusal ?? { code: 'EXPIRED' } };
-      const [n, w] = await persist(() => store.supersede(entry, L.applySuperseded(/** @type {AddressedEntry} */ (predecessor), entry.id, now).entry));
-      for (const changed of [n, w]) { onCommit(changed); publish({ type: 'entry', entry: changed }); }
-      return { ...statusView(/** @type {AddressedEntry} */ (n), rows), error: null };
-    }),
-    /** @param {Actor} actor @param {string} id */
-    status: (actor, id) => addressedOn(actor, id, 'sender'),
-    /** @param {Member} actor @param {string} id */
-    get: (actor, id) => addressedOn(actor, id, 'recipient'),
-    /** @param {Member} actor @param {string} id @param {string|null} revision */
-    receive: (actor, id, revision) => addressedOn(actor, id, 'recipient', (e, now) => L.applyAddressedReceipt(e, revision, now)),
-    /** @param {Member} actor @param {import('../types.js').AnswerMessage} message */
-    answer: (actor, message) => addressedOn(actor, message.correlationId, 'recipient', (e, now) => L.applyAnswer(e, message, now)),
-    /** @param {Actor} actor @param {string} id */
-    withdraw: (actor, id) => addressedOn(actor, id, 'sender', (e, now) => {
-      const from = 'kind' in actor ? /** @type {const} */ ({ kind: 'user' }) : e.question.from;
-      return L.applyWithdraw(e, { schema: 1, id: randomUUID(), kind: 'withdrawal', correlationId: id, from, to: e.question.to,
-        createdAt: now, context: e.question.context, body: { reason: from.kind === 'user' ? 'user' : 'asker' } }, now);
-    }),
-    /** @param {Actor} actor @param {string} id */
-    take: (actor, id) => addressedOn(actor, id, 'sender', (e, now) => L.applyTake(e, now, 'kind' in actor ? { kind: 'user' } : e.question.from)),
-    /** @param {Member} actor @param {{since?:number,states?:string[]}} selection */
-    list: (actor, selection) => serial(async () => {
-      checkSelection(selection);
-      await currentBinding(actor);
-      return { seq: store.seq(), entries: list(selection, (e) => addressedTo(e, actor)) };
-    }),
-    /** @param {Member} actor @param {number} since @param {(event:import('../types.js').InboxEvent)=>void} fn @param {()=>void} lost */
-    watch: (actor, since, fn, lost) => serial(async () => {
-      await currentBinding(actor);
-      let active = true, delivery = Promise.resolve();
-      const unsubscribe = () => { active = false; registered.unsubscribe(); };
-      const registered = watchEntries(since, fn, (e) => addressedTo(e, actor), (event) => {
-        delivery = delivery.then(async () => {
-          if (!active) return;
-          await currentBinding(actor);
-          if (active) fn(event);
-        }).catch(() => { if (active) { unsubscribe(); lost(); } });
-      });
-      return { seq: registered.seq, unsubscribe };
-    }),
-    /** @param {Member} actor @param {number} deadline */
-    attempt: (actor, deadline) => serial(async () => {
-      /** @type {import('../types.js').AddressedPrompt[]} */
-      const requests = [];
-      if (!actor.agentId.startsWith('claude-code:') || monotonicMs() >= deadline) return { requests };
-      const timing = { clock: monotonicMs, deadline };
-      const rows = await registry(timing);
-      if (monotonicMs() >= deadline) return { requests };
-      requireBinding(actor, rows, processOps, timing);
-      for (const e of store.all()) {
-        if (requests.length === ADDRESS_BATCH || monotonicMs() >= deadline) break;
-        if (!L.isAddressed(e) || !addressedTo(e, actor) || e.state !== 'pending' || e.route.addressed.receivedAt !== null) continue;
-        const sender = e.route.addressed.sender;
-        if (['gone', 'replaced'].includes(bindingStatus(sender, rows, processOps, timing))) continue;
-        if (monotonicMs() >= deadline) break;
-        const attempt = L.applyAddressedAttempt(e, clock());
-        if (!attempt.changed) continue;
-        await commit(attempt);
-        requests.push({ id: e.id, sender: sender.agentId });
-      }
-      return { requests };
-    }),
-  };
+  const addressed = createAddressed({ store, probed, current, commit, persist, list, watchEntries, onCommit, publish },
+    { addressedAdmission, probeBindings });
   /** @param {string} id */
   const get = (id) => { const entry = store.get(id); return publicEntry(entry) ? entry : null; };
   const inbox = {

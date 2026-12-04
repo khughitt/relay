@@ -5,10 +5,11 @@ import {setTimeout as pause} from 'node:timers/promises';
 import {connectRpc} from './rpc.js';
 import {daemonIdentity} from './identity.js';
 import {validateInitialize} from './evidence.js';
-import {findProvenance,parseAnswers,callSettled} from './record.js';
+import {findProvenance,callSettled} from './record.js';
 import {createReceiptReaders} from './receipts.js';
 import {createRequestDelivery} from './delivery.js';
-import {toQuestion,callId,nativeAnswers} from '../../routes/codex.js';
+import {callId,nativeAnswers,parseAnswers} from '../../interaction/codex-contract.js';
+import {toQuestion} from '../../routes/codex.js';
 
 /** @param {unknown} id @returns {id is string} */
 const validId=id=>typeof id==='string'&&id.length>0&&Buffer.byteLength(id)<=256;
