@@ -1,22 +1,20 @@
 // @ts-check
 // The addressed question CLI binds each operation to its invoking session.
-import { readFile } from 'node:fs/promises';
 import { relayError } from '../protocol.js';
 import { isUuid, validateMessage } from '../interaction/message.js';
 import { requireBinding, validateMember } from '../identity/addressed.js';
-import { connectSocket } from '../serve/client.js';
+import { readCliInput, resolveActor, unwrapReply, withSocket } from './session.js';
+import { createProcessOps } from '../bus/proc.js';
+import { readSnapshot } from '../bus/transaction.js';
+import { paths } from '../bus/paths.js';
+import { servePaths } from '../serve/socket-path.js';
 
 /** @param {string} message */
 const usage = (message) => relayError('USAGE', message);
 
 /** @param {string} file @param {NodeJS.ReadableStream} stdin */
 async function inputMessage(file, stdin) {
-  let text;
-  if (file === '-') {
-    const chunks = [];
-    for await (const chunk of stdin) chunks.push(Buffer.from(chunk));
-    text = Buffer.concat(chunks).toString('utf8');
-  } else text = await readFile(file, 'utf8');
+  const text = await readCliInput(file, 'message', stdin);
   let decoded;
   try { decoded = JSON.parse(text); }
   catch { throw relayError('INVALID_MESSAGE', 'message file is not JSON'); }
@@ -34,6 +32,9 @@ export async function runAddressed({ action, args, file, revision, since, socket
     action = args[0]; args = args.slice(1);
     if (!['status', 'withdraw', 'take'].includes(action)) throw usage('addressed recover needs status, withdraw or take');
   }
+  const actions = /** @type {const} */ (['submit', 'status', 'withdraw', 'take', 'get', 'receive', 'answer', 'list', 'watch']);
+  const operation = actions.find((candidate) => candidate === action);
+  if (operation === undefined) throw usage('unknown addressed operation');
   const messageAction = action === 'submit' || action === 'answer';
   const listing = action === 'list' || action === 'watch';
   const [id] = args;
@@ -43,21 +44,20 @@ export async function runAddressed({ action, args, file, revision, since, socket
   }
   if (since !== undefined && (!/^\d+$/.test(since) || !Number.isSafeInteger(Number(since)))) throw usage('--since must be a nonnegative safe integer');
   const message = messageAction ? await inputMessage(/** @type {string} */ (file), stdin) : null;
-  const who = await whoami();
-  if (who.status === 'unresolved') throw relayError(who.code, who.message);
-  /** @type {import('../types.js').AddressedActor} */
-  let actor;
-  if (recover) {
-    if (who.status !== 'outside' || who.nativeSession) throw relayError('NO_SESSION', 'recover must run from a local terminal outside any agent session');
-    actor = { kind: 'local-user' };
-  } else {
-    if (who.status !== 'resolved') throw relayError('NO_SESSION', `addressed ${action} must run inside the addressed agent session`);
-    if (who.agent.scope === 'worker') throw relayError('WORKER_SESSION', 'a worker cannot act as its root session');
-    actor = validateMember({ agentId: who.agent.id, process: who.agent.process });
+  if (action === 'submit' && (message?.kind !== 'question' || message.to.kind !== 'agent')) {
+    throw relayError('INVALID_MESSAGE', 'submit needs an agent-addressed question');
   }
-  const conn = await connectSocket(socketPath);
-  try {
-    if (action === 'watch') {
+  if (action === 'answer' && message?.kind !== 'answer') throw relayError('INVALID_MESSAGE', 'answer needs an answer message');
+
+  const who = await whoami();
+  if (recover && who.status !== 'unresolved' && (who.status !== 'outside' || who.nativeSession)) {
+    throw relayError('NO_SESSION', 'recover must run from a local terminal outside any agent session');
+  }
+  const agent = resolveActor(who, { allowUser: recover, allowWorker: false, command: `addressed ${action}` });
+  const actor = agent === null ? { kind: /** @type {const} */ ('local-user') }
+    : validateMember({ agentId: agent.id, process: agent.process });
+  return withSocket(socketPath, async (conn) => {
+    if (operation === 'watch') {
       let lastEmitted = since === undefined ? 0 : Number(since);
       let output = Promise.resolve();
       /** @type {unknown} */
@@ -71,8 +71,7 @@ export async function runAddressed({ action, args, file, revision, since, socket
         }).catch((error) => { outputError = error; conn.close(); });
       });
       try {
-        const ready = await conn.request('agent.watch', { actor, since: lastEmitted });
-        if (!ready.ok) throw relayError(ready.error.code, ready.error.message);
+        unwrapReply(await conn.request('agent.watch', { actor, since: lastEmitted }));
         await conn.closed;
         await output;
         if (outputError) throw outputError;
@@ -81,8 +80,7 @@ export async function runAddressed({ action, args, file, revision, since, socket
     }
     /** @type {Record<string,unknown>} */
     let fields = { actor, id };
-    if (action === 'submit') {
-      if (message?.kind !== 'question' || message.to.kind !== 'agent') throw relayError('INVALID_MESSAGE', 'submit needs an agent-addressed question');
+    if (message?.kind === 'question' && message.to.kind === 'agent') {
       const rows = await readAgents();
       const row = rows?.[message.to.agentId];
       if (!row?.process) throw relayError('BINDING_UNCONFIRMED', 'recipient has no registered process handle');
@@ -90,15 +88,22 @@ export async function runAddressed({ action, args, file, revision, since, socket
       requireBinding(recipient, rows, processOps);
       fields = { actor, recipient, message };
     }
-    if (action === 'answer') {
-      if (message?.kind !== 'answer') throw relayError('INVALID_MESSAGE', 'answer needs an answer message');
-      fields = { actor, message };
-    }
+    if (message?.kind === 'answer') fields = { actor, message };
     if (action === 'receive') fields.revision = revision ?? null;
     if (action === 'list') fields.since = since === undefined ? undefined : Number(since);
-    if (!['submit', 'status', 'withdraw', 'take', 'get', 'receive', 'answer', 'list'].includes(action)) throw usage('unknown addressed operation');
-    const { ok, ...response } = await conn.request(/** @type {Exclude<keyof import('../types.js').AddressedResponses,'agent.attempt'|'agent.watch'>} */ (`agent.${action}`), fields);
-    if (!ok && 'error' in response) throw relayError(response.error.code, response.error.message);
+    const { ok, ...response } = unwrapReply(await conn.request(`agent.${operation}`, fields));
     await write(response);
-  } finally { conn.close(); }
+  });
+}
+
+/** @param {string} action @param {string[]} args @param {import('./output.js').Flags} f
+ * @param {import("./output.js").CliOutput} output @param {NodeJS.ProcessEnv} env
+ * @param {() => Promise<import('../types.js').WhoamiResult>} whoami @param {NodeJS.ReadableStream} stdin */
+export async function cliAddressed(action, args, f, { mode, out }, env, whoami, stdin) {
+  const registry = paths(env);
+  await runAddressed({ action: action, args, file: f['--file'], revision: f['--revision'], since: f['--since'],
+    socketPath: servePaths(registry.stateDir).socketPath, whoami, processOps: createProcessOps(), stdin,
+    readAgents: async () => (await readSnapshot({ paths: registry }))?.agents ?? null,
+    write: (value) => out(`${JSON.stringify(value, null, mode === 'pretty' && action !== 'watch' ? 2 : 0)}\n`) });
+  return 0;
 }

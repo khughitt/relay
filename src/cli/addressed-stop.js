@@ -1,12 +1,12 @@
 // @ts-check
 // Guard command for the initial, completed Claude Code turn.
-import { join } from 'node:path';
 import { readNativeInput } from '../adapters/payload.js';
 import { paths } from '../bus/paths.js';
 import { createProcessOps } from '../bus/proc.js';
 import { readSnapshot } from '../bus/transaction.js';
 import { ADDRESS_BATCH, isAddressedAgentId, monotonicMs, requireBinding, validateMember } from '../identity/addressed.js';
 import { isUuid } from '../interaction/message.js';
+import { servePaths } from '../serve/socket-path.js';
 import { connectSocket } from '../serve/client.js';
 
 const ALLOW = /** @type {const} */ ({ decision: 'allow' });
@@ -33,8 +33,8 @@ function reasonFor(requests) {
     + ids.join(', ');
 }
 
-/** @param {import('node:stream').Readable} stdin @returns {Promise<{reply: import('../types.js').Reply, diagnostic?:string}>} */
-export async function runAddressedStop(stdin) {
+/** @param {import('node:stream').Readable} stdin @param {NodeJS.ProcessEnv} [env] @returns {Promise<{reply: import('../types.js').Reply, diagnostic?:string}>} */
+export async function runAddressedStop(stdin, env) {
   let frame;
   try { frame = JSON.parse((await readNativeInput(stdin)).toString('utf8')); }
   catch { return allow('UNCONFIRMED'); }
@@ -54,8 +54,8 @@ export async function runAddressedStop(stdin) {
   const signal = AbortSignal.timeout(remaining);
   let response;
   try {
-    const registry = paths();
-    const conn = await connectSocket(join(registry.stateDir, 'serve.sock'), { signal, maxReplyBytes: 8192 });
+    const registry = paths(env);
+    const conn = await connectSocket(servePaths(registry.stateDir).socketPath, { signal, maxReplyBytes: 8192 });
     try {
       const timing = { clock: monotonicMs, deadline };
       const snapshot = await readSnapshot({ paths: registry, ...timing });

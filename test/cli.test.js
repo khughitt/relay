@@ -205,3 +205,17 @@ test('a hook started from a deleted working directory still refuses rather than 
   assert.equal(r.status,2,r.stdout+r.stderr);
   assert.match(r.stdout,/"permissionDecision":"deny","permissionDecisionReason":"relay refused: /);
 });
+
+test('list uses the injected output mode and reads the injected registry', async (t) => {
+  const p = await tempState(t);
+  await fs.writeFile(p.agentsPath, '{broken', { mode: 0o600 });
+  let out = '', err = '';
+  const code = await main(['list'], {
+    env: { HOME: p.stateDir, RELAY_STATE_DIR: p.stateDir, RELAY_FORMAT: 'json' },
+    stdout: { write: (text, done) => { out += text; done(); } },
+    stderr: { write: (text, done) => { err += text; done(); } },
+  });
+  assert.equal(code, 1);
+  assert.equal(out, '');
+  assert.match(JSON.parse(err).error.detail, /^CORRUPT_STATE:/);
+});

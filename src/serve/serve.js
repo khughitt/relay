@@ -1,20 +1,18 @@
 // @ts-check
-import { paths, withLock, createProcessOps, readSnapshot } from '../index.js';
+import { paths } from '../bus/paths.js';
+import { withLock } from '../bus/lock.js';
+import { createProcessOps } from '../bus/proc.js';
+import { readSnapshot } from '../bus/transaction.js';
 import { ensurePrivateDir, relayError } from '../interaction/support.js';
 import * as fs from 'node:fs/promises';
-import { join } from 'node:path';
 import { expectAnswers } from '../routes/index.js';
 import { openInbox } from './inbox.js';
 import { serveSocket } from './socket.js';
-import { checkSocketPath } from './socket-path.js';
+import { checkSocketPath, servePaths } from './socket-path.js';
 import { serveConfig } from './config.js';
 import { serveHttp } from './http.js';
 import {validateEvidence} from './codex/evidence.js';
 import {openCodexConnector} from './codex/connector.js';
-// relay serve (docs/questions.md, "Local socket protocol"): holds the registry's lock primitive on serve.lock for its whole life,
-// so a second instance fails and a dead holder's lock is reclaimed by the reviewed path.
-/** @param {string} stateDir */
-export function servePaths(stateDir) { return { socketPath: join(stateDir, 'serve.sock'), lockPath: join(stateDir, 'serve.lock') }; }
 const DAY_MS = 24 * 3600 * 1000;
 /** @param {{env?: NodeJS.ProcessEnv, signal?: AbortSignal, io?: typeof fs, clock?: () => number, processOps?: import("../types.js").ProcessOps, log?: (line: string) => void, onCommit?: (entry: import("../types.js").Entry) => void, reattachMs?: number, ready?: (info: {socketPath: string, httpPort: number|null}) => void}} [options] */
 export async function runServe({ env = process.env, signal, io = fs, clock = Date.now, processOps = createProcessOps(),

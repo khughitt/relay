@@ -1,5 +1,5 @@
 // @ts-check
-import { validateHandle } from '../../index.js';
+import { validateHandle } from '../../handle.js';
 import { relayError } from '../../interaction/support.js';
 import {isDeepStrictEqual} from 'node:util';
 import {callId} from '../../routes/codex.js';

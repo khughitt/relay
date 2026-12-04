@@ -244,20 +244,14 @@ test('addressed CLI derives both parties, and recovery refuses session hints', {
     cwd: '/w', repoRoot: null, remote: null, projectKey: '/w', project: 'w', state: 'working', updatedAt: now,
   });
   await writeFile(p.agentsPath, JSON.stringify({ schema: 2, generation: randomUUID(), revision: 1, agents: rows }), { mode: 0o600 });
-  const run = async (who, args, input = '') => {
+  const run = async (who, args, input = '', format = '--json') => {
     let stdout = '', stderr = '';
     const sink = (write) => new Writable({ write(buf, _enc, done) { write(String(buf)); done(); } });
-    const previous = process.env.RELAY_STATE_DIR;
-    process.env.RELAY_STATE_DIR = p.stateDir;
-    try {
-      const code = await main(['addressed', ...args, '--json'], {
-        whoami: async () => who, stdin: Readable.from([input]), stdout: sink((s) => { stdout += s; }), stderr: sink((s) => { stderr += s; }),
-      });
-      return { code, stdout, stderr };
-    } finally {
-      if (previous === undefined) delete process.env.RELAY_STATE_DIR;
-      else process.env.RELAY_STATE_DIR = previous;
-    }
+    const code = await main(['addressed', ...args, format], {
+      env: { HOME: p.stateDir, RELAY_STATE_DIR: p.stateDir },
+      whoami: async () => who, stdin: Readable.from([input]), stdout: sink((s) => { stdout += s; }), stderr: sink((s) => { stderr += s; }),
+    });
+    return { code, stdout, stderr };
   };
   const agent = (member) => ({ status: 'resolved', agent: rows[member.agentId] });
   const start = await run(agent(sender), ['submit', '--file', '-'], JSON.stringify(q));
@@ -266,6 +260,13 @@ test('addressed CLI derives both parties, and recovery refuses session hints', {
   assert.equal((await run(agent(recipient), ['get', q.id])).code, 0);
   assert.equal((await run(agent(recipient), ['receive', q.id, '--revision', 'r1'])).code, 0);
   assert.equal((await run(agent(recipient), ['answer', '--file', '-'], JSON.stringify(addressedAnswer(q)))).code, 0);
+  const refused = await run(agent(sender), ['withdraw', q.id]);
+  assert.equal(refused.code, 1);
+  const conflict = JSON.parse(refused.stderr).error;
+  assert.match(conflict.detail, /^ANSWERED:/);
+  assert.equal(conflict.entry?.id, q.id);
+  const prettyConflict = await run(agent(sender), ['withdraw', q.id], '', '--pretty');
+  assert.match(prettyConflict.stderr, /Winning answer from cli saved at /);
   assert.equal((await run(agent(sender), ['recover', 'take', q.id])).code, 1);
   assert.equal((await run({ status: 'outside', nativeSession: true }, ['recover', 'take', q.id])).code, 1);
   const taken = await run({ status: 'outside', nativeSession: false }, ['recover', 'take', q.id]);
@@ -296,4 +297,32 @@ test('addressed watch reports a dropped connection with the last emitted cursor'
     readAgents: async () => null, processOps: {}, stdin: Readable.from([]), write: async (value) => { observed.push(value); },
   }), { code: 'WATCH_INTERRUPTED', message: /sequence 7/ });
   assert.deepEqual(observed, [{ type: 'agent.entry', entry: { seq: 7 } }]);
+});
+
+test('addressed rejects an unknown action before resolving identity or opening a socket', async (t) => {
+  const { runAddressed } = await import('../src/cli/addressed.js');
+  const { Readable } = await import('node:stream');
+  const p = await tempState(t);
+  await assert.rejects(runAddressed({ action: 'unknown', args: ['11111111-1111-4111-8111-111111111111'],
+    socketPath: join(p.stateDir, 'serve.sock'), whoami: async () => { assert.fail('unexpected identity lookup'); },
+    stdin: Readable.from([]),
+  }), { code: 'USAGE' });
+});
+
+test('addressed bounds message files and stdin before resolving identity', async (t) => {
+  const { runAddressed } = await import('../src/cli/addressed.js');
+  const { Readable } = await import('node:stream');
+  const p = await tempState(t), file = join(p.stateDir, 'large.json');
+  const chunk = Buffer.alloc(512 * 1024, ' ');
+  await writeFile(file, Buffer.concat([chunk, chunk, chunk]));
+  async function* input() {
+    for (let i = 0; i < 6; i++) yield chunk;
+    assert.fail('input kept reading past its byte limit');
+  }
+  for (const path of [file, '-']) {
+    await assert.rejects(runAddressed({ action: 'submit', args: [], file: path,
+      socketPath: join(p.stateDir, 'serve.sock'), whoami: async () => { assert.fail('unexpected identity lookup'); },
+      stdin: Readable.from(input()),
+    }), { code: 'INPUT_TOO_LARGE' });
+  }
 });

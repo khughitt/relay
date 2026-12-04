@@ -1,5 +1,6 @@
 // Resolve a caller's nearest harness process to its registered session.
 import { isDeepStrictEqual } from 'node:util';
+import { paths as registryPaths } from '../bus/paths.js';
 import { createProcessOps } from '../bus/proc.js';
 import { readSnapshot } from '../bus/transaction.js';
 import { relayError } from '../protocol.js';
@@ -76,7 +77,7 @@ export async function whoami({ startPid, processOps, paths, readRegistry, platfo
       ? 'PI_SESSION_ID is missing, and a session this pi process has replaced cannot be told from the current one without it'
       : 'ANTIGRAVITY_CONVERSATION_ID is missing, and conversations sharing the agy process cannot be told apart without it');
     let snapshot;
-    try { snapshot = await (readRegistry ?? (() => readSnapshot({ paths, processOps: ops, clock, deadline })))(); }
+    try { snapshot = await (readRegistry ?? (() => readSnapshot({ paths: paths ?? registryPaths(env), processOps: ops, clock, deadline })))(); }
     catch (cause) {
       const code = cause !== null && typeof cause === 'object' && 'code' in cause && typeof cause.code === 'string' ? cause.code : 'UNKNOWN';
       return unresolved('REGISTRY_UNREADABLE', `cannot read registry: ${printable(code)}`);

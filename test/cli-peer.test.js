@@ -13,11 +13,11 @@ const session = (id) => async () => ({ status: 'resolved', harness: id.split(':'
 async function run(p, id, args, input = '') {
   let stdout = '', stderr = '';
   const sink = (add) => new Writable({ write(chunk, encoding, done) { add(String(chunk)); done(); } });
-  const before = process.env.RELAY_STATE_DIR; process.env.RELAY_STATE_DIR = p.stateDir;
-  try {
-    const code = await main(['peer', ...args], { whoami: session(id), stdin: Readable.from([input]), stdout: sink((s) => { stdout += s; }), stderr: sink((s) => { stderr += s; }) });
-    return { code, stdout, stderr };
-  } finally { if (before === undefined) delete process.env.RELAY_STATE_DIR; else process.env.RELAY_STATE_DIR = before; }
+  const code = await main(['peer', ...args], {
+    env: { HOME: p.stateDir, RELAY_STATE_DIR: p.stateDir },
+    whoami: session(id), stdin: Readable.from([input]), stdout: sink((s) => { stdout += s; }), stderr: sink((s) => { stderr += s; }),
+  });
+  return { code, stdout, stderr };
 }
 const L = 'claude-code:lead', R = 'codex:reviewer';
 

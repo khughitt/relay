@@ -298,7 +298,10 @@ Registry, hook dispatch, installation, and model commands:
 - `relay model --harness codex|agy` (answers and reasons: [adapters.md](adapters.md#model-resolution); Codex answers carry `source.nearest` and may report `unbound-call`)
 - `relay --help`, `relay help [<command>]`, `relay <command> --help`, and `relay --version`
 
-Interaction commands (backed by `relay serve` over `$STATE/serve.sock`; see [questions.md](questions.md)):
+Interaction commands use `relay serve` over `$STATE/serve.sock` (see [questions.md](questions.md)).
+`inbox ask`, `addressed submit`, `addressed answer` and `peer send` accept regular
+files up to 1 MiB. The same byte limit applies to stdin where `--file -` is
+supported. Oversized input reports `INPUT_TOO_LARGE` before connecting.
 
 | Command | Contract |
 | --- | --- |
@@ -359,7 +362,9 @@ or, outside `--json`, `relay: <detail>` on stderr. A CLI usage error (an unknown
 Use `--file -` for standard input. Reuse the full original question or answer
 envelope to replay it. The CLI derives the actor from `relay whoami`, and
 the service binds it to the exact session and process incarnation. A missing
-service reports `SERVE_UNAVAILABLE`. See the [addressed socket protocol](questions.md#addressed-socket-operations).
+service reports `SERVE_UNAVAILABLE`. An already-answered refusal carrying a
+saved answer includes the winning entry in JSON stderr and summarizes the
+winning answer in pretty stderr. See the [addressed socket protocol](questions.md#addressed-socket-operations).
 
 ### Registry consumers: `relay list --json`
 

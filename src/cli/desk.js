@@ -1,9 +1,11 @@
 // @ts-check
-import { relayError } from '../interaction/support.js';
+import { relayError } from '../protocol.js';
 import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
 import { isDeepStrictEqual } from 'node:util';
-import { connectSocket } from '../serve/client.js';
+import { readCliInput, unwrapReply, withSocket } from './session.js';
+import { paths } from '../bus/paths.js';
+import { presentRows } from './pretty.js';
+import { servePaths } from '../serve/socket-path.js';
 import { validateMessage } from '../interaction/message.js';
 
 /** @param {string} message */
@@ -36,16 +38,6 @@ export function parseValues(entry, tokens) {
   return values;
 }
 
-/** @template T @param {string} socketPath @param {(conn: import("../types.js").Connection) => Promise<T>} fn */
-async function withSocket(socketPath, fn) {
-  const conn = await connectSocket(socketPath);
-  try { return await fn(conn); } finally { conn.close(); }
-}
-/** @template T @param {import("../types.js").SocketReply<T>} r @returns {{ok: true} & T} */
-const ok = (r) => {
-  if (!r.ok) throw Object.assign(relayError(r.error.code, r.error.message), { entry: r.entry });
-  return r;
-};
 /** @type {Record<string, string>} */
 const answerLabels = { answered: 'answer saved', handed: 'handed to the agent', consumed: 'the agent received it', unconfirmed: 'handed, receipt not confirmed' };
 /** @param {import("../types.js").Entry} entry */
@@ -65,9 +57,7 @@ export async function runInbox({ action, args = [], decline = false, since, file
   let question;
   if (action === 'ask') {
     if (!file || args.length) throw usage('inbox ask requires only --file PATH');
-    let text;
-    try { text = await readFile(file, 'utf8'); }
-    catch (caught) { const error = /** @type {NodeJS.ErrnoException} */ (caught); throw relayError(/** @type {string} */ (error.code), `cannot read question file ${JSON.stringify(file)}`, error); }
+    const text = await readCliInput(file, 'question');
     let raw;
     try { raw = JSON.parse(text); } catch { throw relayError('INVALID_MESSAGE', 'question file is not valid JSON'); }
     const message = validateMessage(raw);
@@ -77,13 +67,13 @@ export async function runInbox({ action, args = [], decline = false, since, file
   }
   return withSocket(socketPath, async (conn) => {
     if (question) {
-      const r = ok(await conn.request('ask', { message: question, waiter: null, handback: false }));
+      const r = unwrapReply(await conn.request('ask', { message: question, waiter: null, handback: false }));
       if (r.passthrough) throw relayError('UNEXPECTED_STATE', 'detached question was passed through');
       return { json: { entry: r.entry }, text: `${r.entry.id} ${humanState(r.entry)}\n` };
     }
     if (action === 'list') {
       if (args.length) throw usage('inbox list takes no arguments');
-      const r = ok(await conn.request('list', since === undefined ? {} : { since }));
+      const r = unwrapReply(await conn.request('list', since === undefined ? {} : { since }));
       const records = r.entries.map((/** @type {import("../types.js").Entry} */ entry) => {
         const status = humanState(entry) + (entry.kind === 'question' && entry.presentation === 'desktop' ? ' (desktop)' : '');
         const actor = entry.kind === 'notice' ? 'notice' : entry.question.from.agentId ?? 'user';
@@ -101,10 +91,10 @@ export async function runInbox({ action, args = [], decline = false, since, file
     if (!id) throw usage(`inbox ${action} needs an id`);
     if (action === 'take') {
       if (rest.length) throw usage('inbox take takes only an id');
-      const r = ok(await conn.request('take', { id }));
+      const r = unwrapReply(await conn.request('take', { id }));
       return { json: { entry: r.entry }, text: `${r.entry.id} ${humanState(r.entry)}\n` };
     }
-    const entry = ok(await conn.request('get', { id })).entry;
+    const entry = unwrapReply(await conn.request('get', { id })).entry;
     if (action === 'show') {
       if (rest.length) throw usage('inbox show takes only an id');
       return { json: { entry }, text: `${entry.id} ${humanState(entry)}\n${JSON.stringify(entry, null, 2)}\n` };
@@ -114,16 +104,16 @@ export async function runInbox({ action, args = [], decline = false, since, file
     if (action === 'answer') {
       if (decline && rest.length) throw usage('--decline takes no values');
       const values = decline ? {} : parseValues(entry, rest);
-      r = ok(await conn.request('answer', { message: reply(entry, 'answer', { answerId: newId(), surface, outcome: decline ? 'declined' : 'answered',
+      r = unwrapReply(await conn.request('answer', { message: reply(entry, 'answer', { answerId: newId(), surface, outcome: decline ? 'declined' : 'answered',
         artifactRevision: entry.question.body.artifact?.revision ?? null, values }, clock, newId) }));
     } else if (action === 'defer') {
       if (rest.length) throw usage('inbox defer takes only an id');
-      r = ok(await conn.request('defer', { message: reply(entry, 'defer', { surface: 'cli' }, clock, newId) }));
+      r = unwrapReply(await conn.request('defer', { message: reply(entry, 'defer', { surface: 'cli' }, clock, newId) }));
     } else if (action === 'withdraw') {
       if (rest.length) throw usage('inbox withdraw takes only an id');
       const message = reply(entry, 'withdrawal', { reason }, clock, newId);
       if (reason === 'asker') { message.from = entry.question.from; message.to = { kind: 'user' }; }
-      r = ok(await conn.request('withdraw', { message }));
+      r = unwrapReply(await conn.request('withdraw', { message }));
     } else throw usage(`unknown inbox action ${JSON.stringify(action)}`);
     return { json: { entry: r.entry }, text: `${r.entry.id} ${humanState(r.entry)}\n` };
   });
@@ -132,7 +122,41 @@ export async function runInbox({ action, args = [], decline = false, since, file
 /** @param {{mode?: string, socketPath: string}} options */
 export function runPresence({ mode, socketPath }) {
   return withSocket(socketPath, async (conn) => {
-    const r = ok(mode ? await conn.request('presence.set', { mode }) : await conn.request('presence.get'));
+    const r = unwrapReply(mode ? await conn.request('presence.set', { mode }) : await conn.request('presence.get'));
     return { json: { presence: r.presence }, text: `${r.presence.mode}\n` };
   });
+}
+
+/** @param {string} action @param {string[]} args @param {import('./output.js').Flags} f
+ * @param {import("./output.js").CliOutput} output @param {NodeJS.ProcessEnv} env */
+export async function cliInbox(action, args, f, { mode, out, width, color }, env) {
+  if (action === 'list') { if (args.length) throw usage('inbox list takes no arguments'); }
+  else if (action === 'ask') { if (!f['--file'] || args.length) throw usage('inbox ask requires only --file PATH'); }
+  else {
+    if (!args[0]) throw usage(`inbox ${action} needs an id`);
+    if (action !== 'answer' && args.length !== 1) throw usage(`inbox ${action} takes only an id`);
+    if (f['--decline'] && args.length !== 1) throw usage('--decline takes no values');
+  }
+  let since;
+  if (f['--since'] !== undefined) {
+    if (!/^[0-9]+$/.test(f['--since']) || !Number.isSafeInteger(Number(f['--since']))) throw usage('--since must be a nonnegative safe integer');
+    since = Number(f['--since']);
+  }
+  const r = await runInbox({ action, args, decline: f['--decline'] === true, since, file: f['--file'],
+    surface: /** @type {'cli'|'terminal'|undefined} */ (f['--surface']), reason: /** @type {'user'|'asker'|undefined} */ (f['--reason']),
+    socketPath: servePaths(paths(env).stateDir).socketPath });
+  if (mode === 'json') await out(`${JSON.stringify(r.json)}\n`);
+  else if (r.rows) {
+    await out(presentRows(r.rows, { width, color }));
+  } else await out(r.text);
+  return 0;
+}
+
+/** @param {string[]} rest
+ * @param {import("./output.js").CliOutput} output @param {NodeJS.ProcessEnv} env */
+export async function cliPresence(rest, { mode, out }, env) {
+  if (rest.length > 1 || (rest.length && !['here', 'away'].includes(rest[0]))) throw usage('presence takes only here or away');
+  const r = await runPresence({ mode: rest[0], socketPath: servePaths(paths(env).stateDir).socketPath });
+  await out(mode === 'json' ? `${JSON.stringify(r.json)}\n` : r.text);
+  return 0;
 }

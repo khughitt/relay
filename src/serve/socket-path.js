@@ -1,5 +1,6 @@
 // @ts-check
-import { relayError } from '../interaction/support.js';
+import { join } from 'node:path';
+import { relayError } from '../protocol.js';
 // sockaddr_un's sun_path is 108 bytes on Linux and 104 on Darwin. Linux accepts an unterminated full-length path, but
 // relay reserves the terminating NUL so one limit rule holds on both platforms. Past the full length, newer Node fails
 // bind and connect with a bare EINVAL and Node 22 silently truncates the path, so serve would bind (and clients reach)
@@ -15,4 +16,9 @@ export function checkSocketPath(socketPath, platform = process.platform) {
       + 'set a shorter RELAY_STATE_DIR or XDG_STATE_HOME');
   }
   return socketPath;
+}
+
+/** @param {string} stateDir */
+export function servePaths(stateDir) {
+  return { socketPath: join(stateDir, 'serve.sock'), lockPath: join(stateDir, 'serve.lock') };
 }

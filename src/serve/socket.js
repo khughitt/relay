@@ -1,7 +1,7 @@
 // @ts-check
 import { ensurePrivateDir, relayError } from '../interaction/support.js';
 import { validateMember } from '../identity/addressed.js';
-import { validateHandle } from '../index.js';
+import { validateHandle } from '../handle.js';
 import net from 'node:net';
 import * as fs from 'node:fs/promises';
 import { dirname } from 'node:path';

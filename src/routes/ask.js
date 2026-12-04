@@ -1,6 +1,10 @@
 // @ts-check
 import { relayError } from '../interaction/support.js';
-import { validateHandle, createProcessOps, paths, readSnapshot, parsePayload, readNativeInput } from '../index.js';
+import { validateHandle } from '../handle.js';
+import { createProcessOps } from '../bus/proc.js';
+import { paths } from '../bus/paths.js';
+import { readSnapshot } from '../bus/transaction.js';
+import { parsePayload, readNativeInput } from '../adapters/payload.js';
 import { randomUUID } from 'node:crypto';
 import { connectSocket } from '../serve/client.js';
 import { toQuestion, allowReply, denyReply, observedAnswers } from './claude-code.js';

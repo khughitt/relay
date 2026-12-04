@@ -1,6 +1,6 @@
 // @ts-check
 import { relayError } from './support.js';
-import { validateHandle } from '../index.js';
+import { validateHandle } from '../handle.js';
 import { isDeepStrictEqual } from 'node:util';
 import {validateOwner} from '../serve/codex/owner.js';
 import {parseAnswers,nativeAnswers as codexAnswers} from '../routes/codex.js';
