@@ -33,7 +33,7 @@ export function parseRelayHookCommand(words, { strict = false } = {}) {
   if (!strict) return parts;
   const installed = words.length === 10 && words[3] === '--harness' && words[5] === '--outer-ms' && words[7] === '--subscribers'
     && isAbsolute(entry) && basename(dirname(entry)) === 'bin' && /^\d+$/.test(words[6]) && isAbsolute(words[8]);
-  return installed ? parts : null;
+  return installed ? { entry, harness: words[4], outer: words[6], config: words[8], event: words[9] } : null;
 }
 
 /**

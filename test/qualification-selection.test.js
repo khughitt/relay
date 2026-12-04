@@ -39,6 +39,9 @@ test('a relay hook command parses loosely by flag, and strictly only in the inst
   assert.equal(parseRelayHookCommand(reordered, { strict: true }), null);
   assert.deepEqual(parseRelayHookCommand([...words.slice(0, 3), 'Stop']), { ...parts, harness: null, outer: null, config: null });
   const replaced = (index, value) => words.map((word, at) => at === index ? value : word);
+  // A flag-shaped value: strict reads each value from its own position, never from a later search hit.
+  const shifted = replaced(4, '--subscribers');
+  assert.deepEqual(parseRelayHookCommand(shifted, { strict: true }), { ...parts, harness: '--subscribers' });
   for (const [index, value] of [[0, '/usr/bin/bun'], [1, '/opt/relay/bin/other.js'], [2, 'ask']]) {
     assert.equal(parseRelayHookCommand(replaced(index, value)), null, value);
   }
