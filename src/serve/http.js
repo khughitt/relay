@@ -46,8 +46,8 @@ const reply = (res, result) => result.error
   ? fail(res, STATUS[result.error.code] ?? 409, result.error.code, result.error.message ?? result.error.code, { entry: result.entry ?? null,
     ...(result.error.answer ? { answer: result.error.answer } : {}), ...(result.error.revision ? { revision: result.error.revision } : {}) })
   : json(res, 200, { entry: result.entry });
-/** @param {{inbox: import("../types.js").Inbox, http: NonNullable<ReturnType<typeof import("./config.js").serveConfig>["http"]>, readAgents: () => Promise<import("../types.js").Snapshot|null>, clock?: () => number, log: (line: string) => void}} options */
-export async function serveHttp({ inbox, http: cfg, readAgents, clock = Date.now, log }) {
+/** @param {{inbox: import("../types.js").Inbox, http: NonNullable<ReturnType<typeof import("./config.js").serveConfig>["http"]>, readSnapshot: () => Promise<import("../types.js").Snapshot|null>, clock?: () => number, log: (line: string) => void}} options */
+export async function serveHttp({ inbox, http: cfg, readSnapshot, clock = Date.now, log }) {
   let port = cfg.port, closing = false, closed;
   const pending = new Set(), requests = new Set(), streams = new Set(), sockets = new Set();
   const root = cfg.clientDir ? await fs.realpath(cfg.clientDir) : null;
@@ -55,11 +55,9 @@ export async function serveHttp({ inbox, http: cfg, readAgents, clock = Date.now
   /** @template {import("../types.js").Message["kind"]} K @param {import("../types.js").QuestionEntry} entry @param {K} kind @param {unknown} body @returns {Extract<import("../types.js").Message, {kind: K}>} */
   const message = (entry, kind, body) => /** @type {Extract<import("../types.js").Message, {kind: K}>} */ (validateMessage({ schema: 1, id: randomUUID(), kind, correlationId: entry.id, from: { kind: 'user' },
     to: entry.question.from, createdAt: clock(), context: entry.question.context, body }));
-  /** @param {string} id */
-  const entry = async (id) => (await inbox.snapshot({ since: 0 })).entries.find((e) => e.id === id);
   /** @param {import("node:http").ServerResponse} res @param {string} id */
   async function question(res, id) {
-    const e = await entry(id);
+    const e = await inbox.fetch(id);
     if (!e || e.kind !== 'question') { fail(res, 404, 'NOT_FOUND', 'no such question'); return null; }
     return e;
   }
@@ -126,12 +124,12 @@ export async function serveHttp({ inbox, http: cfg, readAgents, clock = Date.now
     }
     const match = /^\/v1\/inbox\/([^/]+)(?:\/(answer|defer))?$/.exec(pathname);
     if (req.method === 'GET' && match && !match[2]) {
-      const e = await entry(match[1]); return e ? json(res, 200, { entry: e }) : fail(res, 404, 'NOT_FOUND', 'no such entry');
+      const e = await inbox.fetch(match[1]); return e ? json(res, 200, { entry: e }) : fail(res, 404, 'NOT_FOUND', 'no such entry');
     }
     if (req.method === 'GET' && pathname === '/v1/events') return events(req, res, url);
     if (req.method === 'GET' && pathname === '/v1/presence') return json(res, 200, { presence: inbox.presence() });
     if (req.method === 'GET' && pathname === '/v1/agents') {
-      const snapshot = await readAgents();
+      const snapshot = await readSnapshot();
       return json(res, 200, { agents: Object.values(snapshot?.agents ?? {}).map((a) => ({ id: a.id, harness: a.harness, project: a.project, state: a.state, scope: a.scope, ...(a.root ? { root: a.root } : {}) })) });
     }
     if (req.method === 'PUT' && pathname === '/v1/presence') return json(res, 200, { presence: await inbox.setPresence((await readBody(req)).mode) });

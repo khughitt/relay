@@ -59,8 +59,7 @@ export async function openInbox({ stateDir, clock = Date.now, io = fs, expectAns
   const saved = await readJson(presencePath, { io });
   if (saved !== undefined && !(saved?.schema === 1 && MODES.includes(saved.mode) && Number.isSafeInteger(saved.updatedAt) && saved.updatedAt >= 0)) throw relayError('CORRUPT_STATE', 'invalid presence file');
   let presence = saved ? { mode: saved.mode, updatedAt: saved.updatedAt } : { mode: 'here', updatedAt: 0 };
-/** @type {Set<(event: import("../types.js").InboxEvent) => void>} */
-  /** @param {{since?: number, states?: string[]}} [selection] */
+  /** @type {Set<(event: import("../types.js").InboxEvent) => void>} */
   const listeners = new Set();
   // Fail-stop: after any failed write the in-memory state may disagree with the disk (a
   // replacement saved, its predecessor not yet withdrawn). Nothing more is served; the service
@@ -269,6 +268,8 @@ export async function openInbox({ stateDir, clock = Date.now, io = fs, expectAns
       return { requests };
     }),
   };
+  /** @param {string} id */
+  const get = (id) => { const entry = store.get(id); return publicEntry(entry) ? entry : null; };
   const inbox = {
     addressed,
     /** @param {import('../types.js').QuestionMessage} message @param {{handback:boolean,waiter:import('../types.js').Handle|null}} route */
@@ -293,13 +294,13 @@ export async function openInbox({ stateDir, clock = Date.now, io = fs, expectAns
     /** @param {string} id @param {import("../types.js").WithdrawalMessage} message */
     withdraw: (id, message) => on(id, (e, now) => e.kind === 'question' ? L.applyWithdraw(e, message, now) : { entry: e, changed: false, error: { code: 'NOT_A_QUESTION' } }),
     /** @param {string} id @param {import("../types.js").Handle|null} waiter */
-    handed: (id, waiter) => on(id, (e, now) => L.applyHanded(/** @type {import("../types.js").QuestionEntry} */ (e), waiter, now)),
+    handed: (id, waiter) => on(id, (e, now) => e.kind === 'question' ? L.applyHanded(e, waiter, now) : { entry: e, changed: false, error: { code: 'NOT_A_QUESTION' } }),
     /** @param {string} id */
     take: (id) => on(id, (e, now) => L.applyTake(e, now)),
     /** @param {string} id */
-    askerGone: (id) => on(id, (e, now) => L.applyAskerGone(/** @type {import("../types.js").QuestionEntry} */ (e), now)),
+    askerGone: (id) => on(id, (e, now) => e.kind === 'question' ? L.applyAskerGone(e, now) : { entry: e, changed: false, error: { code: 'NOT_A_QUESTION' } }),
     /** @param {string} id */
-    seen: (id) => on(id, (e, now) => L.applySeen(e, now)),
+    seen: (id) => on(id, (e, now) => e.kind === 'notice' ? L.applySeen(e, now) : { entry: e, changed: false, error: { code: 'NOT_A_NOTICE' } }),
     /** @param {{harness: string, callId: string, observed: Record<string, string>}} observation */
     confirm: ({ harness, callId, observed }) => serial(async (now) => {
       if(harness==='codex')throw relayError('UNSUPPORTED_ROUTE','Codex receipt is internal');
@@ -320,12 +321,12 @@ export async function openInbox({ stateDir, clock = Date.now, io = fs, expectAns
     sweep: () => serial(async (now) => { for (const e of store.all()) await commit(L.applyClock(e, now)); }),
     prune: () => serial((now) => persist(() => store.prune(now))),
     nextDeadline: () => { const due = store.all().map(L.nextDeadline).filter((d) => d !== null); return due.length ? Math.min(...due) : null; },
-    // Unserialized reads for internal checks; anything that hands a client a cursor uses
-    // snapshot or watch, which run in the queue so no write is half done.
+    // Internal checks can read directly. Client reads queue behind pending writes.
     list: (/** @type {{since?:number,states?:string[]}} */ selection) => list(selection),
-    /** @param {string} id */
-    get: (id) => { const e = store.get(id); return publicEntry(e) ? e : null; },
+    get,
     seq: () => store.seq(),
+    /** @param {string} id */
+    fetch: (id) => serial(() => get(id)),
     /** @param {{since?: number, states?: string[]}} [selection] */
     snapshot: ({ since, states } = {}) => serial(() => { checkSelection({ since, states }); return { seq: store.seq(), entries: list({ since, states }) }; }),
     // Replays the entries changed after `since` through fn, then subscribes fn, in one queued

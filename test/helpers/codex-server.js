@@ -27,6 +27,6 @@ export async function serverFixture(t,{replay=true,status=waiting,source='user',
  const config={home,bin:'/fixture/codex',socket:p.path,evidence:'/fixture/evidence'},rows={schema:2,agents:{'codex:thread':{id:'codex:thread',sessionId:'thread',harness:'codex',process:owner.generationBinding,cwd:'/repo',project:null}}};
  return {state,home,path,inbox,p,push,sent,logs,metadata,handler,rows,
   append:payload=>appendFile(path,payload),
-  options:{config,inbox,readAgents:async()=>rows,processOps:{probe:()=>({status:'alive'})},identity:async()=>owner.generationBinding,log:s=>logs.push(s),pollMs:20,replayMs:50,provenanceMs:100},
+  options:{config,inbox,readSnapshot:async()=>rows,processOps:{probe:()=>({status:'alive'})},identity:async()=>owner.generationBinding,log:s=>logs.push(s),pollMs:20,replayMs:50,provenanceMs:100},
   count:method=>sent.filter(m=>m.method===method).length};
 }

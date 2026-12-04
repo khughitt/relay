@@ -151,7 +151,7 @@ Detached questions (`native: null`, `from: { kind: 'agent', ... }`, `to: { kind:
 | `op` | Fields | Result / pushes / errors |
 | --- | --- | --- |
 | `ask` | `message` (question), `waiter` (`Handle \| null`), `handback` (`boolean`) | Detached asks require `waiter: null` and `handback: false`, always return `entry`, and create no waiter subscription. Codex native asks on this socket fail with `UNSUPPORTED_ROUTE` in either presence mode. On supported native routes a new ask returns `passthrough: true` while `here`, or `entry` with later `{type: "state", entry}` pushes. Expiry is clamped to `createdAt + 7d` (detached) or `createdAt + 23h` (Claude Code). Identical resends with the same waiter return the saved entry; a resend of an existing native question whose `waiter` handle does not match the recorded waiter fails with `NOT_WAITER`, and reusing an existing entry ID with different question content fails with `ID_CONFLICT`. |
-| `handed` | `id`, `waiter` (`Handle`) | `entry`; only the recorded waiter may take the answer (`NOT_WAITER` otherwise); replay is idempotent. |
+| `handed` | `id` (question UUID), `waiter` (`Handle`) | `entry`. Invalid IDs return `INVALID_MESSAGE` and notice IDs return `NOT_A_QUESTION`. Only the recorded waiter may take the answer (`NOT_WAITER` otherwise). Replay is idempotent. |
 | `take` | `id` (question UUID) | `entry`; consumes a detached `answered` or `undeliverable` question, or returns its `consumed` entry unchanged. |
 | `confirm` | `harness`, `callId`, `observed` (native answers map) | `entry`. |
 | `answer` / `defer` / `withdraw` | `message` of the matching kind | `entry`; socket withdrawal permits only `'user'` and `'asker'` reasons. |
@@ -161,6 +161,8 @@ Detached questions (`native: null`, `from: { kind: 'agent', ... }`, `to: { kind:
 | `get` | `id` | `entry`, including terminal entries (`NOT_FOUND` if absent). |
 | `presence.get` / `presence.set` | none / `mode` (`'here' \| 'away'`) | `presence`. |
 | `watch` | optional `since` (default `0`) | Replays `{type: "entry", entry}` changes after `since`, subscribes atomically, returns `{seq}`, and streams live `entry` and `presence` pushes. |
+
+Malformed JSON and JSON values other than objects return `INVALID_REQUEST`. A `seen` request pipelined after `notify` on the same connection waits for the notice to be stored.
 
 Restart grants recorded waiters 10 s to reattach before confirmed-dead waiter sweeps withdraw pending questions or mark saved answers `undeliverable`. Detached `ask` messages validate party direction, route, and `createdAt <= serviceNow + 1000` (`INVALID_MESSAGE` otherwise) before replay lookup.
 

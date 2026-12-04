@@ -15,7 +15,7 @@ async function setup(t){const p=await tempState(t),{inbox}=await openInbox({stat
 function privateFree(value){const s=JSON.stringify(value);for(const name of ['connector','generationBinding','nativeId','start','bootId'])assert.ok(!s.includes('"'+name+'"'),name);}
 test('HTTP list/get preserve native arrays while omitting private Codex owner data',async t=>{
  const {inbox,q}=await setup(t);await inbox.answer(q.id,answerMessage(q,{values:{q1:{type:'choice',optionIds:['o1']}}}));await inbox.codexHanded(q.id,owner);await inbox.codexObserve(q.id,owner,{answers:blue,terminal:true});
- const web=await serveHttp({inbox,http:{port:0,serveHost:null,serveLogin:null,clientDir:null},readAgents:async()=>null,clock:()=>NOW,log:()=>{}});t.after(()=>web.close());
+ const web=await serveHttp({inbox,http:{port:0,serveHost:null,serveLogin:null,clientDir:null},readSnapshot:async()=>null,clock:()=>NOW,log:()=>{}});t.after(()=>web.close());
  const result=await get(web.port,'/v1/inbox/'+q.id);privateFree(result);assert.deepEqual(result.entry.observed,blue);const list=await get(web.port,'/v1/inbox?since=0');privateFree(list);assert.deepEqual(list.entries[0].observations[0].answers,blue);
 });
 test('socket cannot forge connector operations and get/list never expose private ownership',async t=>{

@@ -31,9 +31,9 @@ function requestProjection(m) {
 /**
  * Owns every connection, timer and reader. Injected I/O is for isolated IPC tests;
  * service integration uses qualified native identity and the actual transport.
- * @param {{config:import('../../types.js').CodexConfig,inbox:import('../../types.js').Inbox,readAgents:()=>Promise<any>,processOps:import('../../types.js').ProcessOps,signal?:AbortSignal,log?:(code:string)=>void,connect?:typeof connectRpc,identity?:typeof daemonIdentity,pollMs?:number,replayMs?:number,provenanceMs?:number}} options
+ * @param {{config:import('../../types.js').CodexConfig,inbox:import('../../types.js').Inbox,readSnapshot:()=>Promise<import('../../types.js').Snapshot|null>,processOps:import('../../types.js').ProcessOps,signal?:AbortSignal,log?:(code:string)=>void,connect?:typeof connectRpc,identity?:typeof daemonIdentity,pollMs?:number,replayMs?:number,provenanceMs?:number}} options
  */
-export async function openCodexConnector({config,inbox,readAgents,processOps,signal,log=()=>{},connect=connectRpc,identity=daemonIdentity,pollMs=1000,replayMs=5000,provenanceMs=5000}) {
+export async function openCodexConnector({config,inbox,readSnapshot,processOps,signal,log=()=>{},connect=connectRpc,identity=daemonIdentity,pollMs=1000,replayMs=5000,provenanceMs=5000}) {
   if(pollMs<5||pollMs>1000||replayMs<1||replayMs>5000||provenanceMs<0||provenanceMs>5000)throw Error('CODEX_BOUNDS');
   const lifetime=new AbortController(),abort=()=>lifetime.abort();signal?.addEventListener('abort',abort,{once:true});if(signal?.aborted)abort();
   const readers=createReceiptReaders({home:config.home});
@@ -51,8 +51,8 @@ export async function openCodexConnector({config,inbox,readAgents,processOps,sig
   const enqueue=fn=>{if(queued>=1024){if(!queueLimitReported){queueLimitReported=true;log('CODEX_LIMIT');}connection?.abort();return chain;}queued++;const work=chain.then(fn).finally(()=>{queued--;});chain=work.catch(()=>{if(!closed&&!connection?.signal.aborted){log('CODEX_UNKNOWN');connection?.abort();}});return chain;};
   /** @param {string} id */
   async function row(id) {
-    const snapshot=await readAgents();
-    return Object.values(snapshot?.agents??{}).find((/** @type {any} */ a)=>a.harness==='codex'&&a.sessionId===id&&a.process&&processOps.probe(a.process).status==='alive');
+    const snapshot=await readSnapshot();
+    return Object.values(snapshot?.agents??{}).find(a=>a.harness==='codex'&&a.sessionId===id&&a.process&&processOps.probe(a.process).status==='alive');
   }
   /** @param {any} t @param {string} [code] */
   async function release(t,code) {

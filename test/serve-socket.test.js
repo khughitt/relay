@@ -59,6 +59,30 @@ test('a waiter receives state lines: answered, then its own handed', async (t) =
   w.send('handed');
   assert.equal((await w.next((m) => m.op === 'handed')).entry.state, 'handed');
 });
+test('handed refuses a malformed question ID', async (t) => {
+  const { client } = await setup(t);
+  const reply = await client.request('handed', { id: 'invalid', waiter: HANDLE });
+  assert.equal(reply.error.code, 'INVALID_MESSAGE');
+});
+test('handed refuses a notice ID', async (t) => {
+  const { client } = await setup(t), notice = noticeMessage();
+  assert.equal((await client.request('notify', { message: notice })).ok, true);
+  const reply = await client.request('handed', { id: notice.id, waiter: HANDLE });
+  assert.deepEqual([reply.ok, reply.error.code, reply.entry?.kind], [false, 'NOT_A_QUESTION', 'notice']);
+});
+test('pipelined seen waits for the preceding notify to commit', async (t) => {
+  const { client, p, server } = await setup(t), notice = noticeMessage();
+  const [notified, seen] = await Promise.all([
+    client.request('notify', { message: notice }),
+    client.request('seen', { id: notice.id }),
+  ]);
+  assert.equal(notified.ok, true);
+  assert.equal(seen.ok, true, JSON.stringify(seen));
+  assert.deepEqual([seen.entry.id, seen.entry.seen], [notice.id, true]);
+  await server.close();
+  const { inbox } = await openInbox({ stateDir: p.stateDir, expectAnswers });
+  assert.equal(inbox.get(notice.id).seen, true);
+});
 test('a waiter killed while pending withdraws its question (asker-gone)', async (t) => {
   const ctx = await setup(t), { q, w } = await waiter(t, ctx);
   w.child.kill('SIGKILL'); await w.exited;
@@ -198,12 +222,28 @@ for (const [name, data] of [
   });
 }
 
-test('bad JSON returns INVALID_REQUEST and leaves the socket usable', async (t) => {
+test('malformed JSON and non-object frames return INVALID_REQUEST and leave the socket usable', async (t) => {
   const { socketPath } = await setup(t);
   const raw = net.createConnection(socketPath); t.after(() => raw.destroy());
   await new Promise((r) => raw.once('connect', r));
+  for (const frame of ['nope', 'null', '123', '[]']) {
+    const response = new Promise((r) => raw.once('data', (d) => r(JSON.parse(d))));
+    raw.write(`${frame}\n`);
+    const reply = await response;
+    assert.deepEqual([reply.reqId, reply.ok, reply.error.code], [null, false, 'INVALID_REQUEST'], frame);
+  }
   const response = new Promise((r) => raw.once('data', (d) => r(JSON.parse(d))));
-  raw.write('nope\n'); assert.equal((await response).error.code, 'INVALID_REQUEST');
+  raw.write('{"reqId":1,"op":"presence.get"}\n');
+  assert.equal((await response).ok, true);
+});
+
+test('socket get reads a single entry without a snapshot', async (t) => {
+  const { client, inbox } = await setup(t), notice = noticeMessage();
+  assert.equal((await client.request('notify', { message: notice })).ok, true);
+  t.mock.method(inbox, 'snapshot', () => { throw new Error('snapshot unavailable'); });
+  const reply = await client.request('get', { id: notice.id });
+  assert.equal(reply.ok, true, JSON.stringify(reply));
+  assert.equal(reply.entry.id, notice.id);
 });
 
 test('socket withdrawal persists the complete normalized envelope', async (t) => {
@@ -236,7 +276,7 @@ test('client get waits for a supersession to finish committing', async (t) => {
   const replacing = ctx.client.request('ask', { message: replacement, waiter: HANDLE, handback: false });
   await hit;
   let resolved = false;
-  const read = nextCall(ctx.inbox, 'snapshot');
+  const read = nextCall(ctx.inbox, 'fetch');
   const reading = ctx.client.request('get', { id: q.id }).then((r) => { resolved = true; return r; });
   try {
     const { result } = await read; // the get has reached the inbox, behind the half-committed supersession

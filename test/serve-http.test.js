@@ -22,11 +22,11 @@ const LOGIN = 'me@example.com', HOST = 'desk.tail1234.ts.net';
 // incomplete request until its headers timeout (60 s, checked every 30 s), so this still separates a
 // retained connection from a prompt close, without failing a close that a loaded host made slow.
 const CLOSE_DEADLINE_MS = 5000;
-async function setup(t, { clientDir = null, serveHost = HOST, now = Date.now, io, question = {}, readAgents = async () => ({ agents: {} }) } = {}) {
+async function setup(t, { clientDir = null, serveHost = HOST, now = Date.now, io, question = {}, readSnapshot = async () => ({ agents: {} }) } = {}) {
   const p = await tempState(t);
   const { inbox } = await openInbox({ stateDir: p.stateDir, clock: now, expectAnswers, ...(io ? { io } : {}) });
   await inbox.setPresence('away');
-  const srv = await serveHttp({ inbox, http: { port: 0, serveHost, serveLogin: LOGIN, clientDir }, readAgents, clock: now, log: () => {} });
+  const srv = await serveHttp({ inbox, http: { port: 0, serveHost, serveLogin: LOGIN, clientDir }, readSnapshot, clock: now, log: () => {} });
   t.after(() => srv.close());
   const q = questionMessage({ createdAt: Date.now(), body: { expiresAt: Date.now() + 3_600_000, ...question } });
   await inbox.ask(q, { handback: false, waiter: HANDLE });
@@ -124,7 +124,7 @@ test('agents carry scope, and root for a worker row, so a worker does not read a
   const row = (id, scope, extra = {}) => ({ id, harness: 'codex', sessionId: id.slice(6), scope, process: null, cwd: '/project', repoRoot: null, remote: null,
     projectKey: 'project', project: 'project', state: 'working', updatedAt: 1, ...extra });
   const agents = { 'codex:r1': row('codex:r1', 'session'), 'codex:w1': row('codex:w1', 'worker', { root: 'codex:r1' }) };
-  const { port } = await setup(t, { readAgents: async () => ({ agents }) });
+  const { port } = await setup(t, { readSnapshot: async () => ({ agents }) });
   assert.deepEqual((await call(port, { path: '/v1/agents', headers: local(port) })).json, { agents: [
     { id: 'codex:r1', harness: 'codex', project: 'project', state: 'working', scope: 'session' },
     { id: 'codex:w1', harness: 'codex', project: 'project', state: 'working', scope: 'worker', root: 'codex:r1' },
@@ -306,6 +306,14 @@ function pauseWrites() {
   return { io, pause: () => new Promise((r) => { next = r; }), release: () => release() };
 }
 
+test('HTTP GET reads a single entry without a snapshot', async (t) => {
+  const { port, q, inbox } = await setup(t);
+  t.mock.method(inbox, 'snapshot', () => { throw new Error('snapshot unavailable'); });
+  const response = await call(port, { path: `/v1/inbox/${q.id}`, headers: phone });
+  assert.equal(response.status, 200);
+  assert.equal(response.json.entry.id, q.id);
+});
+
 test('point GET waits for a queued supersession to commit both entries', { timeout: 10000 }, async (t) => {
   const paused = pauseWrites(); t.after(() => paused.release());
   const { port, q, inbox } = await setup(t, { io: paused.io });
@@ -313,7 +321,7 @@ test('point GET waits for a queued supersession to commit both entries', { timeo
   const reached = paused.pause(), replacing = inbox.ask(replacement, { handback: false, waiter: HANDLE });
   await reached;
   let finished = false;
-  const read = nextCall(inbox, 'snapshot');
+  const read = nextCall(inbox, 'fetch');
   const pending = call(port, { path: `/v1/inbox/${q.id}`, headers: phone }).then((r) => { finished = true; return r; });
   try {
     const { result } = await read; // the GET has reached the inbox, behind the half-committed supersession
@@ -452,7 +460,7 @@ test('close drains a complete request before disposing its incomplete pipelined 
   const disconnected = new Promise((r) => socket.once('close', r));
   let data = ''; socket.on('data', (chunk) => { data += chunk; });
   await new Promise((r) => socket.once('connect', r));
-  const read = nextCall(inbox, 'snapshot');
+  const read = nextCall(inbox, 'fetch');
   socket.write(`GET /v1/inbox/${q.id} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nConnection: keep-alive\r\n\r\nGET /v1/inbox HTTP/1.1\r\nHost:`);
   await read; await turn(); // the first request is parsed and waits in the inbox queue; its successor is still incomplete
   const closing = srv.close(); let timer;
@@ -479,7 +487,7 @@ test('the phone surface cannot fetch, replay, answer or defer an addressed quest
     readAgents: async () => addressedRegistry(sender, recipient),
     processOps: { probe: () => ({ status: 'alive' }) },
   });
-  const srv = await serveHttp({ inbox, http: { port: 0, serveHost: HOST, serveLogin: LOGIN }, clock: Date.now, log: () => {} });
+  const srv = await serveHttp({ inbox, http: { port: 0, serveHost: HOST, serveLogin: LOGIN }, readSnapshot: async () => null, clock: Date.now, log: () => {} });
   t.after(() => srv.close());
   await inbox.addressed.submit(sender, recipient, q);
   const base = `/v1/inbox/${q.id}`;

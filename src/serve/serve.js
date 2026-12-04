@@ -45,13 +45,13 @@ export async function runServe({ env = process.env, signal, io = fs, clock = Dat
     let onAbort;
     try {
       if(config.codex) {
-        try { await validateEvidence(config.codex); codex = await openCodexConnector({config:config.codex,inbox,readAgents:()=>readSnapshot({paths:registryPaths}),processOps,signal,log}); }
+        try { await validateEvidence(config.codex); codex = await openCodexConnector({config:config.codex,inbox,readSnapshot:()=>readSnapshot({paths:registryPaths}),processOps,signal,log}); }
         catch(caught) { log(`CODEX_DISABLED: ${caught instanceof Error?caught.message:'CODEX_EVIDENCE_OR_BINARY'}`); }
       }
       await inbox.prune(); arm();
       daily = setInterval(() => inbox.prune().catch(report), DAY_MS);
       socket = await serveSocket({ inbox, socketPath: sp.socketPath, processOps, reattachMs, log });
-      if (config.http) web = await serveHttp({ inbox, http: config.http, readAgents: () => readSnapshot({ paths: registryPaths }), clock, log });
+      if (config.http) web = await serveHttp({ inbox, http: config.http, readSnapshot: () => readSnapshot({ paths: registryPaths }), clock, log });
       ready({ socketPath: sp.socketPath, httpPort: web?.port ?? null });
       const stopped = new Promise((resolve) => {
         onAbort = () => resolve(null);

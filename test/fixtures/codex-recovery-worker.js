@@ -11,7 +11,7 @@ const connect=async options=>{const rpc=await connectRpc(options),send=rpc.send.
  if(m?.result&&saved.crashAt==='handed'){process.send?.({phase:'handed',entry:inbox.retained()[0]});await new Promise(resolve=>stop.signal.addEventListener('abort',resolve,{once:true}));throw Error('stopped');}
  await send(m,before);if(m?.result){process.send?.({phase:'wire',entry:inbox.retained()[0]});if(saved.crashAt==='wire')await new Promise(resolve=>stop.signal.addEventListener('abort',resolve,{once:true}));}
 };return rpc};
-const connector=await openCodexConnector({config:saved.config,inbox,processOps:{probe:()=>({status:'alive'})},identity:async()=>saved.handle,readAgents:async()=>saved.rows,signal:stop.signal,pollMs:20,replayMs:100,connect,log:()=>{}});
+const connector=await openCodexConnector({config:saved.config,inbox,processOps:{probe:()=>({status:'alive'})},identity:async()=>saved.handle,readSnapshot:async()=>saved.rows,signal:stop.signal,pollMs:20,replayMs:100,connect,log:()=>{}});
 const timer=setTimeout(()=>stop.abort(),5000);let interval;
 try{
  let answering=false;const result=await new Promise(resolve=>{

@@ -153,6 +153,12 @@ test('notify is idempotent for the identical notice and refuses any other entry 
   assert.deepEqual([onQuestion.error, onQuestion.entry.kind], [{ code: 'ID_CONFLICT' }, 'question']);
   assert.deepEqual(inbox.get(n.id), first.entry);
 });
+test('askerGone refuses a notice without changing it', async (t) => {
+  const { inbox } = await setup(t), notice = noticeMessage();
+  const { entry } = await inbox.notify(notice);
+  assert.deepEqual(await inbox.askerGone(notice.id), { entry, error: { code: 'NOT_A_QUESTION' } });
+  assert.deepEqual(inbox.get(notice.id), entry);
+});
 test('a failed replacement write stops the inbox; reopening reconciles', async (t) => {
   const p = await tempState(t), arm = { fail: null };
   const io = { ...fs, rename: async (from, to) => { if (arm.fail?.(to)) { arm.fail = null; throw Object.assign(new Error('disk'), { code: 'EIO' }); } return fs.rename(from, to); } };

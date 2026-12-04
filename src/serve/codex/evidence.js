@@ -3,7 +3,7 @@ import * as fs from 'node:fs/promises';
 import {constants} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {readOwned,sameFile} from './files.js';
-export const VERSION='0.166.0';
+const VERSION='0.166.0';
 // This digest binds the reviewed source/protocol/native pins as one immutable artifact.
 const EVIDENCE_SHA256='47d9e9162f1f30c79f0c777ae1a629fa5751bb99379ba6907e1018a28b2c2fc7';
 /** @param {import('../../types.js').CodexConfig} config @returns {Promise<{version:string,blockingBuiltinImpliesPlan:boolean,gate7Passed:boolean}>} */
@@ -27,5 +27,6 @@ export async function validateEvidence(config) {
 }
 /** @param {any} value @param {import('../../types.js').CodexConfig} config */
 export function validateInitialize(value,config) {
-  if(typeof value?.userAgent!=='string'||!/^[^/\s]+\/0\.166\.0(?: \(|$)/.test(value.userAgent)||value.codexHome!==config.home)throw Error('CODEX_DAEMON_VERSION_OR_HOME');
+  const version = typeof value?.userAgent === 'string' ? /^[^/\s]+\/([^/\s]+)(?: \(|$)/.exec(value.userAgent)?.[1] : undefined;
+  if (version !== VERSION || value.codexHome !== config.home) throw Error('CODEX_DAEMON_VERSION_OR_HOME');
 }

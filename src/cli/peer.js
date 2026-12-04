@@ -11,7 +11,7 @@ import { servePaths } from '../serve/socket-path.js';
 import { peerNotice, runFor, createdSeq, roleOf, peerOf, RUN_MS, TEXT_LIMIT } from '../peer/index.js';
 
 // What a wait ends with, so a script can tell a message from an ending without parsing it.
-export const PEER_EXIT = Object.freeze({ message: 0, closed: 3, gone: 4, timeout: 5 });
+const PEER_EXIT = Object.freeze({ message: 0, closed: 3, gone: 4, timeout: 5 });
 // Below the shortest limit a harness puts on one blocking command by default (Claude Code's background
 // Bash, 30 min; hq idle-wait-kinds), so a wait ends with its own timeout rather than being killed.
 export const WAIT_MS = 25 * 60 * 1000;

@@ -114,7 +114,10 @@ export async function serveSocket({ inbox, socketPath, processOps, reattachMs = 
       }
       return result.passthrough ? { passthrough: true } : result;
     },
-    handed: (req) => inbox.handed(req.id, validateHandle(req.waiter)),
+    handed: (req) => {
+      if (!isUuid(req.id)) throw relayError('INVALID_MESSAGE', 'handed needs a question UUID');
+      return inbox.handed(req.id, validateHandle(req.waiter));
+    },
     take: (req) => {
       if (!isUuid(req.id)) throw relayError('INVALID_MESSAGE', 'take needs a question UUID');
       return inbox.take(req.id);
@@ -131,17 +134,13 @@ export async function serveSocket({ inbox, socketPath, processOps, reattachMs = 
       return inbox.withdraw(m.correlationId, m);
     },
     notify: (req) => inbox.notify(kind(validateMessage(req.message), 'notice')),
-    seen: async (req) => {
+    seen: (req) => {
       if (!isUuid(req.id)) throw relayError('INVALID_MESSAGE', 'seen needs a notice UUID');
-      const entry = inbox.get(req.id);
-      if (!entry) return { entry: null, error: { code: 'NOT_FOUND' } };
-      if (entry.kind !== 'notice') return { entry, error: { code: 'NOT_A_NOTICE' } };
       return inbox.seen(req.id);
     },
     list: (req) => inbox.snapshot({ since: req.since, states: req.states }),
     get: async (req) => {
-      const { entries } = await inbox.snapshot({ since: 0 });
-      const entry = entries.find((e) => e.id === req.id);
+      const entry = await inbox.fetch(req.id);
       return entry ? { entry } : { entry: null, error: { code: 'NOT_FOUND' } };
     },
     'presence.get': () => ({ presence: inbox.presence() }),
@@ -175,8 +174,11 @@ export async function serveSocket({ inbox, socketPath, processOps, reattachMs = 
   async function handle(socket, line) {
     let req;
     try { req = JSON.parse(line); } catch { return send(socket, { reqId: null, ok: false, error: { code: 'INVALID_REQUEST', message: 'request is not JSON' } }); }
-    const reqId = req?.reqId ?? null, handler = typeof req?.op === 'string' && Object.hasOwn(handlers, req.op) ? handlers[req.op] : null;
-    if (!handler) return send(socket, { reqId, ok: false, error: { code: 'UNKNOWN_OP', message: `unknown op ${JSON.stringify(req?.op)}` } });
+    if (req === null || typeof req !== 'object' || Array.isArray(req)) {
+      return send(socket, { reqId: null, ok: false, error: { code: 'INVALID_REQUEST', message: 'request must be a JSON object' } });
+    }
+    const reqId = req.reqId ?? null, handler = typeof req.op === 'string' && Object.hasOwn(handlers, req.op) ? handlers[req.op] : null;
+    if (!handler) return send(socket, { reqId, ok: false, error: { code: 'UNKNOWN_OP', message: `unknown op ${JSON.stringify(req.op)}` } });
     try {
       const { error, ...result } = /** @type {{error?: import("../types.js").Refusal, entry?: import("../types.js").Entry|null} & Record<string, unknown>} */ (await handler(req, socket));
       const addressed = req.op.startsWith('agent.');
