@@ -16,7 +16,7 @@ if [ "$mode" = exec ]; then
   trap cleanup EXIT TERM INT
   B=--dangerously-bypass-approvals-and-sandbox
   cx $B -m gpt-6-luna "Run exactly this shell command once: $RELAY > $W/top.json. Then reply DONE."
-  thread=$(python3 -I -c 'import json,sys;print(json.load(open(sys.argv[1]))["thread"])' "$W/top.json")
+  thread=$(python3 -I -c 'import json,sys;print(json.load(open(sys.argv[1]))["source"]["thread"])' "$W/top.json")
   (cd "$W" && codex exec resume "$thread" --skip-git-repo-check $B -m gpt-6-astra "Run exactly this shell command once: $RELAY > $W/resumed.json. Then reply DONE." </dev/null >>"$OUT/exec.log" 2>&1)
   cx $B -m gpt-6-luna "Spawn one sub-agent on model gpt-6-astra whose only task is to run this shell command once: $RELAY > $W/child.json. Wait for it. Then run this shell command yourself once: $RELAY > $W/parent.json. Then reply DONE."
   cx -m gpt-6-luna "Run exactly this shell command once: $RELAY > $W/sandbox.json; echo \$CODEX_PERMISSION_PROFILE > $W/sandbox.profile. Then reply DONE."
