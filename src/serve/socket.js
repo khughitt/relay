@@ -10,7 +10,7 @@ import { isUuid, validateMessage } from '../interaction/message.js';
 import { lineReader } from './lines.js';
 import {publicView} from './public-entry.js';
 import { checkSocketPath } from './socket-path.js';
-/** @typedef {import("node:net").Socket & {waiting: Map<string, Owner>, barrier?: Promise<void>, watching?: boolean, unwatch?: () => void}} ServiceSocket */
+/** @typedef {import("node:net").Socket & {waiting: Map<string, Owner>, barrier?: Promise<void>, watching?: boolean, unwatch?: () => void, quietWait?: {id:string, attachmentId:string, unsubscribe:()=>void}}} ServiceSocket */
 /** @typedef {{socket: ServiceSocket, previous: Owner|null|undefined, accepted: boolean, refused: boolean}} Owner */
 // relay serve's local socket (docs/questions.md, "Local socket protocol"). A connection that asked a question is that
 // question's waiter: it receives a state line on every transition, and its close is the asker's
@@ -29,6 +29,12 @@ function addressedId(id) {
 /** @param {unknown} value @returns {import('../types.js').AddressedActor} */
 const recoverableActor = (value) => isDeepStrictEqual(value, { kind: 'local-user' })
   ? { kind: 'local-user' } : validateMember(value);
+/** @type {Record<string,string[]>} */
+const quietFields = Object.fromEntries(Object.entries({
+  open: 'actor id deadline expiresAt exemption', extend: 'actor id operationId revision expiresAt', close: 'actor id operationId',
+  status: 'actor id verified', watch: 'actor id', lookup: 'agentId', received: 'actor id', check: 'actor id',
+  wait: 'actor id attachmentId process', detach: 'actor id attachmentId process releasedRevision',
+}).map(([op, fields]) => [`quiet-host.${op}`, fields.split(' ')]));
 /** @param {{inbox: import("../types.js").Inbox, socketPath: string, processOps: import("../types.js").ProcessOps, reattachMs?: number, log: (line: string) => void}} options */
 export async function serveSocket({ inbox, socketPath, processOps, reattachMs = 10000, log }) {
   checkSocketPath(socketPath);
@@ -94,6 +100,23 @@ export async function serveSocket({ inbox, socketPath, processOps, reattachMs = 
   const handlers = {
     'quiet-host.open': (req) => quietHost().open({ actor: req.actor, id: req.id, deadline: req.deadline, expiresAt: req.expiresAt, exemption: req.exemption }),
     'quiet-host.extend': (req) => quietHost().extend({ actor: req.actor, id: req.id, operationId: req.operationId, revision: req.revision, expiresAt: req.expiresAt }),
+    'quiet-host.wait': async (req, socket) => {
+      if (socket.quietWait) throw relayError('INVALID_REQUEST', 'connection already attached to a hold');
+      const { reply, unsubscribe } = await quietHost().wait({ actor: req.actor, id: req.id, attachmentId: req.attachmentId, process: req.process },
+        (value) => send(socket, { type: 'quiet-host.closed', ...value }));
+      if (socket.destroyed) unsubscribe();
+      else socket.quietWait = { id: reply.id, attachmentId: reply.attachmentId, unsubscribe };
+      return reply;
+    },
+    'quiet-host.detach': async (req, socket) => {
+      const result = await quietHost().detach({ actor: req.actor, id: req.id, attachmentId: req.attachmentId, process: req.process,
+        releasedRevision: req.releasedRevision });
+      if (socket.quietWait?.id === result.id && socket.quietWait?.attachmentId === result.attachmentId) {
+        socket.quietWait.unsubscribe();
+        delete socket.quietWait;
+      }
+      return result;
+    },
     'quiet-host.lookup': (req) => quietHost().lookup(req.agentId),
     'quiet-host.status': (req) => {
       if (req.verified !== undefined && typeof req.verified !== 'boolean') throw relayError('INVALID_INPUT', 'verified must be boolean');
@@ -197,6 +220,13 @@ export async function serveSocket({ inbox, socketPath, processOps, reattachMs = 
     const reqId = req.reqId ?? null, handler = typeof req.op === 'string' && Object.hasOwn(handlers, req.op) ? handlers[req.op] : null;
     if (!handler) return send(socket, { reqId, ok: false, error: { code: 'UNKNOWN_OP', message: `unknown op ${JSON.stringify(req.op)}` } });
     const addressed = req.op.startsWith('agent.');
+    const quietOperation = req.op.startsWith('quiet-host.');
+    if (quietOperation) {
+      const allowed = quietFields[req.op];
+      if (!allowed || Object.keys(req).some((name) => !allowed.includes(name) && name !== 'reqId' && name !== 'op')) {
+        return send(socket, { reqId, ok: false, error: { code: 'INVALID_REQUEST', message: 'unexpected quiet-host input fields' } });
+      }
+    }
     const respond = async () => {
       try {
         const { error, ...result } = /** @type {{error?: import("../types.js").Refusal, entry?: import("../types.js").Entry|null} & Record<string, unknown>} */ (await handler(req, socket));
@@ -212,7 +242,7 @@ export async function serveSocket({ inbox, socketPath, processOps, reattachMs = 
     // An addressed operation can yield for evidence first. Later lines on this socket
     // must wait for that operation before entering either path.
     const run = socket.barrier ? socket.barrier.then(respond) : respond();
-    if (addressed || req.op.startsWith('quiet-host.')) {
+    if (addressed || quietOperation) {
       socket.barrier = run;
       try { await run; }
       finally { if (socket.barrier === run) delete socket.barrier; }
@@ -229,7 +259,7 @@ export async function serveSocket({ inbox, socketPath, processOps, reattachMs = 
       run.finally(() => pending.delete(run));
     });
     socket.on('close', () => {
-      sockets.delete(socket); socket.unwatch?.(); // a registration still queued cleans up after itself
+      sockets.delete(socket); socket.quietWait?.unsubscribe(); socket.unwatch?.(); // a registration still queued cleans up after itself
       if (closing) return;
       for (const [id, owner] of socket.waiting) gone(id, owner);
     });

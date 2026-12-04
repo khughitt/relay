@@ -6,13 +6,14 @@ import { isUuid } from '../../interaction/message.js';
 import { HOLD_LIMITS, LOCAL_ISSUER, holdExemption, holdMember, holdTime, makeHold, updateHold, closeHold } from '../../interaction/hold.js';
 import { isAddressedAgentId } from '../../identity/addressed.js';
 import { containedBy, ASSUMPTION, releaseOutcome, rowStatus, verdict } from './status.js';
+import { holdWait } from './wait.js';
 import { inventory, liveness, matches } from './membership.js';
 
 /** @typedef {import('../../types.js').HoldEntry} Hold */
 /** @typedef {import('../../types.js').AddressedActor} Actor */
 /** @typedef {import('./verifier.js').Request} Request */
 /** @typedef {{host:string, verify:import('./verifier.js').Verify, readRegistry:(timing:import('../../types.js').Deadline)=>Promise<import('../../types.js').Snapshot|null>}} QuietHostOptions */
-/** @typedef {{store:Pick<Awaited<ReturnType<typeof import('../../interaction/store.js').loadStore>>['store'],'get'|'all'>,
+/** @typedef {{store:Pick<Awaited<ReturnType<typeof import('../../interaction/store.js').loadStore>>['store'],'get'|'activeHolds'>,
  * serial:<T>(fn:(now:number)=>T|Promise<T>)=>Promise<T>,
  * current:(id:string,now:number,visible:(entry:import('../../types.js').Entry|null)=>boolean)=>Promise<import('../../types.js').Entry|null>,
  * commit:(result:import('../../types.js').Result)=>Promise<{entry:import('../../types.js').Entry,error:import('../../types.js').Refusal|null}>,
@@ -87,7 +88,6 @@ export function createQuietHost({ store, serial, current, commit, subscribe, pro
   const verdicts = new Map();
   /** @type {Map<string,{count:number,timer:NodeJS.Timeout,running:boolean}>} */
   const watches = new Map();
-  const allHolds = () => store.all().filter((e) => e.kind === 'hold');
   /** @param {Hold} hold @param {Actor} actor */
   const aggregate = (hold, actor) => 'kind' in actor || isDeepStrictEqual(actor, hold.exemption?.member);
   /** @param {Hold} hold @param {Member} actor */
@@ -103,7 +103,7 @@ export function createQuietHost({ store, serial, current, commit, subscribe, pro
   }
   /** @param {Hold} hold @param {Row} row */
   function overlap(hold, row) {
-    return allHolds().find((other) => other.id !== hold.id && other.state === 'active' && other.expiresAt > clock()
+    return store.activeHolds().find((other) => other.id !== hold.id && other.state === 'active' && other.expiresAt > clock()
       && other.rows.some((candidate) => candidate.agentId === row.agentId && isDeepStrictEqual(candidate.process, row.process)
         && candidate.live !== 'gone' && !containedBy(other, candidate)))?.id ?? null;
   }
@@ -127,7 +127,7 @@ export function createQuietHost({ store, serial, current, commit, subscribe, pro
     const rows = hold.rows.map(rowView);
     const knownInventory = !hold.overflow && !hold.inventoryUnavailable;
     return { ...common, verdict: state, verdictSince: verdicts.get(hold.id)?.since, snapshot: hold.snapshot,
-      issuer: hold.issuer, exemption: hold.exemption, deadline: hold.deadline, assumption: ASSUMPTION,
+      issuer: hold.issuer, exemption: hold.exemption, exemptLive: hold.exemptLive, deadline: hold.deadline, assumption: ASSUMPTION,
       deadlineMissed: hold.deadlineMissed || (hold.acquiredAt === null && clock() >= hold.deadline),
       coverage: hold.coverage, gaps: hold.gaps, inventoryUnavailable: hold.inventoryUnavailable, overflow: hold.overflow, rows,
       release: hold.close ? { requested: true,
@@ -157,14 +157,15 @@ export function createQuietHost({ store, serial, current, commit, subscribe, pro
       if (rows.length === HOLD_LIMITS.rows) { overflow = true; break; }
       rows.push(candidate);
     }
-    return { rows, overflow, inventoryUnavailable: entry.state === 'closed' ? entry.inventoryUnavailable : snapshot === null };
+    const exemptLive = entry.exemption ? liveness(entry.exemption.member.process, processOps, timing) : null;
+    return { rows, overflow, exemptLive, inventoryUnavailable: entry.state === 'closed' ? entry.inventoryUnavailable : snapshot === null };
   }
   /** @param {Hold} before @param {ReturnType<typeof membership>} patch @param {number} sequence @param {number} now */
   async function reconcile(before, patch, sequence, now) {
     const entry = await get(before.id, now);
     if (entry.seq !== before.seq || (lastInventory.get(entry.id) ?? -1) > sequence) return entry;
     lastInventory.set(entry.id, sequence);
-    if (entry.overflow === patch.overflow && entry.inventoryUnavailable === patch.inventoryUnavailable
+    if (entry.overflow === patch.overflow && entry.inventoryUnavailable === patch.inventoryUnavailable && entry.exemptLive === patch.exemptLive
       && isDeepStrictEqual(entry.rows, patch.rows)) return entry;
     return save(updateHold(entry, now, 'membership', patch));
   }
@@ -221,7 +222,8 @@ export function createQuietHost({ store, serial, current, commit, subscribe, pro
       const snapshot = await read(), patch = membership(before, snapshot);
       const entry = await serial(async (now) => {
         const current = await get(id, now);
-        return current.seq !== before.seq ? null : reconcile(before, patch, sequence, now);
+        return current.seq !== before.seq || (lastInventory.get(id) ?? -1) > sequence
+          ? null : reconcile(before, patch, sequence, now);
       });
       if (entry) return { snapshot, entry };
     }
@@ -230,8 +232,7 @@ export function createQuietHost({ store, serial, current, commit, subscribe, pro
   /** @param {string} id @param {Actor} actor @param {boolean} verified */
   async function status(id, actor, verified) {
     const { snapshot, entry } = await reconcileOne(id);
-    const allowed = bound(actor, snapshot);
-    if (!allowed) fail('FORBIDDEN', 'quiet-host binding cannot be confirmed');
+    if (!bound(actor, snapshot)) fail('FORBIDDEN', 'quiet-host binding cannot be confirmed');
     if (verified) {
       if (!aggregate(entry, actor)) fail('FORBIDDEN', 'verified status requires aggregate authority');
       await refresh(entry);
@@ -240,19 +241,32 @@ export function createQuietHost({ store, serial, current, commit, subscribe, pro
   }
   /** @param {string} id */
   async function poll(id) {
+    if (store.get(id)?.state === 'closed') return;
     const { entry } = await reconcileOne(id);
     if (entry.close) return;
     const rows = entry.rows.filter((row) => ['busy','unfenced'].includes(rowStatus(entry, row).state));
     for (let offset = 0; offset < rows.length; offset += 4) await Promise.all(rows.slice(offset, offset + 4).map((row) => inspect(entry, row)));
   }
 
+  const waits = holdWait({ serial, subscribe, processOps, get, save, authorize: async (actor) => {
+    if (!bound(actor, await read())) fail('FORBIDDEN', 'quiet-host wait binding cannot be confirmed');
+  } });
+  /** @param {{actor:unknown,id:unknown,attachmentId:unknown,process:unknown}} input */
+  function attachment(input) {
+    return { actor: holdMember(input.actor), id: requestId(input.id), attachmentId: requestId(input.attachmentId),
+      process: /** @type {import('../../types.js').Handle} */ (input.process) };
+  }
   return {
+    /** @param {Parameters<typeof attachment>[0]} input @param {Parameters<typeof waits.attach>[1]} push */
+    wait: (input, push) => waits.attach(attachment(input), push),
+    /** @param {Parameters<typeof attachment>[0] & {releasedRevision?:number}} input */
+    detach: (input) => waits.detach(attachment(input), input.releasedRevision === undefined ? undefined : expiry(input.releasedRevision)),
     /** @param {unknown} agentId */
     async lookup(agentId) {
       if (!isAddressedAgentId(agentId)) fail('INVALID_INPUT', 'lookup needs a registry agent ID');
       const id = /** @type {string} */ (agentId);
       for (let i = 0; i < 2; i++) {
-        const active = await serial((now) => allHolds().filter((hold) => hold.state === 'active' && hold.expiresAt > now));
+        const active = await serial((now) => store.activeHolds().filter((hold) => hold.state === 'active' && hold.expiresAt > now));
         if (!active.length) return { obligations: [] };
         const sequence = ++inventorySequence;
         const snapshot = await read();
@@ -262,8 +276,8 @@ export function createQuietHost({ store, serial, current, commit, subscribe, pro
         if (!bound(actor, snapshot)) fail('BINDING_UNCONFIRMED', 'guard lookup cannot verify the binding');
         const patches = new Map(active.map((hold) => [hold.id, membership(hold, snapshot)]));
         const result = await serial(async (now) => {
-          const current = allHolds().filter((hold) => hold.state === 'active' && hold.expiresAt > now);
-          if (current.some((hold) => !patches.has(hold.id) || !active.some((before) => before.id === hold.id && before.seq === hold.seq))) return null;
+          const current = store.activeHolds().filter((hold) => hold.state === 'active' && hold.expiresAt > now);
+          if (current.some((hold) => !patches.has(hold.id) || (lastInventory.get(hold.id) ?? -1) > sequence || !active.some((before) => before.id === hold.id && before.seq === hold.seq))) return null;
           const obligations = [];
           for (const candidate of current) {
             const hold = await reconcile(candidate, /** @type {ReturnType<typeof membership>} */ (patches.get(candidate.id)), sequence, now);
@@ -286,14 +300,20 @@ export function createQuietHost({ store, serial, current, commit, subscribe, pro
       const id = requestId(input.id), actor = actorOf(input.actor);
       const initial = await status(id, actor, false);
       if (!('rows' in initial)) fail('FORBIDDEN', 'watch requires aggregate authority');
-      let active = true;
-      const dispose = subscribe((event) => {
-        if (event.type !== 'entry' || event.entry.kind !== 'hold' || event.entry.id !== id) return;
-        const entry = event.entry;
-        void (async () => {
-          if (!('kind' in actor) && !bound(actor, await read())) throw relayError('FORBIDDEN', 'watch binding lost');
-          if (active) send(view(entry, actor));
-        })().catch(() => { if (active) lost(); });
+      let active = true, delivery = Promise.resolve();
+      const registration = await serial(async (now) => {
+        const latest = await get(id, now);
+        const dispose = subscribe((event) => {
+          if (event.type !== 'entry' || event.entry.kind !== 'hold' || event.entry.id !== id) return;
+          const entry = event.entry;
+          delivery = delivery.then(async () => {
+            if (!active) return;
+            if (!('kind' in actor) && !bound(actor, await read())) throw relayError('FORBIDDEN', 'watch binding lost');
+            if (active) send(view(entry, actor));
+          }).catch(() => { if (active) lost(); });
+        });
+        send(view(latest, actor));
+        return { dispose, seq: latest.seq ?? 0 };
       });
       let watch = watches.get(id);
       if (!watch) {
@@ -307,11 +327,10 @@ export function createQuietHost({ store, serial, current, commit, subscribe, pro
         watches.set(id, watch);
       }
       watch.count++;
-      send(view(await serial((now) => get(id, now)), actor));
-      return { seq: store.get(id)?.seq ?? 0, unsubscribe: () => {
+      return { seq: registration.seq, unsubscribe: () => {
         if (!active) return;
         active = false;
-        dispose();
+        registration.dispose();
         const current = watches.get(id);
         if (current && --current.count === 0) { clearInterval(current.timer); watches.delete(id); }
       } };

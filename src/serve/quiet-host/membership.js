@@ -1,6 +1,7 @@
 // @ts-check
 // Membership is captured from the registry, including rows without usable handles.
 import { isDeepStrictEqual } from 'node:util';
+import { isAddressedAgentId } from '../../identity/addressed.js';
 import { HOLD_LIMITS, holdMember } from '../../interaction/hold.js';
 
 /** @typedef {import('../../types.js').HoldRow} Row */
@@ -11,7 +12,7 @@ function member(agent) {
   try { return holdMember({ agentId: agent.id, process: agent.process }); }
   catch { return null; }
 }
-/** @param {import('../../types.js').Handle|null} handle @param {ProcessOps} processOps @param {import('../../types.js').Deadline} timing */
+/** @param {import('../../types.js').Handle|null} handle @param {ProcessOps} processOps @param {import('../../types.js').Deadline} timing @returns {Row['live']} */
 export function liveness(handle, processOps, timing) {
   if (!handle) return 'unknown';
   try {
@@ -29,6 +30,7 @@ export function inventory(snapshot, processOps, timing, source, exempt = null) {
   const rows = [];
   let overflow = false;
   for (const agent of candidates) {
+    if (!isAddressedAgentId(agent.id)) { overflow = true; continue; }
     const bound = member(agent);
     if (exempt && isDeepStrictEqual(bound, exempt)) continue;
     if (rows.length === HOLD_LIMITS.rows) { overflow = true; break; }

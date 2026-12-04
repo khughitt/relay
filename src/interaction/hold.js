@@ -77,7 +77,7 @@ function validRow(row) {
 }
 /** @param {unknown} value */
 export function validateHold(value) {
-  if (!holdFields(value, 'schema id seq updatedAt log kind purpose state issuer host openedAt deadline expiresAt initialExpiry revision close exemption snapshot rows extensions coverage gaps overflow inventoryUnavailable deadlineMissed acquiredAt')
+  if (!holdFields(value, 'schema id seq updatedAt log kind purpose state issuer host openedAt deadline expiresAt initialExpiry revision close exemption snapshot rows extensions coverage gaps overflow inventoryUnavailable exemptLive deadlineMissed acquiredAt')
     || !uuid(value.id) || value.purpose !== 'quiet-host' || !isDeepStrictEqual(LOCAL_ISSUER, value.issuer)
     || !holdText(value.host) || !(value.snapshot === null || holdText(value.snapshot))
     || ![value.openedAt, value.deadline, value.initialExpiry, value.expiresAt, value.revision].every(holdTime)
@@ -89,6 +89,7 @@ export function validateHold(value) {
     || new Set(value.extensions.map((e) => e.id)).size !== value.extensions.length
     || value.expiresAt !== (value.extensions.at(-1)?.expiresAt ?? value.initialExpiry)
     || !(value.coverage === null || validCoverage(value.coverage)) || !strings(value.gaps, HOLD_LIMITS.refs)
+    || (value.exemption === null ? value.exemptLive !== null : !['alive', 'gone', 'unknown'].includes(value.exemptLive))
     || !(value.acquiredAt === null || holdTime(value.acquiredAt))
     || ![value.overflow, value.inventoryUnavailable, value.deadlineMissed].every((v) => typeof v === 'boolean')
     || value.log.length > HOLD_LIMITS.log || Buffer.byteLength(JSON.stringify(value)) > HOLD_LIMITS.bytes) {
@@ -110,7 +111,7 @@ export function validateHold(value) {
 export function makeHold(start) {
   return { ...start, schema: 1, kind: 'hold', purpose: 'quiet-host', state: 'active', issuer: LOCAL_ISSUER,
     initialExpiry: start.expiresAt, revision: 1, close: null, extensions: [], coverage: null, gaps: [],
-    overflow: false, inventoryUnavailable: false, deadlineMissed: false, acquiredAt: null, seq: null, updatedAt: start.openedAt,
+    overflow: false, inventoryUnavailable: false, exemptLive: start.exemption ? 'alive' : null, deadlineMissed: false, acquiredAt: null, seq: null, updatedAt: start.openedAt,
     log: [{ seq: null, at: start.openedAt, state: 'active', cause: 'open' }] };
 }
 /** @param {Hold} entry @param {number} now @param {string} cause @param {Partial<Hold>} patch @returns {Hold} */

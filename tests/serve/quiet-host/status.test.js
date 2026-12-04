@@ -77,3 +77,24 @@ test('a quiet watch performs registry reconciliation without periodic verifier c
     assert.ok(reads() > before[1]);
   } finally { watch.unsubscribe(); }
 });
+
+test('a missing candidate during an active lookup cannot hide a hold opened while it probes', async (t) => {
+  const { stateDir } = await tempState(t);
+  const hit = Promise.withResolvers(), release = Promise.withResolvers();
+  let stall = false;
+  const { inbox } = await openInbox({ stateDir, clock: () => NOW, expectAnswers: () => ({}),
+    processOps: { probe: () => ({ status: 'alive' }) },
+    quietHost: { host: HANDLE.host, readRegistry: async () => {
+      if (stall) { stall = false; hit.resolve(); await release.promise; }
+      return { schema: 2, generation: 'fixture', revision: 1, agents: addressedRegistry(member) };
+    }, verify: async ({ call }) => call === 'authorize' ? { authorized: true } : { coverage: [route] } } });
+  const one = proposal(), two = proposal();
+  await inbox.quietHost.open(one);
+  stall = true;
+  const reading = inbox.quietHost.lookup(member.agentId);
+  await hit.promise;
+  await inbox.quietHost.open(two);
+  release.resolve();
+  const { obligations } = await reading;
+  assert.deepEqual(obligations.map(({ id }) => id), [one.id, two.id]);
+});

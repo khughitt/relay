@@ -10,6 +10,8 @@ export const ASSUMPTION = 'Coverage matches by harness name, assuming modes and 
 /** @param {Hold} hold @param {Row} row */
 export function containedBy(hold, row) {
   const root = row.root;
+  const route = hold.coverage?.find((r) => r.harness === row.agentId.split(':', 1)[0]);
+  if (!route?.covered || route.gaps.length || row.observation?.configuration !== route.configuration) return null;
   if (!root || row.live !== 'alive' || row.unavailable || !isDeepStrictEqual(root, row.observation?.root)) return null;
   if (isDeepStrictEqual(root, hold.exemption?.member)) return root;
   return hold.rows.some((r) => r.agentId === root.agentId && r.live === 'alive' && isDeepStrictEqual(r.process, root.process)) ? root : null;

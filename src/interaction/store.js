@@ -123,6 +123,10 @@ function makeStore(p, entries, start, io) {
   // allocated runs ahead of committed while a write is in flight; only committed is ever
   // exposed, so a cursor never names a change that is not yet readable.
   let allocated = start, committed = start;
+  // Hook lookup runs before every competing start. An idle host needs no scan of
+  // retained questions, notices or past holds.
+  const activeHolds = new Map([...entries.values()].filter((entry) => entry.kind === 'hold' && entry.state === 'active')
+    .map((entry) => [entry.id, /** @type {import('../types.js').HoldEntry} */ (entry)]));
   /** @param {import("../types.js").Entry} entry */
   async function put(entry) {
     if (allocated === Number.MAX_SAFE_INTEGER) throw relayError('CORRUPT_STATE', 'inbox sequence exhausted');
@@ -132,12 +136,17 @@ function makeStore(p, entries, start, io) {
     await writeDurable(p.seqPath, `${seq}\n`, { io });
     await writeDurable(join(p.entriesDir, `${stamped.id}.json`), `${JSON.stringify(stamped)}\n`, { io });
     entries.set(stamped.id, stamped);
+    if (stamped.kind === 'hold') {
+      if (stamped.state === 'active') activeHolds.set(stamped.id, stamped);
+      else activeHolds.delete(stamped.id);
+    }
     committed = seq;
     return stamped;
   }
   return {
     /** @param {string} id */
     get: (id) => entries.get(id) ?? null,
+    activeHolds: () => [...activeHolds.values()],
     all: () => [...entries.values()].sort((a, b) => a.seq - b.seq),
     seq: () => committed,
     put,
