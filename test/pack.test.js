@@ -86,6 +86,7 @@ test('package dry run and installed tarball expose only the documented runtime',
     'docs/runbooks/hook-install-rollback.md',
     'docs/runbooks/answer-route-probes.md',
     'docs/runbooks/codex-question-reproof.md',
+    'docs/runbooks/codex-provenance-qualification.md',
     'integrations/opencode/window.test.mjs',
     'integrations/pi/binding.test.mjs'
   ])assert.ok(!names.includes(forbidden),`unexpected packaged file: ${forbidden}`);

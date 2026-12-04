@@ -4,6 +4,7 @@ import {mkdtemp,writeFile,readFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join,dirname} from 'node:path';
 import {spawn} from 'node:child_process';
+import {createHash} from 'node:crypto';
 
 const probe=await import('../scripts/provenance-probe/index.mjs').catch(e=>{
   if(e.code==='ERR_MODULE_NOT_FOUND')return {};throw e;
@@ -17,9 +18,21 @@ test('wrong executable pin starts no process',async t=>{
   assert.equal(typeof probe.runProvenanceProbe,'function');
   const dir=await root(t),bin=join(dir,'candidate');
   await writeFile(bin,'#!/bin/sh\ntouch "'+join(dir,'executed')+'"\n',{mode:0o700});
-  const result=await probe.runProvenanceProbe({codex:bin,expected:{version:'0.169.0',size:1,sha256:'0'.repeat(64)},codeRoot:process.cwd(),out:join(dir,'out'),phase:'pilot',caseIds:[],resume:false});
-  assert.equal(result.status,'failed');assert.deepEqual(result.cleanup.ownedPids,[]);
+  const result=await probe.runProvenanceProbe({codex:bin,expected:{version:'0.169.0',size:1,sha256:'0'.repeat(64)},codeRoot:process.cwd(),out:join(dir,'out'),caseIds:[],resume:false});
+  assert.deepEqual([result.status,result.reason],['failed','binary-pin']);assert.deepEqual(result.cleanup.ownedPids,[]);
   await assert.rejects(readFile(join(dir,'executed')),{code:'ENOENT'});
+});
+
+test('a base relay is required only when the base-relay case is selected to run',async t=>{
+  const dir=await root(t),bin=join(dir,'candidate'),policy=join(dir,'policy.json');
+  const body='#!/bin/sh\necho codex-cli 9.9.9\n';
+  await writeFile(bin,body,{mode:0o700});await writeFile(policy,'{}');
+  const expected={version:'9.9.9',size:Buffer.byteLength(body),sha256:createHash('sha256').update(body).digest('hex')};
+  const run=(out,caseIds,shim)=>probe.runProvenanceProbe({codex:bin,expected,codeRoot:process.cwd(),out:join(dir,out),policy,caseIds,shim});
+  for(const [out,ids,shim] of [['a',['item-9'],null],['b',['item-1-base-relay'],{relay:'/r',baseRelay:null}],['c',[],{relay:'/r',baseRelay:null}]]){
+    const result=await run(out,ids,shim);
+    assert.deepEqual([result.status,result.reason,result.cases],['failed','shim-required',[]],out);
+  }
 });
 
 test('only the loopback unauthenticated provider is admitted',()=>{
@@ -33,7 +46,7 @@ test('resume refuses any changed evidence identity and never erases a failed att
   const dir=await root(t),identity={binary:'a',mode:'interactive-tui',policy:'b',rules:'c',relay:'d'};
   await writeFile(join(dir,'receipt.json'),JSON.stringify({identity,id:'one',status:'failed'}));
   assert.deepEqual(probe.receiptSelection([{identity,id:'one',status:'passed'}],identity,['one','two']),['two']);
-  assert.deepEqual(probe.receiptSelection([{identity,id:'one',status:'observed'},{identity,id:'two',status:'incomplete'}],identity,['one','two']),['two']);
+  assert.deepEqual(probe.receiptSelection([{identity,id:'one',status:'unsupported'},{identity,id:'two',status:'incomplete'}],identity,['one','two']),['two']);
   assert.deepEqual(probe.receiptSelection([{identity,id:'one',status:'recorded'}],identity,['one','two']),['two']);
   assert.throws(()=>probe.receiptSelection([{identity,id:'one',status:'failed'}],identity,['one']),/failed-attempt/);
   for(const key of Object.keys(identity))assert.throws(()=>probe.receiptSelection([{identity,id:'one',status:'passed'}],{...identity,[key]:'changed'},['one']),/identity/);
@@ -50,56 +63,6 @@ test('PTY timeout reaps the native process group',{timeout:6000},async t=>{
 });
 
 const turnAt=Date.parse('2026-11-16T10:00:00.000Z');
-// One dump whose call process (index 1, under codex at index 2) started freshMs after turnAt.
-function dumpAt({point='call',step=1,callLoMs,uptimeMs=100000}){
-  const wall=turnAt+20000,ticks=Math.round((uptimeMs-(wall-callLoMs-11))/10);
-  const row=(pid,comm)=>({pid,ppid:pid+1,start:ticks,comm,exe:'/usr/bin/'+comm,argv:[comm],pidNamespace:'pid:[1]'});
-  return {point,step,pid:10,ppid:11,start:ticks,comm:'python3',exe:'/usr/bin/python3',argv:['python3'],pidNamespace:'pid:[1]',isNamespaceInit:false,subreaper:null,
-    chain:[row(10,'python3'),row(11,'bash'),row(12,'codex')],env:{CODEX_THREAD_ID:'t'},clkTck:100,uptime:{wallBeforeMs:wall,uptimeText:(uptimeMs/1000).toFixed(2)+' 0.00',wallAfterMs:wall}};
-}
-const contexts=at=>at.map(x=>({at:x,model:'mock-model',fileSystem:'restricted'}));
-
-test('rewrite cases are gone',()=>{
-  assert.equal(cases.judgeCase,undefined);assert.equal(cases.pilotCases,undefined);
-  assert.ok(Array.isArray(cases.shapeCases)&&cases.shapeCases.length>0);
-  for(const c of cases.shapeCases)assert.doesNotMatch(c.id,/prefix|deny/);
-  const ids=cases.shapeCases.map(c=>c.id);
-  for(const id of ['app-server-sandboxed-call','app-server-sandboxed-second-call','app-server-sandboxed-orphan-after-parent-exit','app-server-sandboxed-cross-turn-shell',
-    'exec-sandboxed-call','exec-sandboxed-orphan-after-parent-exit','tui-sandboxed-call','tui-sandboxed-second-call','tui-sandboxed-user-escape',
-    'app-server-unsandboxed-call','app-server-unsandboxed-orphan-after-parent-exit','exec-unsandboxed-call','exec-unsandboxed-orphan-after-parent-exit',
-    'app-server-sandboxed-orphan-setsid','app-server-unsandboxed-orphan-setsid','exec-sandboxed-orphan-setsid','exec-unsandboxed-orphan-setsid','tui-unsandboxed-orphan-setsid'])assert.ok(ids.includes(id),id);
-  assert.equal(ids.length,18);assert.deepEqual(ids.filter(id=>id.startsWith('tui-unsandboxed')),['tui-unsandboxed-orphan-setsid']);
-});
-
-test('shape receipt without a chain is incomplete',()=>{
-  const def=cases.shapeCases.find(c=>c.id==='exec-sandboxed-call');
-  const good={complete:true,cleanup:{survivors:[]},contexts:contexts([turnAt]),dumps:[dumpAt({callLoMs:turnAt+3000})]};
-  assert.equal(cases.judgeShape(def,good).status,'observed');
-  for(const dumps of [[],[{...good.dumps[0],chain:[]}],[{...good.dumps[0],chain:undefined}]])
-    assert.equal(cases.judgeShape(def,{...good,dumps}).status,'incomplete');
-  assert.equal(cases.judgeShape(def,{...good,cleanup:{survivors:[5]}}).status,'incomplete');
-  assert.equal(cases.judgeShape(def,{...good,dumps:[{...good.dumps[0],clkTck:250}]}).reason,'clock-ticks');
-  const orphan=cases.shapeCases.find(c=>c.id==='exec-sandboxed-orphan-after-parent-exit');
-  assert.equal(cases.judgeShape(orphan,{...good,dumps:[],orphanWaitMs:8000,orphanStarted:true}).outcome,'orphan-killed-before-dump');
-  assert.equal(cases.judgeShape(orphan,{...good,dumps:[],orphanWaitMs:8000,orphanStarted:false}).outcome,'orphan-never-started');
-  assert.equal(cases.judgeShape(orphan,{...good,dumps:[],orphanWaitMs:7000}).status,'incomplete');
-  assert.equal(cases.judgeShape(def,{...good,contexts:contexts([turnAt]).map(c=>({...c,fileSystem:'unrestricted'}))}).status,'incomplete');
-});
-
-test('a fresh-call margin under 1500 ms is incomplete',()=>{
-  const def=cases.shapeCases.find(c=>c.id==='app-server-sandboxed-call');
-  const at=ms=>({complete:true,cleanup:{survivors:[]},contexts:contexts([turnAt]),dumps:[dumpAt({callLoMs:turnAt+ms})]});
-  const ok=cases.judgeShape(def,at(1600));assert.equal(ok.status,'observed');assert.ok(ok.dumps[0].margins.freshMs>=1500);
-  const short=cases.judgeShape(def,at(1400));assert.equal(short.status,'incomplete');assert.match(short.reason,/fresh/);
-});
-
-test('an old shell less than 1500 ms before turn B is incomplete',()=>{
-  const def=cases.shapeCases.find(c=>c.id==='app-server-sandboxed-cross-turn-shell');
-  const turnB=turnAt+10000;
-  const make=leadMs=>{const d=dumpAt({point:'cross-turn-shell',step:2,callLoMs:turnB-leadMs-30});return {complete:true,cleanup:{survivors:[]},contexts:contexts([turnAt,turnB]),dumps:[d]};};
-  const ok=cases.judgeShape(def,make(2000));assert.equal(ok.status,'observed',ok.reason);assert.ok(ok.dumps[0].margins.shellLeadMs>=1500);
-  const short=cases.judgeShape(def,make(1000));assert.equal(short.status,'incomplete');assert.match(short.reason,/shell-lead/);
-});
 
 test('margins are computed from the startedAtMs interval',async()=>{
   const {createProcessOps}=await import('../src/bus/proc.js');
@@ -130,8 +93,8 @@ test('delayMs holds the response',async t=>{
   assert.deepEqual(p.requests[0].userTexts,['Run probe step 1.']);
 });
 
-test('the shape script issues one call per numbered step and ignores housekeeping',async t=>{
-  const dir=await root(t),script=probe.createShapeScript({commands:['first-command','second-command'],dir,delayMs:0});
+test('the lane script issues one call per numbered step and ignores housekeeping',async t=>{
+  const dir=await root(t),script=probe.createLaneScript({lanes:{1:'first-command',2:'second-command'},dir,final:'2',delayMs:0});
   const {startScriptedProvider}=await import('../tools/codex-question/provider.mjs');
   const p=await startScriptedProvider({script});t.after(()=>p.close());
   const user=text=>({type:'message',role:'user',content:[{type:'input_text',text}]});
@@ -293,6 +256,18 @@ test('items 1, 2, 3, 5 and 6 need a call that started at least the margin after 
     assert.deepEqual([short.status,short.reason],['incomplete','fresh-margin-short'],def.id);
     assert.deepEqual([cases.judgeItem(def,obs([])).status,cases.judgeItem(def,obs([])).reason],['incomplete','no-call-dump'],def.id);
   }
+});
+
+test('item 7 needs its old shell to start at least the margin before the newer turn',()=>{
+  const turnB=turnAt+10000,tasks={add:{agent:'codex',warnings:['model unverified: earlier-turn']},done:{}};
+  // The call process (below the helper) starts leadMs before turn B: uptime places it that far back.
+  const make=leadMs=>{const wall=turnAt+20000,uptimeMs=100000,ticks=Math.round((uptimeMs-(wall-(turnB-leadMs-30)-11))/10);
+    const chain=helperChain().map(row=>({...row,start:ticks}));
+    return itemObs({answers:{late:unverifiedAnswer('earlier-turn','codex')},dumps:[{...chain[0],point:'late',step:2,chain,clkTck:100,uptime:{wallBeforeMs:wall,uptimeText:(uptimeMs/1000).toFixed(2)+' 0.00',wallAfterMs:wall}}],tasks});};
+  const ok=cases.judgeItem(item('item-7'),make(2000));
+  assert.equal(ok.status,'passed',JSON.stringify(ok));assert.ok(ok.margins.shellLeadMs>=cases.MARGIN_MS);
+  const short=cases.judgeItem(item('item-7'),make(1000));
+  assert.deepEqual([short.status,short.reason],['incomplete','shell-lead-margin-short']);
 });
 
 test('item 9 dumps the adopted child before and after its relay call',()=>{

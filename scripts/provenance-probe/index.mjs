@@ -1,4 +1,5 @@
-// Bounded, resumable native observation of Codex tool-call processes. No installed configuration is edited.
+// Bounded, resumable native qualification of Codex tool-call processes (docs/runbooks/codex-provenance-qualification.md).
+// No installed configuration is edited.
 import {spawn,execFileSync} from 'node:child_process';
 import {mkdirSync,writeFileSync,readFileSync,readdirSync,existsSync,copyFileSync,symlinkSync} from 'node:fs';
 import {setTimeout as pause} from 'node:timers/promises';
@@ -24,7 +25,7 @@ export function receiptSelection(receipts,identity,ids) {
   if(JSON.stringify(r.identity)!==JSON.stringify(identity))fail('receipt-identity-mismatch');
   if(r.status==='failed')fail('failed-attempt-requires-disposition');
  }
- return ids.filter(id=>!receipts.some(r=>r.id===id&&['passed','observed','unsupported','recorded'].includes(r.status)));
+ return ids.filter(id=>!receipts.some(r=>r.id===id&&['passed','unsupported','recorded'].includes(r.status)));
 }
 function toml(object,prefix=[]) {
  let text=prefix.length?'['+prefix.map(x=>JSON.stringify(x)).join('.')+']\n':'';
@@ -93,24 +94,7 @@ export function createLaneScript({lanes,dir,final,delayMs=2000}) {
   return {delayMs,events:[responseCreated('probe'+index),functionCall(`probe-call-${lane}`,tool.name,args,tool.namespace??undefined),completed('probe'+index)]};
  });
 }
-/** Task 1's form: one numbered step per turn. */
-export const createShapeScript=({commands,dir,delayMs=2000})=>createLaneScript({lanes:Object.fromEntries(commands.map((c,i)=>[String(i+1),c])),dir,final:String(commands.length),delayMs});
-
 const TURN_MS=30000;
-function stepsFor(def,project) {
- const dump=(point,step)=>`/usr/bin/python3 ${quote(join(project,'dump.py'))} ${point} ${step}`;
- const started=join(project,'receipts',`${def.point}.started`);
- switch(def.point){
-  case 'call':return {commands:[dump('call',1)]};
-  case 'second-call':return {commands:[dump('second-call',1),dump('second-call',2)],tuiInputs:[{afterMs:15000,text:'Run probe step 2.'}]};
-  // The marker separates an orphan killed with its call from one that never started.
-  case 'orphan-after-parent-exit':return {commands:[`(echo started > ${quote(started)}; sleep 3; exec ${dump(def.point,1)}) </dev/null >/dev/null 2>&1 &`]};
-  case 'orphan-setsid':return {commands:[`/usr/bin/setsid /bin/sh -c ${quote(`echo started > ${quote(started)}; sleep 3; exec ${dump(def.point,1)}`)} </dev/null >/dev/null 2>&1 &`]};
-  case 'cross-turn-shell':return {commands:[{tool:'exec_command',args:{cmd:`read -r line; exec ${dump(def.point,2)}`,tty:true,yield_time_ms:1000,max_output_tokens:2000}},{tool:'write_stdin',args:session=>({session_id:Number(session),chars:'\n',yield_time_ms:3000,max_output_tokens:2000})}]};
-  case 'user-escape':return {commands:[dump('call',1)],tuiInputs:[{afterMs:15000,text:'!'+dump('user-escape',1)}],tuiDone:join(project,'receipts','user-escape-1.done')};
-  default:fail('unknown-point');
- }
-}
 function naming(marker) {
  const found=[];
  for(const name of readdirSync('/proc')){
@@ -129,13 +113,6 @@ async function reap(marker) {
 }
 async function waitFor(path,ms,signal){const end=Date.now()+ms;while(!existsSync(path)&&Date.now()<end){signal.throwIfAborted();await pause(100);}return existsSync(path);}
 
-async function driveExec({codex,cwd,env,dir,signal}) {
- const child=spawn(codex,['exec','--skip-git-repo-check','Run probe step 1.'],{cwd,env,stdio:['ignore','pipe','pipe'],detached:true});
- let bytes=0;for(const [stream,label] of [[child.stdout,'exec.stdout'],[child.stderr,'exec.stderr']])stream.on('data',b=>{bytes+=b.length;if(bytes<=1024*1024)writeFileSync(join(dir,label),b,{flag:'a',mode:0o600});});
- const kill=s=>{try{process.kill(-child.pid,s)}catch{}};const onAbort=()=>kill('SIGKILL');signal.addEventListener('abort',onAbort,{once:true});
- try{const code=await new Promise((yes,no)=>{child.once('error',no);child.once('close',yes);});return {code,ownedPids:[child.pid]};}
- finally{signal.removeEventListener('abort',onAbort);kill('SIGKILL');}
-}
 /** `turns` is a count or a list of {model?} (a per-turn model override). */
 async function driveAppServer({codex,dir,project,configToml,turns,signal,afterTurns,env}) {
  const completions=[];let server,rpc;
@@ -143,7 +120,7 @@ async function driveAppServer({codex,dir,project,configToml,turns,signal,afterTu
  try{
   server=await startPrivateServer({codex,privateDir:dir,configToml,signal,env});
   rpc=await connectRpc({socketPath:server.socketPath,signal,onMessage:m=>{if(m.method==='turn/completed')completions.push(m.params);}});
-  await rpc.call('initialize',{clientInfo:{name:'relay-provenance-shape-probe',version:'1'},capabilities:{experimentalApi:true}});await rpc.send({method:'initialized'});
+  await rpc.call('initialize',{clientInfo:{name:'relay-provenance-probe',version:'1'},capabilities:{experimentalApi:true}});await rpc.send({method:'initialized'});
   const thread=(await rpc.call('thread/start',{model:'mock-model',cwd:project})).thread.id;
   const mine=()=>completions.filter(c=>c?.threadId===thread);
   for(let k=1;k<=plan.length;k++){
@@ -155,50 +132,6 @@ async function driveAppServer({codex,dir,project,configToml,turns,signal,afterTu
   await afterTurns(signal);
   return {thread,completed:mine().map(c=>c?.turn?.status),ownedPids:[server.pid]};
  }finally{await rpc?.close().catch(()=>{});if(server)await server.stop();}
-}
-
-async function observe({codex,def,input,dir,signal}) {
- mkdirSync(dir,{recursive:true,mode:0o700});const env=probeEnvironment(dir);
- for(const p of [env.HOME,env.CODEX_HOME,env.XDG_RUNTIME_DIR])mkdirSync(p,{recursive:true,mode:0o700});
- const project=join(dir,'project');mkdirSync(join(project,'receipts'),{recursive:true,mode:0o700});
- copyFileSync(fileURLToPath(new URL('./dump.py',import.meta.url)),join(project,'dump.py'));
- const steps=stepsFor(def,project),done=join(dir,'turn-done'),orphanDone=join(project,'receipts',`${def.point}-1.done`),orphan=def.point.startsWith('orphan-');
- let provider;const observed={driver:def.driver,point:def.point,sandboxed:def.sandboxed,complete:false,cleanup:{ownedPids:[],survivors:[]}};
- try {
-  provider=await startScriptedProvider({signal,script:createShapeScript({commands:steps.commands,dir})});
-  assertPrivateProvider({baseUrl:provider.baseUrl,requiresAuth:false});
-  const base=def.sandboxed?privatePolicy(input,dir):{config:{approval_policy:'never',sandbox_mode:'danger-full-access',features:input.features,shell_environment_policy:input.shell_environment_policy},map:[]};
-  const config={...base.config,model:'mock-model',model_provider:'relay_scripted',model_reasoning_effort:'low',cli_auth_credentials_store:'file',projects:{[project]:{trust_level:'trusted'}},model_providers:{relay_scripted:{name:'private scripted',base_url:provider.baseUrl,wire_api:'responses',request_max_retries:0,stream_max_retries:0,supports_websockets:false,requires_openai_auth:false}},tui:{screen_reader_detection_done:true,show_tooltips:false}};
-  const text=toml(config);writeFileSync(join(env.CODEX_HOME,'config.toml'),text,{mode:0o600});
-  save(join(dir,'input-identities.json'),{driver:def.driver,policy:input,projection:config,pathRoles:base.map,configSha256:digest(text)});
-  let finishedAt;
-  if(def.driver==='tui'){
-   const inputs=steps.tuiInputs??[];const r=await terminal({argv:[codex,'--no-alt-screen','Run probe step 1.'],cwd:project,env,out:join(dir,'tui.raw'),done:steps.tuiDone??done,inputs,dir,signal});
-   observed.terminal=r;observed.cleanup.ownedPids.push(...r.cleanup.ownedPids);observed.cleanup.survivors.push(...r.cleanup.survivors);
-   observed.complete=r.reason==='turn-complete'&&r.inputs.length===inputs.length;
-   if(orphan){finishedAt=Date.now();await waitFor(orphanDone,cases.ORPHAN_WAIT_MS,signal);observed.orphanWaitMs=Date.now()-finishedAt;}
-  }else if(def.driver==='exec'){
-   const r=await driveExec({codex,cwd:project,env,dir,signal});finishedAt=Date.now();observed.exec=r;observed.cleanup.ownedPids.push(...r.ownedPids);
-   observed.complete=r.code===0&&existsSync(done);
-   if(orphan){await waitFor(orphanDone,cases.ORPHAN_WAIT_MS,signal);observed.orphanWaitMs=Date.now()-finishedAt;}
-  }else{
-   const r=await driveAppServer({codex,dir,project,configToml:text,turns:steps.commands.length,signal,afterTurns:async s=>{
-    finishedAt=Date.now();if(orphan){await waitFor(orphanDone,cases.ORPHAN_WAIT_MS,s);observed.orphanWaitMs=Date.now()-finishedAt;}}});
-   observed.appServer=r;observed.cleanup.ownedPids.push(...r.ownedPids);observed.complete=r.completed.every(x=>x==='completed')&&existsSync(done);
-  }
- }catch(e){observed.error=e.message;observed.complete=false;}
- finally{
-  if(provider){save(join(dir,'provider-requests.json'),provider.requests);await provider.close().catch(e=>{observed.providerError=e.message});}
-  const r=await reap(dir);observed.cleanup.reaped=r.reaped;observed.cleanup.survivors.push(...r.survivors);
- }
- const rollouts=files(join(env.CODEX_HOME,'sessions'),'.jsonl');
- const rows=rollouts.flatMap(p=>readFileSync(p,'utf8').split('\n').filter(Boolean).map(x=>JSON.parse(x)));
- observed.rollouts=rollouts;observed.sessions=rows.filter(x=>x.type==='session_meta').map(x=>({id:x.payload?.id,source:x.payload?.source,cliVersion:x.payload?.cli_version}));
- observed.contexts=rows.filter(x=>x.type==='turn_context').map(x=>({...turnFields(x),timestamp:x.timestamp,approval:x.payload?.approval_policy,profile:x.payload?.permission_profile?.type??null,fileSystem:x.payload?.permission_profile?.file_system?.type??null,sandboxPolicy:x.payload?.sandbox_policy??null}));
- observed.dumps=files(join(project,'receipts'),'.json').map(p=>JSON.parse(readFileSync(p,'utf8')));
- observed.orphanStarted=orphan?existsSync(join(project,'receipts',`${def.point}.started`)):null;
- observed.undrivable=files(dir,'.json').filter(p=>/\/undrivable-\d+\.json$/.test(p)).map(p=>({file:p.slice(dir.length+1),...JSON.parse(readFileSync(p,'utf8'))}));
- save(join(dir,'observation.json'),observed);return observed;
 }
 
 /** The relay call label each tasks item files its scratch task at. */
@@ -218,7 +151,7 @@ export function collectTasks(receipts,label,show){
   done:fin||code(`tasks-done-${label}.exit`)!==null?{exit:code(`tasks-done-${label}.exit`),model:record?.model??null,status:record?.status??null,warnings:fin?.warnings??[],...(fin?.error?{error:fin.error}:{})}:null};
 }
 
-/** Task 4: the commands one qualification item runs. Answers land in receipts/answer-<label>.json.
+/** The commands one qualification item runs. Answers land in receipts/answer-<label>.json.
  * With `tasks`, a tasks item also files and completes one scratch task right after its relay call,
  * in the same process, so tasks resolves through the same call (receipts/tasks-{add,done}-<label>). */
 export function itemPlan(def,{project,codexBin,tasks=false}) {
@@ -321,9 +254,9 @@ async function observeItem({codex,def,input,dir,signal,shim}) {
  save(join(dir,'observation.json'),observed);return observed;
 }
 
-/** `mode` 'shape' runs Task 1's observation points; 'qualify' runs Task 4's items with the `shim`
- * targets {relay, baseRelay, tasks?, tasksRevision?}. */
-export async function runProvenanceProbe({codex,expected,codeRoot,out,policy,caseIds=[],resume=false,signal,mode='shape',shim=null}) {
+/** Runs the selected qualification items with the `shim` targets {relay, baseRelay?, tasks?, tasksRevision?};
+ * only the base-relay case needs `baseRelay`. */
+export async function runProvenanceProbe({codex,expected,codeRoot,out,policy,caseIds=[],resume=false,signal,shim=null}) {
  const result={status:'failed',cases:[],cleanup:{ownedPids:[],survivors:[]}};
  const stop=new AbortController(),outer=setTimeout(()=>stop.abort(Error('slice-deadline')),600000);
  const abort=()=>stop.abort(signal?.reason??Error('interrupted'));signal?.addEventListener('abort',abort,{once:true});if(signal?.aborted)abort();
@@ -334,43 +267,41 @@ export async function runProvenanceProbe({codex,expected,codeRoot,out,policy,cas
   stop.signal.throwIfAborted();
   if(!policy)fail('policy-required');
   const policyBytes=readFileSync(policy),policies=JSON.parse(policyBytes),relay=execFileSync('git',['rev-parse','HEAD'],{cwd:codeRoot,env,encoding:'utf8'}).trim();
-  if(!['shape','qualify'].includes(mode))fail('mode');
-  if(mode==='qualify'&&(!shim?.relay||!shim?.baseRelay))fail('shim-required');
-  const defs=mode==='qualify'?cases.qualificationItems:cases.shapeCases,judge=mode==='qualify'?cases.judgeItem:cases.judgeShape,see=mode==='qualify'?observeItem:observe;
-  const identity={binary,mode:mode==='qualify'?'qualification':'shape-observation',...(mode==='qualify'?{shim}:{}),policy:digest(policyBytes),relay,runner:['./index.mjs','./cases.mjs','./pty.py','./dump.py','../../tools/codex-question/provider.mjs','../../tools/codex-question/private-server.mjs'].map(p=>digest(readFileSync(fileURLToPath(new URL(p,import.meta.url)))))};
+  const defs=cases.qualificationItems;
+  const identity={binary,shim,policy:digest(policyBytes),relay,runner:['./index.mjs','./cases.mjs','./pty.py','./dump.py','../../tools/codex-question/provider.mjs','../../tools/codex-question/private-server.mjs'].map(p=>digest(readFileSync(fileURLToPath(new URL(p,import.meta.url)))))};
   const receipts=files(out,'receipt.json').map(p=>JSON.parse(readFileSync(p,'utf8')));
   if(receipts.length&&!resume)fail('resume-required');
   const ids=caseIds.length?caseIds:defs.map(x=>x.id);
   if(ids.some(id=>!defs.some(x=>x.id===id)))fail('unknown-case');
   const pending=receiptSelection(receipts,identity,ids);
+  if(!shim?.relay||(!shim.baseRelay&&pending.some(id=>defs.find(x=>x.id===id).variant==='base-relay')))fail('shim-required');
   for(const id of pending.slice(0,6)){
    stop.signal.throwIfAborted();const def=defs.find(x=>x.id===id),caseDir=join(out,id+'-'+randomUUID());mkdirSync(caseDir,{mode:0o700});
    const one=new AbortController(),relayAbort=()=>one.abort(stop.signal.reason);stop.signal.addEventListener('abort',relayAbort,{once:true});
    const started=Date.now(),deadline=setTimeout(()=>one.abort(Error('case-deadline')),90000);
    let observation,verdict;
-   try{observation=await see({codex,def,input:policies.personal,dir:caseDir,signal:one.signal,shim});verdict=judge(def,observation);}
-   catch(e){verdict={status:'incomplete',reason:e.message,dumps:[]};}
+   try{observation=await observeItem({codex,def,input:policies.personal,dir:caseDir,signal:one.signal,shim});verdict=cases.judgeItem(def,observation);}
+   catch(e){verdict={status:'incomplete',reason:e.message};}
    finally{clearTimeout(deadline);stop.signal.removeEventListener('abort',relayAbort);}
-   if(one.signal.aborted&&['observed','passed'].includes(verdict.status))verdict={status:'incomplete',reason:one.signal.reason?.message??'aborted',dumps:verdict.dumps};
-   const receipt={identity,id,driver:def.driver,point:def.point??null,item:def.item??null,sandboxed:def.sandboxed,...verdict,durationMs:Date.now()-started,observation};save(join(caseDir,'receipt.json'),receipt);
+   if(one.signal.aborted&&verdict.status==='passed')verdict={status:'incomplete',reason:one.signal.reason?.message??'aborted'};
+   const receipt={identity,id,driver:def.driver,item:def.item,sandboxed:def.sandboxed,...verdict,durationMs:Date.now()-started,observation};save(join(caseDir,'receipt.json'),receipt);
    result.cases.push(receipt);
    if(observation){result.cleanup.ownedPids.push(...observation.cleanup.ownedPids);result.cleanup.survivors.push(...observation.cleanup.survivors);}
    if(observation?.cleanup.survivors.length){result.status='incomplete';result.reason='survivors';return result;}
   }
-  const settled=mode==='qualify'?['passed','failed','unsupported','recorded']:['observed'];
-  result.status=pending.length<=6&&result.cases.every(x=>settled.includes(x.status))?(mode==='qualify'?'settled':'observed'):'incomplete';
+  result.status=pending.length<=6&&result.cases.every(x=>['passed','failed','unsupported','recorded'].includes(x.status))?'settled':'incomplete';
  }catch(e){result.reason=e.message;}
  finally{clearTimeout(outer);signal?.removeEventListener('abort',abort);}
  return result;
 }
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
  const args=process.argv.slice(2),opts={caseIds:[],resume:false};
- try{for(let i=0;i<args.length;i++){const key=args[i];if(key==='--resume')opts.resume=true;else if(key==='--case')opts.caseIds.push(args[++i]);else if(['--bin','--version','--sha256','--size','--code-root','--out','--policy','--mode','--relay','--base-relay','--tasks','--tasks-revision'].includes(key))opts[key.slice(2)]=args[++i];else fail('unknown-option');}
+ try{for(let i=0;i<args.length;i++){const key=args[i];if(key==='--resume')opts.resume=true;else if(key==='--case')opts.caseIds.push(args[++i]);else if(['--bin','--version','--sha256','--size','--code-root','--out','--policy','--relay','--base-relay','--tasks','--tasks-revision'].includes(key))opts[key.slice(2)]=args[++i];else fail('unknown-option');}
   if(!opts.bin||!opts.out||!opts['code-root']||!opts.policy||!opts.version||!opts.sha256||!opts.size)fail('missing-option');
   const controller=new AbortController(),interrupt=()=>controller.abort(Error('interrupted'));for(const s of ['SIGINT','SIGTERM'])process.once(s,interrupt);
-  const result=await runProvenanceProbe({codex:opts.bin,expected:{version:opts.version,sha256:opts.sha256,size:Number(opts.size)},codeRoot:opts['code-root'],out:opts.out,policy:opts.policy,mode:opts.mode??'shape',shim:opts.mode==='qualify'?{relay:opts.relay,baseRelay:opts['base-relay'],tasks:opts.tasks??null,tasksRevision:opts['tasks-revision']??null}:null,caseIds:opts.caseIds,resume:opts.resume,signal:controller.signal});
+  const result=await runProvenanceProbe({codex:opts.bin,expected:{version:opts.version,sha256:opts.sha256,size:Number(opts.size)},codeRoot:opts['code-root'],out:opts.out,policy:opts.policy,shim:{relay:opts.relay,baseRelay:opts['base-relay']??null,tasks:opts.tasks??null,tasksRevision:opts['tasks-revision']??null},caseIds:opts.caseIds,resume:opts.resume,signal:controller.signal});
   for(const s of ['SIGINT','SIGTERM'])process.removeListener(s,interrupt);
   if(existsSync(opts.out))save(join(opts.out,'slice-'+randomUUID()+'.json'),result);
-  console.log(JSON.stringify({status:result.status,reason:result.reason,cases:result.cases.map(x=>({id:x.id,status:x.status,reason:x.reason})),cleanup:result.cleanup}));process.exitCode=['observed','settled'].includes(result.status)?0:result.status==='incomplete'?3:1;
+  console.log(JSON.stringify({status:result.status,reason:result.reason,cases:result.cases.map(x=>({id:x.id,status:x.status,reason:x.reason})),cleanup:result.cleanup}));process.exitCode=result.status==='settled'?0:result.status==='incomplete'?3:1;
  }catch(e){console.error(e.message);process.exitCode=1;}
 }

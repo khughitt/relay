@@ -21,6 +21,7 @@ subsystems = []
 standard = 1
 references = [
   "docs/runbooks/answer-route-probes.md",
+  "docs/runbooks/codex-provenance-qualification.md",
   "docs/runbooks/codex-question-reproof.md",
   "docs/runbooks/darwin-probe.md",
   "docs/runbooks/hook-install-rollback.md",

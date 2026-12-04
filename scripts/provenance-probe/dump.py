@@ -1,4 +1,4 @@
-"""Record this process's ancestry from /proc for the Codex process-shape probe.
+"""Record this process's ancestry from /proc for the Codex provenance probe.
 
 Usage: dump.py POINT STEP. Writes receipts/POINT-STEP-PID.json beside this file, then
 receipts/POINT-STEP.done. Reads /proc only; prints nothing.
@@ -51,9 +51,7 @@ def main():
     uptime = read('/proc/uptime')
     after = math.floor(time.time() * 1000)
     me = chain[0]
-    adopter = chain[1] if point == 'orphan-after-parent-exit' and len(chain) > 1 else None
     receipt = {**me, 'point': point, 'step': step,
-               'subreaper': None if adopter is None else {k: adopter[k] for k in ('pid', 'comm', 'exe', 'isNamespaceInit')},
                'chain': chain, 'env': {'CODEX_THREAD_ID': os.environ.get('CODEX_THREAD_ID')},
                'clkTck': os.sysconf('SC_CLK_TCK'),
                'uptime': {'wallBeforeMs': before, 'uptimeText': uptime.strip(), 'wallAfterMs': after}}

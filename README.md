@@ -86,6 +86,7 @@ Contributor and developer guides in the repository (not shipped in the npm tarba
 - `docs/runbooks/hook-install-rollback.md` — Hook installation, rollback, drift-alarm recovery, schema-2 activation, and Codex worker row rollout.
 - `docs/runbooks/hook-qualification.md` — Release-time latency measurement and judge, and the unattended harness contract probe with its timer units.
 - `docs/runbooks/answer-route-probes.md` — Claude Code answer-route capability probes and Codex lifecycle probes.
+- `docs/runbooks/codex-provenance-qualification.md` — Per-Codex-version check that an earlier turn's call is never stamped with a newer model.
 - `docs/runbooks/codex-question-reproof.md` — Repeatable Codex `0.166.0` source and native-pilot re-proof procedure.
 - `docs/runbooks/darwin-probe.md` — Physical macOS validation bundle and judge procedure.
 - `docs/runbooks/release.md` — Release gating, privacy review, and tag portability procedure.
