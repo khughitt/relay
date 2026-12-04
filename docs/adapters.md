@@ -72,6 +72,9 @@ type ReconcileEnvelope = { schema: 2; type: 'reconcile'; subscriber: string; reg
 
 `agy` `PreInvocation` has no decoder until a native field fixture exists, and other Codex or `agy` equivalents have none until native evidence names their fields. Each adapter's `hookEvents` table holds this mapping; `events`, `stateForEvent` and `validateEvent` keep their registry meaning.
 
+Each adapter declares the facts and private fields its native events provide.
+The same declaration controls which fields an observer can select.
+
 Facts, by member (`small` text is at most 4096 bytes, ids 1024, paths 8192 and absolute):
 
 | Fact | Native field | Events | Value |
@@ -120,7 +123,8 @@ Process inspection (`src/bus/proc.js` and `src/adapters/ancestry.js`) separates 
 
 `relay whoami` uses the same harness recognition in a separate strict walk
 (`src/identity/walk.js`). It skips the caller, visits every ancestor including pid 1,
-and stops at the nearest harness boundary. It keeps Claude's hosting role visible
+and stops at the nearest harness boundary. The matched adapter resolves the process role.
+This keeps Claude's hosting role visible
 instead of looking through a daemon or pty host for another session. A harness at
 pid 1 with ppid 0 gives `HIDDEN_ANCESTRY`; a fully visible non-harness chain gives
 `outside`. Vanished or unreadable ancestors, cycles, and the 64-level walk limit

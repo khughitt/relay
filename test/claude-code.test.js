@@ -1,13 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { resolveSessionPid, resolveTerminalPid } from '../src/adapters/claude-code.js';
+import { adapterFor, normalizeEvent } from '../src/adapters/index.js';
+const { resolveSessionPid, resolveTerminalPid, reduceState } = adapterFor('claude-code');
 test('no Claude process in the chain is null for both lookups', () => {
   const chain = () => [{ pid: 500, comm: 'node', tty: null }, { pid: 400, comm: 'zsh', tty: true }];
   assert.equal(resolveSessionPid({ ancestors: chain, executableOf: () => { throw new Error('not read'); }, argvOf: () => [] }), null);
   assert.equal(resolveTerminalPid({ ancestors: chain }), null);
 });
 
-import { normalizeEvent } from '../src/adapters/index.js';
 const entry = (type, status = 'running') => ({ id: 'x', type, status, description: 'PRIVATE_DESCRIPTION', command: 'PRIVATE_COMMAND' });
 const stop = (fields = {}) => normalizeEvent('claude-code', 'Stop', JSON.stringify({ session_id: 's', cwd: '/repo', ...fields }));
 test('a Stop without background_tasks reports nothing', () => {
@@ -45,7 +45,6 @@ test('only a Claude Stop is read', () => {
   }
 });
 
-import { reduceState } from '../src/adapters/claude-code.js';
 import { STATES } from '../src/protocol.js';
 test('Claude reduction is the identity without counts', () => {
   for (const level of [...STATES, null]) {

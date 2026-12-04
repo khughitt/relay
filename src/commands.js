@@ -1,8 +1,9 @@
 // @ts-check
 // The declared surface. bin/relay.js keeps its strict, order-sensitive hook parser (the
 // harness protocol depends on it) but takes option names, value sets, and help from here.
-export const HARNESSES = ['claude-code', 'codex', 'opencode'];
-export const HOOK_HARNESSES = [...HARNESSES, 'agy', 'pi'];
+import { HARNESSES } from './harnesses.js';
+
+export const INSTALL_HARNESSES = ['claude-code', 'codex', 'opencode'];
 /** @type {import("./types.js").Command[]} */
 export const COMMANDS = [
   { path: ['list'], summary: 'The live-agent registry' },
@@ -10,9 +11,9 @@ export const COMMANDS = [
   { path: ['reap'], summary: 'Reconcile the registry against live processes', options: [{ names: ['--outer-ms'], value: 'int' }] },
   { path: ['hook'], summary: 'Dispatch one harness hook event to the subscribers and guards', protocol: "harness hook: stdout is the reply, exit code is the guard's",
     args: [{ name: 'event', value: 'string', required: true }],
-    options: [{ names: ['--harness'], value: 'enum', values: HOOK_HARNESSES, required: true }, { names: ['--outer-ms'], value: 'int' }, { names: ['--subscribers'], value: 'path' }] },
+    options: [{ names: ['--harness'], value: 'enum', values: [...HARNESSES], required: true }, { names: ['--outer-ms'], value: 'int' }, { names: ['--subscribers'], value: 'path' }] },
   { path: ['install'], summary: "Plan, and with --apply write, a harness's hook installation", output: 'json',
-    options: [{ names: ['--harness'], value: 'enum', values: HARNESSES, required: true }, { names: ['--subscribers'], value: 'path', required: true }, { names: ['--target'], value: 'path' }, { names: ['--config-dir'], value: 'path' }, { names: ['--evidence'], value: 'path' }, { names: ['--retire'], value: 'enum', values: ['familiar'] }, { names: ['--with'], value: 'enum', values: ['ask'] }, { names: ['--node'], value: 'path' }, { names: ['--artifact'], value: 'path' }, { names: ['--apply'], value: 'none' },
+    options: [{ names: ['--harness'], value: 'enum', values: INSTALL_HARNESSES, required: true }, { names: ['--subscribers'], value: 'path', required: true }, { names: ['--target'], value: 'path' }, { names: ['--config-dir'], value: 'path' }, { names: ['--evidence'], value: 'path' }, { names: ['--retire'], value: 'enum', values: ['familiar'] }, { names: ['--with'], value: 'enum', values: ['ask'] }, { names: ['--node'], value: 'path' }, { names: ['--artifact'], value: 'path' }, { names: ['--apply'], value: 'none' },
       { names: ['--qualification'], value: 'path' }, { names: ['--observations'], value: 'path' }, { names: ['--session-mode'], value: 'string' }, { names: ['--event'], value: 'string', repeatable: true }] },
   { path: ['pairs'], summary: 'The node, relay and subscriber file each relay hook entry pins, with their digests', output: 'json',
     options: [{ names: ['--harness'], value: 'enum', values: ['claude-code', 'codex'], required: true }, { names: ['--target'], value: 'path', required: true }] },
@@ -20,7 +21,7 @@ export const COMMANDS = [
   { path: ['serve'], summary: 'Run the interaction service: inbox, local socket and optional HTTP surface', output: 'none' },
   { path: ['ask'], summary: 'Route one harness question through the inbox', protocol: 'harness hook: stdout is the reply; always exits 0',
     args: [{ name: 'event', value: 'enum', values: ['PreToolUse', 'PostToolUse'], required: true }],
-    options: [{ names: ['--harness'], value: 'enum', values: HARNESSES, required: true }, { names: ['--handback'], value: 'none' }] },
+    options: [{ names: ['--harness'], value: 'enum', values: INSTALL_HARNESSES, required: true }, { names: ['--handback'], value: 'none' }] },
   { path: ['inbox'], summary: 'Manage questions and notices in the inbox', output: 'none' },
   { path: ['inbox', 'list'], summary: 'Questions and notices in the inbox', options: [{ names: ['--since'], value: 'int' }] },
   { path: ['inbox', 'ask'], summary: 'Post a detached question from a JSON file', options: [{ names: ['--file'], value: 'path', required: true }] },

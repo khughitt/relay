@@ -1,11 +1,9 @@
 // Resolve the nearest harness boundary without borrowing an outer session's identity.
 import { adapterFor } from '../adapters/index.js';
-import { ROLES } from '../adapters/claude-code.js';
+import { HARNESSES } from '../harnesses.js';
 import { relayError } from '../protocol.js';
 
-/** @type {readonly import('../types.js').Harness[]} */
-const HARNESSES = ['claude-code', 'codex', 'opencode', 'agy', 'pi'];
-/** @typedef {{kind: 'outside'} | {kind: 'boundary', harness: import('../types.js').Harness, pid: number, ppid: number, start: string, role: 'session'|'daemon'|'bg-pty-host'}} WalkResult */
+/** @typedef {{kind: 'outside'} | {kind: 'boundary', harness: import('../types.js').Harness, pid: number, ppid: number, start: string, role: import('../types.js').HarnessBoundary['role']}} WalkResult */
 
 /**
  * @param {{startPid?: number, processOps: import('../types.js').ProcessOps}} options
@@ -32,9 +30,8 @@ export function harnessWalk({ startPid = process.pid, processOps }) {
         executableOf: id => processOps.executableOf(id),
       }));
       if (harness) {
-        const role = harness === 'claude-code' ? processOps.argvOf(pid)[1] : 'session';
         return { kind: 'boundary', harness, pid: row.pid, ppid: row.ppid, start: row.starttime,
-          role: ROLES.includes(role) ? /** @type {'daemon'|'bg-pty-host'} */ (role) : 'session' };
+          role: adapterFor(harness).roleOf(pid, (id) => processOps.argvOf(id)) };
       }
       if (row.pid === 1 || row.ppid === 0) return { kind: 'outside' };
       pid = row.ppid;

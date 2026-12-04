@@ -53,6 +53,17 @@ test('an oversize tool input is an invalid private fact, and the registry event 
   assert.throws(() => normalizeHookEvent('claude-code', 'PreToolUse', notObject, { invokingCwd: '/repo' }), { code: 'INVALID_INPUT' }, 'a non-object tool input is still malformed');
 });
 
+test('the agy adapter checks native argument bounds before projecting a command', () => {
+  const native = { conversationId: 's', workspacePaths: ['/repo'], toolCall: {
+    name: 'run_command', args: { CommandLine: 'ls', extra: 'x'.repeat(1024 * 1024) },
+  } };
+  const projection = adapterFor('agy').projectHook('PreToolUse', native);
+  assert.deepEqual(projection.tool, { name: V('Bash'), id: M });
+  assert.deepEqual(projection.private, { toolInput: I, command: V('ls') });
+  const event = normalizeHookEvent('agy', 'PreToolUse', JSON.stringify(native), opts);
+  assert.deepEqual(registryEventFor(event).tool, { name: 'Bash', input: { command: 'ls' }, command: 'ls' });
+});
+
 test('registry events keep the released normalizeEvent results exactly', () => {
   for (const f of manifest.fixtures) {
     const { registry } = read(f.expected);

@@ -1,7 +1,7 @@
 // @ts-check
 // Start the foreground service or send it a native ask hook request.
 import { relayError } from '../protocol.js';
-import { HARNESSES } from '../commands.js';
+import { INSTALL_HARNESSES } from '../commands.js';
 import { paths } from '../bus/paths.js';
 import { servePaths } from '../serve/socket-path.js';
 
@@ -22,7 +22,7 @@ export async function serve(rest, env) {
 export async function ask(rest, {out, err}, env, stdin) {
   const [flag, harness, ...tail] = rest;
   if (flag !== '--harness' || !harness || harness.startsWith('-')) throw usage('ask requires --harness NAME first');
-  if (!HARNESSES.includes(harness)) throw usage(`--harness must be one of ${HARNESSES.join(', ')}, got ${JSON.stringify(harness)}`);
+  if (!INSTALL_HARNESSES.includes(harness)) throw usage(`--harness must be one of ${INSTALL_HARNESSES.join(', ')}, got ${JSON.stringify(harness)}`);
   if (harness !== 'claude-code') throw usage('the ask route exists only for claude-code');
   const handback = tail[0] === '--handback';
   if (handback) tail.shift();

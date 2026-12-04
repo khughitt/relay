@@ -1,35 +1,29 @@
 // @ts-check
 import { basename, dirname, isAbsolute } from 'node:path';
-import { createProcessOps } from '../bus/proc.js';
+import { createAdapter } from './create-adapter.js';
+import { absolutePath, boolean, count, fact, idText, invalid, LIMITS, missing, nameText, object, reject, smallText,
+  textOf, valid, withinToolInputBounds } from './hook-fields.js';
 import { relayError } from '../protocol.js';
-import { nearestSessionPid, nearestTerminalPid } from './ancestry.js';
 
 /** @type {import("../types.js").Adapter["events"]} */
-export const events = Object.freeze({
+const events = Object.freeze({
   'SessionStart': Object.freeze({ kind: 'session-start', level: 'idle' }),
   'PreToolUse': Object.freeze({ kind: 'before-tool', level: 'working' }),
   'Stop': Object.freeze({ kind: 'turn-end', level: 'done' }),
 });
 // Hook kinds for subscribers. PreInvocation stays absent until a native field fixture exists.
 /** @type {import("../types.js").Adapter["hookEvents"]} */
-export const hookEvents = Object.freeze({
+const hookEvents = Object.freeze({
   'SessionStart': Object.freeze({ kind: 'session-start', registry: true }),
   'PreToolUse': Object.freeze({ kind: 'before-tool', registry: true }),
   'Stop': Object.freeze({ kind: 'turn-end', registry: true }),
 });
-/** @param {string} event */
-export function stateForEvent(event) {
-  if (!Object.hasOwn(events, event)) throw relayError('UNSUPPORTED_EVENT', 'unsupported harness event');
-  return events[event].level;
-}
-/** @param {import("../types.js").State|null} level */
-export const reduceState = (level) => level;
 // agy replies (agy 1.4.12 evidence; installed-version qualification is separate): PreToolUse refuses
 // with {"decision":"deny"}; Stop holds the turn with {"decision":"continue","reason"} on exit 0;
 // SessionStart and PreInvocation inject context as one systemMessage step. PreInvocation has no
 // decoder yet, so only its encoding exists.
 /** @type {Readonly<Record<string, import("../types.js").Capability>>} */
-export const replies = Object.freeze({
+const replies = Object.freeze({
   'PreToolUse': Object.freeze({ refuse: true, context: false }),
   'Stop': Object.freeze({ refuse: true, context: false }),
   'SessionStart': Object.freeze({ refuse: false, context: true }),
@@ -37,14 +31,14 @@ export const replies = Object.freeze({
 });
 // agy's documented handler default; a handler timeout raises it, so installs raise both together.
 /** @type {import("../types.js").Adapter["outerTimeouts"]} */
-export const outerTimeouts = Object.freeze({ default: 30000, max: Object.freeze({}) });
+const outerTimeouts = Object.freeze({ default: 30000, max: Object.freeze({}) });
 // Allow is empty stdout (agy's no-op, so its own permission flow stays in force); never {"decision":"allow"}.
 // Exit stays 0: agy reads the decision from JSON and ignored exit 2 in the probe.
 // agy fails a tool call when PreToolUse hooks exit 1 (measured on agy 1.4.12), so relay failures exit 0 and report on stderr.
 /** @type {0} */
-export const failureExitCode = 0;
+const failureExitCode = 0;
 /** @param {string} nativeEvent @param {import("../types.js").Reply} reply */
-export function encodeReply(nativeEvent, reply) {
+function encodeReply(nativeEvent, reply) {
   const capability = Object.hasOwn(replies, nativeEvent) ? replies[nativeEvent] : { refuse: false, context: false };
   if (reply.decision === 'deny') {
     if (!capability.refuse) throw relayError('UNSUPPORTED_REPLY', `${nativeEvent} has no refusal channel`);
@@ -55,8 +49,6 @@ export function encodeReply(nativeEvent, reply) {
   if (!capability.context) throw relayError('UNSUPPORTED_REPLY', `${nativeEvent} has no context channel`);
   return { stdout: `${JSON.stringify({ injectSteps: [{ systemMessage: { systemMessage: reply.context } }] })}\n`, stderr: '', exitCode: 0 };
 }
-/** @param {unknown} v @returns {v is Record<string, any>} */
-const object = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 /**
  * Extracts `<app-data>` from `<app-data>/brain/<sessionId>` in an agy hook payload.
  * @param {Buffer|string} raw
@@ -82,7 +74,7 @@ export function appDataDirFromPayload(raw, sessionId) {
 }
 /** Translates agy's camelCase payload into the fields parsePayload checks; returns a new object.
  * @type {NonNullable<import("../types.js").Adapter["nativeFields"]>} */
-export function nativeFields(data, nativeEvent) {
+function nativeFields(data, nativeEvent) {
   /** @type {Record<string, any>} */
   const out = {};
   if (Object.hasOwn(data, 'conversationId')) out.session_id = data.conversationId;
@@ -93,28 +85,65 @@ export function nativeFields(data, nativeEvent) {
     if (!Number.isSafeInteger(n) || n < 0) throw relayError('INVALID_INPUT', 'invalid executionNum');
     out.stop_hook_active = n > 0;
   }
-  const tool = nativeEvent === 'PreToolUse' ? projectToolCall(data.toolCall) : null;
-  if (tool !== null) { out.tool_name = tool.name; out.tool_input = tool.input; }
+  const call = data.toolCall;
+  if (nativeEvent === 'PreToolUse' && object(call) && typeof call.name === 'string') {
+    const tool = projectToolCall(call.name, call.args);
+    out.tool_name = tool.name;
+    out.tool_input = tool.input;
+  }
   return out;
 }
 // agy's toolCall as relay's tool: run_command becomes Bash with { command: CommandLine };
-// every other tool keeps its own name and argument object ({} when absent). null when
-// toolCall carries no string name.
-/** @param {unknown} toolCall @returns {{name: string, input: Record<string, any>}|null} */
-export function projectToolCall(toolCall) {
-  if (!object(toolCall) || typeof toolCall.name !== 'string') return null;
-  const { name, args } = toolCall;
+// every other tool keeps its own name and argument object ({} when absent).
+/** @param {string} name @param {unknown} args @returns {{name: string, input: Record<string, any>}} */
+function projectToolCall(name, args) {
   return { name: name === 'run_command' ? 'Bash' : name,
     input: name === 'run_command' && object(args) && typeof args.CommandLine === 'string' ? { command: args.CommandLine } : object(args) ? args : {} };
 }
-const ops = () => createProcessOps();
 /** @param {import("../types.js").ProcessRow} row */
-export const isHarness = (row) => row.comm === 'agy';
-/** @param {import("../types.js").AncestryOptions} [options] */
-export function resolveSessionPid({ startPid = process.pid, ancestors = (pid) => ops().ancestors(pid) } = {}) {
-  return nearestSessionPid(ancestors(startPid), { isHarness });
+const isHarness = (row) => row.comm === 'agy';
+
+/** @type {Record<string, import("./hook-fields.js").HookFields>} */
+const hookFields = {
+  PreToolUse: { tool: true },
+  SessionStart: { private: { transcriptPath: (d) => fact(d, 'transcriptPath', absolutePath) } },
+  Stop: { facts: {
+    terminationReason: (d) => fact(d, 'terminationReason', smallText),
+    executionNum: (d) => fact(d, 'executionNum', count),
+    fullyIdle: (d) => fact(d, 'fullyIdle', boolean),
+  } },
+};
+
+/** @param {Record<string, any>} data @returns {NonNullable<import("./hook-fields.js").HookPayload["tool"]>} */
+function hookTool(data) {
+  const { toolCall } = data;
+  if (!object(toolCall) || !nameText(toolCall.name)) reject('invalid native tool fields');
+  const { name, args } = toolCall;
+  const withinBounds = withinToolInputBounds(object(args) ? args : {});
+  const projected = projectToolCall(name, args);
+  return {
+    display: { name: valid(projected.name), id: missing() },
+    rawInput: projected.input,
+    private: {
+      toolInput: withinBounds ? valid(projected.input) : invalid(),
+      command: name === 'run_command' && object(args) ? fact(args, 'CommandLine', textOf(LIMITS.command)) : missing(),
+    },
+  };
 }
-/** @param {import("../types.js").AncestryOptions} [options] */
-export function resolveTerminalPid({ startPid = process.pid, ancestors = (pid) => ops().ancestors(pid) } = {}) {
-  return nearestTerminalPid(ancestors(startPid), isHarness);
+
+/** @param {string} nativeEvent @param {Record<string, any>} data @param {boolean} hasTool @returns {import("./hook-fields.js").HookPayload} */
+function hookPayload(nativeEvent, data, hasTool) {
+  const identity = fact(data, 'conversationId', idText, (sessionId) => ({ agentId: `agy:${sessionId}`, sessionId }));
+  const workspace = Array.isArray(data.workspacePaths) ? data.workspacePaths[0] : undefined;
+  const nativeCwd = absolutePath(workspace) ? workspace : null;
+  if (nativeEvent === 'Stop') return { identity, nativeCwd, tool: null };
+  if (identity.status !== 'valid') reject('native input requires a conversation id');
+  const tool = hasTool ? hookTool(data) : null;
+  if (nativeCwd === null) reject('native input requires an absolute cwd');
+  return { identity, nativeCwd, tool };
 }
+
+export const adapter = createAdapter('agy', {
+  events, hookEvents, replies, outerTimeouts, encodeReply, isHarness, failureExitCode, nativeFields, hookFields, hookPayload,
+  stopFlagOf: ({ executionNum }) => executionNum?.status === 'valid' ? valid(executionNum.value > 0) : executionNum,
+});

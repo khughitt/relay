@@ -1,16 +1,23 @@
 // @ts-check
-import * as claudeCode from './claude-code.js';
-import * as agy from './agy.js';
-import * as codex from './codex.js';
-import * as opencode from './opencode.js';
-import * as pi from './pi.js';
+import { adapter as claudeCode } from './claude-code.js';
+import { adapter as agy } from './agy.js';
+import { adapter as codex } from './codex.js';
+import { adapter as opencode } from './opencode.js';
+import { adapter as pi } from './pi.js';
 import { parsePayload } from './payload.js';
+import { HARNESSES, isHarnessName } from '../harnesses.js';
 import { relayError, validateEvent } from '../protocol.js';
-/** @type {Record<string, import("../types.js").Adapter>} */
-const adapters = { 'claude-code': claudeCode, codex, opencode, agy, pi };
+/** @type {Record<import("../types.js").Harness, ReturnType<typeof import("./create-adapter.js").createAdapter>>} */
+const adapters = {
+  [claudeCode.harness]: claudeCode,
+  [codex.harness]: codex,
+  [opencode.harness]: opencode,
+  [agy.harness]: agy,
+  [pi.harness]: pi,
+};
 /** @param {string} harness */
 export function adapterFor(harness) {
-  if (!Object.hasOwn(adapters, harness)) throw relayError('UNSUPPORTED_HARNESS', 'unsupported harness');
+  if (!isHarnessName(harness)) throw relayError('UNSUPPORTED_HARNESS', 'unsupported harness');
   return adapters[harness];
 }
 // The subscriber-facing hook mapping for one native event; UNSUPPORTED_EVENT when the adapter has no decoder for it.
@@ -24,7 +31,7 @@ export function hookEventOf(adapter, nativeEvent) {
 /** @param {import("../types.js").ProcessRow[]} chain @param {{executableOf: (pid: number) => string}} ops @returns {{harness: string, index: number}|null} */
 export function nearestHarness(chain, ops) {
   for (let index = 1; index < chain.length; index++) {
-    for (const [harness, adapter] of Object.entries(adapters)) if (adapter.isHarness(chain[index], ops)) return { harness, index };
+    for (const harness of HARNESSES) if (adapters[harness].isHarness(chain[index], ops)) return { harness, index };
   }
   return null;
 }

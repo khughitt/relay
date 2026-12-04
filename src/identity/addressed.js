@@ -1,13 +1,18 @@
 // @ts-check
 // Exact process and registry evidence for a detached agent address.
 import { isDeepStrictEqual } from 'node:util';
+import { isHarnessName } from '../harnesses.js';
 import { validateHandle } from '../handle.js';
 import { relayError } from '../protocol.js';
 
 export const ADDRESS_BATCH = 4;
 export const monotonicMs = () => Number(process.hrtime.bigint() / 1000000n);
 /** @param {unknown} value @returns {value is string} */
-export const isAddressedAgentId = (value) => typeof value === 'string' && /^(claude-code|codex|opencode|agy|pi):[^\p{Cc}]{1,256}$/u.test(value);
+export function isAddressedAgentId(value) {
+  if (typeof value !== 'string') return false;
+  const colon = value.indexOf(':');
+  return colon > 0 && isHarnessName(value.slice(0, colon)) && /^[^\p{Cc}]{1,256}$/u.test(value.slice(colon + 1));
+}
 
 /** @param {unknown} value @returns {import('../types.js').PeerMember} */
 export function validateMember(value) {

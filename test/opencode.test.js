@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { resolveSessionPid, resolveTerminalPid, reduceState } from '../src/adapters/opencode.js';
+import { adapterFor } from '../src/adapters/index.js';
+const { resolveSessionPid, resolveTerminalPid, reduceState } = adapterFor('opencode');
 test('the idle that follows an error does not erase it', () => {
   assert.equal(reduceState('error', 'working'), 'error');
   assert.equal(reduceState('idle', 'error'), 'error');

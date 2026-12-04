@@ -7,12 +7,9 @@
 export const VERSION_COMM = /^[0-9]+(\.[0-9]+)+$/;
 // The walk never continues past the nearest harness process: a pid borrowed from an outer
 // session is worse than none.
-/** @param {import("../types.js").ProcessRow[]} chain @param {{isHarness: (row: import("../types.js").ProcessRow) => boolean, roles?: readonly string[], argvOf?: (pid: number) => string[]}} options */
-export function nearestSessionPid(chain, { isHarness, roles = [], argvOf }) {
-  const nearest = chain.find((row, index) => index > 0 && isHarness(row));
-  if (!nearest) return null;
-  if (roles.length > 0 && roles.includes((/** @type {(pid: number) => string[]} */ (argvOf))(nearest.pid)[1])) return null;
-  return nearest.pid;
+/** @param {import("../types.js").ProcessRow[]} chain @param {(row: import("../types.js").ProcessRow) => boolean} isHarness */
+export function nearestSessionPid(chain, isHarness) {
+  return chain.find((row, index) => index > 0 && isHarness(row))?.pid ?? null;
 }
 // The predicate sees only processes that own a terminal, so any read it makes is gated by it.
 /** @param {import("../types.js").ProcessRow[]} chain @param {(row: import("../types.js").ProcessRow, index: number) => boolean} isTerminal */

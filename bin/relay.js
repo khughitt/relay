@@ -4,7 +4,8 @@ import { realpathSync, readFileSync, constants, openSync, fstatSync, readSync, c
 import { isAbsolute } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { relayError } from '../src/protocol.js';
-import { HOOK_HARNESSES, commandAt, commandFor, stripGlobals, resolveMode, helpText, rootHelp } from '../src/commands.js';
+import { HARNESSES, isHarnessName } from '../src/harnesses.js';
+import { commandAt, commandFor, stripGlobals, resolveMode, helpText, rootHelp } from '../src/commands.js';
 import { paths } from '../src/bus/paths.js';
 // Each command loads its own modules when it runs: `relay hook` is on every relayed tool call, so
 // its startup pays only for the dispatch path (test/startup.test.js).
@@ -58,7 +59,7 @@ function parse(args, { harness }) {
   }
   const [flag, name, ...tail] = args, nativeEvent = tail.at(-1), options = tail.slice(0, -1);
   if (flag !== '--harness' || !name || name.startsWith('--')) throw usage('hook requires --harness NAME first');
-  if (!HOOK_HARNESSES.includes(name)) throw usage(`--harness must be one of ${HOOK_HARNESSES.join(', ')}, got ${JSON.stringify(name)}`);
+  if (!isHarnessName(name)) throw usage(`--harness must be one of ${HARNESSES.join(', ')}, got ${JSON.stringify(name)}`);
   const order = () => usage('hook requires [--outer-ms N] [--subscribers FILE] then exactly one EVENT');
   if (!nativeEvent || nativeEvent.startsWith('--')) throw order();
   /** @type {{harness: string, nativeEvent: string, outerMs?: number, subscribersPath?: string}} */

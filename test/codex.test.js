@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { resolveSessionPid, resolveTerminalPid, reduceState, stateForEvent } from '../src/adapters/codex.js';
-import { normalizeEvent } from '../src/adapters/index.js';
+import { adapterFor, normalizeEvent } from '../src/adapters/index.js';
 import { STATES } from '../src/protocol.js';
+
+const { resolveSessionPid, resolveTerminalPid, reduceState, stateForEvent } = adapterFor('codex');
 test('codex reduces a level to itself — it has no state that depends on what came before', () => {
   for (const level of STATES) assert.equal(reduceState(level, null), level);
   assert.equal(reduceState('done', 'working'), 'done');

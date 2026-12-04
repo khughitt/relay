@@ -2,14 +2,14 @@
 import * as fs from 'node:fs/promises';
 import { dirname, isAbsolute, resolve } from 'node:path';
 import { relayError } from './protocol.js';
+import { HARNESSES, isHarnessName } from './harnesses.js';
 import { CLEANUP_MS, SUPERVISOR_STARTUP_MS } from './child.js';
 import { adapterFor, hookEventOf } from './adapters/index.js';
-import { HOOK_KINDS, TOOL_KINDS, privateFieldsFor } from './adapters/hook-event.js';
+import { HOOK_KINDS, TOOL_KINDS } from './adapters/hook-event.js';
 import { checkPrivate } from './bus/store.js';
 
 export const RECONCILE = 'reconcile';
 export const SCHEMA = 3;
-const HARNESSES = ['agy', 'claude-code', 'codex', 'opencode', 'pi'];
 const FIELDS = ['name', 'role', 'kinds', 'harnesses', 'tools', 'nativeEvents', 'argv', 'timeoutMs', 'registry', 'privateFields', 'purpose'];
 const CONFIG_FIELDS = ['schema', 'searchPath', 'subscribers'];
 const ROLES = ['guard', 'notice', 'observer'];
@@ -34,7 +34,7 @@ const admitted = (harnesses) => harnesses ?? HARNESSES;
 
 // Each (harness, kind) pair a guard or notice names must select native events, and every one of
 // them must carry the role's native channel: refusal for guards, context for notices.
-/** @param {string} where @param {{harnesses: string[], kinds: string[], nativeEvents: string[]|null}} selector @param {'refuse'|'context'} channel */
+/** @param {string} where @param {{harnesses: readonly string[], kinds: string[], nativeEvents: string[]|null}} selector @param {'refuse'|'context'} channel */
 function requireChannel(where, { harnesses, kinds, nativeEvents }, channel) {
   const label = channel === 'refuse' ? 'refusal' : 'context';
   for (const harness of harnesses) for (const kind of kinds) {
@@ -43,7 +43,7 @@ function requireChannel(where, { harnesses, kinds, nativeEvents }, channel) {
   }
 }
 
-/** @param {string} where @param {unknown} v @param {{harnesses: string[], kinds: string[], nativeEvents: string[]|null}} selector @returns {import("./types.js").PrivateSelection[]} */
+/** @param {string} where @param {unknown} v @param {{harnesses: readonly string[], kinds: string[], nativeEvents: string[]|null}} selector @returns {import("./types.js").PrivateSelection[]} */
 function validatePrivateFields(where, v, { harnesses, kinds, nativeEvents }) {
   if (v === undefined) return [];
   if (!Array.isArray(v)) fail(`${where}: privateFields must be a list of {nativeEvent, fields}`);
@@ -54,7 +54,7 @@ function validatePrivateFields(where, v, { harnesses, kinds, nativeEvents }) {
     seen.add(entry.nativeEvent);
     const selectedBy = harnesses.filter((harness) => kinds.some((kind) => nativeEventsFor(harness, kind, nativeEvents).includes(entry.nativeEvent)));
     if (!selectedBy.length) fail(`${where}: privateFields ${entry.nativeEvent} is not an event this subscriber selects`);
-    if (!list(entry.fields, (field) => typeof field === 'string' && selectedBy.some((harness) => privateFieldsFor(harness, entry.nativeEvent).includes(field)))) {
+    if (!list(entry.fields, (field) => typeof field === 'string' && selectedBy.some((harness) => adapterFor(harness).privateFieldsFor(entry.nativeEvent).includes(field)))) {
       fail(`${where}: privateFields for ${entry.nativeEvent} must be a nonempty unique list of its private fields`);
     }
     return { nativeEvent: entry.nativeEvent, fields: [...entry.fields] };
@@ -73,7 +73,7 @@ function validateSubscriber(v, index) {
   const kinds = observer ? [...HOOK_KINDS, RECONCILE] : HOOK_KINDS;
   if (!list(v.kinds, (kind) => kinds.includes(kind))) fail(`${where}: kinds must be a nonempty unique list of hook kinds`);
   const harnesses = v.harnesses ?? null, tools = v.tools ?? null, nativeEvents = v.nativeEvents ?? null;
-  if (harnesses !== null && !list(harnesses, (harness) => HARNESSES.includes(harness))) fail(`${where}: harnesses must be a nonempty unique list of harness names`);
+  if (harnesses !== null && !list(harnesses, isHarnessName)) fail(`${where}: harnesses must be a nonempty unique list of harness names`);
   if (!observer && harnesses === null) fail(`${where}: a ${v.role} must name its harnesses`);
   if (tools !== null && !list(tools, text)) fail(`${where}: tools must be a nonempty unique list of tool names`);
   if (tools !== null && !v.kinds.every((/** @type {string} */ kind) => TOOL_KINDS.includes(kind))) fail(`${where}: a tools filter requires only tool kinds (${TOOL_KINDS.join(', ')})`);
