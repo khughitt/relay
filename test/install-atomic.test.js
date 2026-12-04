@@ -33,7 +33,8 @@ test('apply writes and fsyncs the artifact before the first target rename', asyn
   applyArtifact(p.artifact, artifact([change(p.target, 'before', 'after')]), { io });
   assert.equal(await readFile(p.target, 'utf8'), 'after');
   assert.equal(JSON.parse(await readFile(p.artifact, 'utf8')).changes[0].after, 'after');
-  assert.ok(calls.findIndex(([kind]) => kind === 'fsync') < calls.findIndex(([kind]) => kind === 'rename'));
+  assert.deepEqual(calls.map(([kind]) => kind), ['fsync', 'rename', 'fsync', 'rename']);
+  assert.deepEqual(calls.filter(([kind]) => kind === 'rename').map(([, , to]) => to), [p.artifact, p.target]);
 });
 
 test('apply refuses preimage drift and a present before-null target', async t => {
@@ -44,6 +45,39 @@ test('apply refuses preimage drift and a present before-null target', async t =>
   assert.throws(() => applyArtifact(p.artifact, artifact([change(p.target, null, 'after')])),
     { code: 'TARGET_DRIFT', message: `target drift: ${p.target} matches neither image; apply expected it absent` });
   assert.equal(await readFile(p.target, 'utf8'), 'third-party');
+});
+
+test('apply preflights later targets before saving the artifact or changing earlier targets', async t => {
+  const p = await setup(t), second = join(p.dir, 'second.json');
+  await writeFile(p.target, 'before');
+  await writeFile(second, 'drift');
+  const value = artifact([change(p.target, 'before', 'after'), change(second, 'before', 'after')]);
+  assert.throws(() => applyArtifact(p.artifact, value), { code: 'TARGET_DRIFT' });
+  assert.equal(fs.existsSync(p.artifact), false);
+  assert.equal(await readFile(p.target, 'utf8'), 'before');
+
+  await writeFile(p.artifact, 'existing recovery artifact');
+  fs.unlinkSync(second);
+  fs.symlinkSync(p.target, second);
+  assert.throws(() => applyArtifact(p.artifact, value), { code: 'UNSAFE_TARGET' });
+  assert.equal(await readFile(p.artifact, 'utf8'), 'existing recovery artifact');
+  assert.equal(await readFile(p.target, 'utf8'), 'before');
+});
+
+test('apply rechecks a target that changes after preflight', async t => {
+  const p = await setup(t);
+  await writeFile(p.target, 'before');
+  const io = {
+    ...fs,
+    renameSync(from, to) {
+      fs.renameSync(from, to);
+      if (to === p.artifact) fs.writeFileSync(p.target, 'drift after preflight');
+    },
+  };
+  assert.throws(() => applyArtifact(p.artifact, artifact([change(p.target, 'before', 'after')]), { io }),
+    { code: 'TARGET_DRIFT' });
+  assert.equal(await readFile(p.target, 'utf8'), 'drift after preflight');
+  assert.equal(fs.existsSync(p.artifact), true);
 });
 
 test('apply and rollback name an absent target that the operation expected to hold an image', async t => {

@@ -4,19 +4,16 @@
 // harness under relay's state directory and never committed to any repository.
 import * as fs from 'node:fs/promises';
 import { dirname, isAbsolute, join } from 'node:path';
-import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { paths } from '../bus/paths.js';
 import { withLock } from '../bus/lock.js';
 import { checkPrivate, ensurePrivateDir } from '../bus/store.js';
-import { parseContractBlock } from '../install/qualification.js';
+import { AT, HARNESSES, parseContractBlock } from '../install/qualification.js';
 import { relayError } from '../protocol.js';
+import { writeDurableJson } from './durable-json.js';
 
-/** The harnesses the contract store, and the shared observations file, are kept for. */
-export const HARNESSES = Object.freeze(['claude-code', 'codex', 'agy']);
 const KEYS = ['schema', 'harness', 'observations', 'attempts', 'resets', 'alarms', 'cutovers'];
 const ATTEMPT = /^[A-Za-z0-9][A-Za-z0-9._:+-]{0,127}$/;
-const AT = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?Z)?$/;
 
 /** @param {unknown} value @returns {value is Record<string, any>} */
 const object = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -116,17 +113,7 @@ export async function readContractObservations(file, harness) {
 async function writeStore(file, value) {
   await ensurePrivateDir(dirname(file));
   await privately(file, false);
-  const temp = `${file}.tmp.${process.pid}.${randomUUID()}`;
-  try {
-    const handle = await fs.open(temp, 'wx', 0o600);
-    try { await handle.writeFile(`${JSON.stringify(value, null, 2)}\n`); await handle.sync(); } finally { await handle.close(); }
-    await fs.rename(temp, file);
-  } catch (cause) {
-    await fs.rm(temp, { force: true });
-    throw relayError('IO_ERROR', `cannot write contract store ${file}`, cause);
-  }
-  const directory = await fs.open(dirname(file), 'r');
-  try { await directory.sync(); } finally { await directory.close(); }
+  await writeDurableJson(file, value, 0o600, 'contract store');
 }
 
 /** @param {unknown[]} before @param {unknown[]} after @param {string} what */

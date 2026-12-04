@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmod, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import promises, { chmod, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { appendObservation, readContractObservations, readStore, recordCutovers, storePath, updateStore } from '../src/qualification/index.js';
@@ -38,6 +39,26 @@ test('an absent store reads empty; appending creates a private file and keeps ev
     [['attempt-1', '2.1.336', '2026-12-04T00:00:00Z'], ['attempt-2', '2.1.336', '2026-12-05T00:00:00Z']], 'the same version twice: both kept, in order');
   assert.equal((await readContractObservations(file, 'claude-code')).length, 2);
   assert.deepEqual((await readdir(join(file, '..'))).sort(), ['claude-code.json'], 'no temporary or lock file is left behind');
+});
+
+test('a directory fsync failure is reported as IO_ERROR with its cause', async (t) => {
+  const { file } = await scratch(t);
+  const open = promises.open;
+  const failure = Object.assign(new Error('directory sync failed'), { code: 'EIO' });
+  const opened = t.mock.method(promises, 'open', async (path, ...args) => {
+    const handle = await open(path, ...args);
+    if (path === join(file, '..')) handle.sync = async () => { throw failure; };
+    return handle;
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(updateStore(file, 'claude-code', (store) => store), {
+      code: 'IO_ERROR', message: `cannot write contract store ${file}`, cause: failure,
+    });
+  } finally {
+    opened.mock.restore();
+    syncBuiltinESMExports();
+  }
 });
 
 test('observations and cutovers are append-only, and the store holds contract observations only', async (t) => {

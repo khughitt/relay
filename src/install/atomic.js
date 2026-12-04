@@ -73,6 +73,7 @@ const targetState = (change, io, operation) => {
 /** @param {string} path @param {unknown} value */
 export function applyArtifact(path, value, { io = fs } = {}) {
   const artifact = validateArtifact(value);
+  for (const change of artifact.changes) targetState(change, io, 'apply');
   writeAtomicSync(path, `${JSON.stringify(artifact)}\n`, { io });
   for (const change of artifact.changes) {
     if (targetState(change, io, 'apply') === 'before') writeAtomicSync(change.path, change.after, { io });

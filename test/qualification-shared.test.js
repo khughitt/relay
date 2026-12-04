@@ -33,6 +33,7 @@ test('an absent shared file reads empty; a written one returns its blocks in ord
   const observations = [entry('attempt-1', '2.1.335', '2026-12-03T00:00:00Z'), entry('attempt-2')];
   assert.deepEqual(await promoteObservations({ target, harness: 'claude-code', platform: PLATFORM, host: 'host-a', observations, lock }), { added: 2, total: 2 });
   assert.deepEqual(await readSharedObservations(target, 'claude-code'), observations.map((o) => o.block), 'copied whole: relay commit, cases and context limit unchanged');
+  assert.equal((await stat(target)).mode & 0o777, 0o666 & ~process.umask());
   const written = JSON.parse(await readFile(target, 'utf8'));
   assert.deepEqual(written, { schema: 1, harness: 'claude-code', observations });
   assert.deepEqual((await readdir(join(target, '..'))).sort(), ['claude-code.observations.json', 'probing-hosts.json'], 'no temporary file or lock in the synced directory');

@@ -22,7 +22,7 @@ export const BUILD_STATUSES = Object.freeze(['passed', 'unknown', 'unavailable',
 /** passed: observed to hold; drift: observed to fail; unknown: the run could not establish it; not-applicable: the mode cannot show it. */
 export const CONTRACT_STATUSES = Object.freeze(['passed', 'drift', 'unknown', 'not-applicable']);
 export const QUALIFICATION_ROLES = Object.freeze(['guard', 'notice', 'observer', 'registry']);
-const HARNESSES = ['claude-code', 'codex', 'agy'];
+export const HARNESSES = Object.freeze(['claude-code', 'codex', 'agy']);
 const KEYS = ['schema', 'harness', 'build', 'contract', 'note'];
 const BUILD_KEYS = ['relayCommit', 'configDigest', 'platform', 'note', 'routes'];
 const BUILD_ROUTE_KEYS = ['event', 'role', 'outerMs', 'cases', ...BUILD_CHECKS];
@@ -32,7 +32,7 @@ const OWNER = /^[a-z][a-z0-9]*-[0-9a-f]{6}$/;
 const TOKEN = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$/;
 const VERSION = /^(0|[1-9]\d*)(\.(0|[1-9]\d*))*$/;
 // A UTC observation time: a date, or a date and time ending in Z.
-const AT = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?Z)?$/;
+export const AT = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?Z)?$/;
 const EVIDENCE_LIMIT = 4096;
 
 /** @param {unknown} value @returns {value is Record<string, any>} */

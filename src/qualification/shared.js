@@ -4,11 +4,12 @@
 // the host the operator declares in the sibling `probing-hosts.json` writes it.
 import * as fs from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { HARNESSES } from '../install/qualification.js';
 import { isDeepStrictEqual } from 'node:util';
 import { withLock } from '../bus/lock.js';
 import { relayError } from '../protocol.js';
-import { HARNESSES, validateObservations } from './store.js';
+import { validateObservations } from './store.js';
+import { writeDurableJson } from './durable-json.js';
 
 /** The writer declaration's file name, beside the shared observations file it governs. */
 export const DECLARATION = 'probing-hosts.json';
@@ -88,21 +89,6 @@ export async function readWriterDeclaration(file) {
   return /** @type {import("../types.js").WriterDeclaration} */ (value);
 }
 
-/** Writes the file through a temporary sibling and a rename, flushing both and the directory. @param {string} file @param {unknown} value */
-async function writeShared(file, value) {
-  const temp = join(dirname(file), `.${basename(file)}.tmp.${process.pid}.${randomUUID()}`);
-  try {
-    const handle = await fs.open(temp, 'wx', 0o666);
-    try { await handle.writeFile(`${JSON.stringify(value, null, 2)}\n`); await handle.sync(); } finally { await handle.close(); }
-    await fs.rename(temp, file);
-  } catch (cause) {
-    await fs.rm(temp, { force: true });
-    throw relayError('IO_ERROR', `cannot write shared observations file ${file}`, cause);
-  }
-  const directory = await fs.open(dirname(file), 'r');
-  try { await directory.sync(); } finally { await directory.close(); }
-}
-
 /**
  * Copies host store observations into the shared file. The sibling declaration is read first, and
  * unless it names this host and platform for the harness the call refuses before the target is
@@ -132,7 +118,7 @@ export async function promoteObservations({ target, harness, platform, host, obs
     }
     if (!added.length) return { added: 0, total: current.observations.length };
     const next = validateShared(target, { schema: 1, harness, observations: [...current.observations, ...added] }, harness);
-    await writeShared(target, next);
+    await writeDurableJson(target, next, 0o666, 'shared observations file');
     return { added: added.length, total: next.observations.length };
   });
   return value;
