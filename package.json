@@ -11,15 +11,15 @@
     ".": "./src/index.js",
     "./opencode": "./integrations/opencode/plugin.js",
     "./pi": "./integrations/pi/index.js",
-    "./fixtures/handles.json": "./test/fixtures/handles.json",
-    "./fixtures/ancestry.json": "./test/fixtures/ancestry.json",
-    "./fixtures/whoami.json": "./test/fixtures/whoami.json",
+    "./fixtures/handles.json": "./tests/fixtures/handles.json",
+    "./fixtures/ancestry.json": "./tests/fixtures/ancestry.json",
+    "./fixtures/whoami.json": "./tests/fixtures/whoami.json",
     "./qualification": "./src/install/qualification.js",
     "./qualification/store": "./src/qualification/index.js",
-    "./fixtures/hook-qualification.json": "./test/fixtures/hook-qualification.json"
+    "./fixtures/hook-qualification.json": "./tests/fixtures/hook-qualification.json"
   },
   "scripts": {
-    "test": "node --test test/*.test.js integrations/*/*.test.mjs"
+    "test": "node --test tests/*.test.js integrations/*/*.test.mjs"
   },
   "files": [
     "bin/",
@@ -28,10 +28,10 @@
     "integrations/forward/*.js",
     "integrations/opencode/*.js",
     "integrations/pi/*.js",
-    "test/fixtures/handles.json",
-    "test/fixtures/ancestry.json",
-    "test/fixtures/whoami.json",
-    "test/fixtures/hook-qualification.json",
+    "tests/fixtures/handles.json",
+    "tests/fixtures/ancestry.json",
+    "tests/fixtures/whoami.json",
+    "tests/fixtures/hook-qualification.json",
     "docs/api.md",
     "docs/registry.md",
     "docs/adapters.md",

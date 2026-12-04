@@ -108,7 +108,7 @@ Private fields, delivered to guards and notices and to an observer only when it 
 
 A before-tool event whose tool name is invalid, or whose tool input is not an object, fails as infrastructure (`INVALID_INPUT`). A before-tool input that is an object but crosses its structural bound is an `invalid` Fact: the event still publishes (the registry event is the released one), and only a matching guard, which would decide on input it cannot be given, fails closed with `INVALID_INPUT`; with no matching guard the tool call is not refused. On post-tool events the same fields stay explicit Facts so an occurrence observer can count or diagnose without a false value. Private fields never enter registry state or another subscriber's envelope.
 
-The synthetic fixture pairs in `test/fixtures/hook-events/` (with `manifest.json` naming the consumer revisions each payload was derived from) cover every native event in these tables. Fixture coverage is decoding evidence only: live delivery on a given harness version and session mode is qualified separately.
+The synthetic fixture pairs in `tests/fixtures/hook-events/` (with `manifest.json` naming the consumer revisions each payload was derived from) cover every native event in these tables. Fixture coverage is decoding evidence only: live delivery on a given harness version and session mode is qualified separately.
 
 ## Session process handle and ancestry
 
@@ -209,7 +209,7 @@ Observers match on `event.kind` (which state reduction does not alter) and read 
 
 ### Codex worker rows and root retirement
 
-A Codex payload carrying `agent_id` is a worker's event (`src/adapters/codex.js`): its `agentId` is `codex:<agent_id>`, its `sessionId` is `<agent_id>`, `scope` is `'worker'`, and `root` is `codex:<session_id>` (the root session's agent ID, never an immediate parent). `agent_id` must be nonempty text other than `session_id`; `SubagentStart` and `SubagentStop` require it, and any violation is `INVALID_INPUT`. `SubagentStop` refuses as `Stop` does (`{"decision":"block","reason":...}`, exit `2`). `test/fixtures/registry-workers.json` is the shared schema-2 worker fixture.
+A Codex payload carrying `agent_id` is a worker's event (`src/adapters/codex.js`): its `agentId` is `codex:<agent_id>`, its `sessionId` is `<agent_id>`, `scope` is `'worker'`, and `root` is `codex:<session_id>` (the root session's agent ID, never an immediate parent). `agent_id` must be nonempty text other than `session_id`; `SubagentStart` and `SubagentStop` require it, and any violation is `INVALID_INPUT`. `SubagentStop` refuses as `Stop` does (`{"decision":"block","reason":...}`, exit `2`). `tests/fixtures/registry-workers.json` is the shared schema-2 worker fixture.
 
 Root retirement and worker lifecycle under shared process handles (`src/bus/transaction.js`):
 

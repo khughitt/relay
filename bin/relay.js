@@ -8,7 +8,7 @@ import { HARNESSES, isHarnessName } from '../src/harnesses.js';
 import { commandAt, commandFor, stripGlobals, resolveMode, helpText, rootHelp } from '../src/commands.js';
 import { paths } from '../src/bus/paths.js';
 // Each command loads its own modules when it runs: `relay hook` is on every relayed tool call, so
-// its startup pays only for the dispatch path (test/startup.test.js).
+// its startup pays only for the dispatch path (tests/startup.test.js).
 /** @type {(...args: Parameters<typeof import('../src/dispatch.js').dispatchHook>) => ReturnType<typeof import('../src/dispatch.js').dispatchHook>} */
 const dispatchHook = async (...args) => (await import('../src/dispatch.js')).dispatchHook(...args);
 // A bounded raw look at the named subscriber file (at most 64 KiB, JSON only): does any subscriber

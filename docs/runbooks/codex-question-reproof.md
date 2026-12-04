@@ -23,7 +23,7 @@ Keep canonical inputs and outputs under the task's persistent WORK_ROOT director
 Use a fresh output directory each time, including after failures:
 
 ```sh
-node tools/codex-question/reprove.mjs \
+node scripts/codex-question/reprove.mjs \
   --baseline-source "$WORK_ROOT/relay/<task-id>/codex-rust-v0.165.0.tar.gz" \
   --source "$WORK_ROOT/relay/<task-id>/reproof-0.166.0/codex-rust-v0.166.0.tar.gz" \
   --bin "$HOME/.codex/packages/standalone/releases/0.166.0-x86_64-unknown-linux-musl/bin/codex" \
@@ -78,8 +78,8 @@ and result hashes; a successful recheck does not silently replace the reviewed p
 For focused source tests, set `RELAY_CODEX_SOURCE_ROOT` to the generated
 `source-0.166.0` directory and `RELAY_CODEX_SOURCE_VERSION=0.166.0`; set
 `RELAY_CODEX_TEST_BIN` to the exact binary for positive evidence validation.
-Use `just test-one test/codex-source-proof.test.js test/codex-reproof.test.js
-test/codex-evidence.test.js` on Node 22 and the development runtime. Without the
+Use `just test-one tests/codex-source-proof.test.js tests/codex-reproof.test.js
+tests/codex-evidence.test.js` on Node 22 and the development runtime. Without the
 source input, archive-dependent source tests explicitly skip; a skip is not proof.
 Run mandatory hygiene and obey the invoking checkout's test policy for broad work.
 

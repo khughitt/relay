@@ -67,7 +67,9 @@ Each hook entry written by `relay install` invokes `relay.js` through the instal
 - `integrations/pi/index.js` — pi extension (exported as package subpath relay/pi); `integrations/forward/` is the hook queue it shares with the OpenCode plugin.
 - `schemas/interaction/message.schema.json` — Packaged JSON Schema for interaction envelopes.
 - `docs/` — Shipped public reference contracts and operator runbooks, plus contributor guides in the repository.
-- `test/` — Runtime test suite, portable fixtures (`test/fixtures/handles.json`, `test/fixtures/ancestry.json`), and compile-time contract checks (`test/types/`).
+- `tests/` — Runtime test suite, portable fixtures (`tests/fixtures/handles.json`, `tests/fixtures/ancestry.json`), and compile-time contract checks (`tests/types/`).
+- `scripts/` — Repository maintenance: harness probes, hook qualification, and release checks.
+- `tools/` — Files copied from other repositories (see `tools/README.md`) and the shared palette data.
 
 ## Documentation
 
@@ -101,7 +103,7 @@ Relay's registered pre-release stage skips routine broad local tests by default.
 
 ```sh
 just check-hygiene
-just test-one test/cli.test.js
+just test-one tests/cli.test.js
 just docs
 just check
 just test-full

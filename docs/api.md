@@ -11,12 +11,12 @@ Package `"relay"` exports (`package.json`):
 - `.` (`./src/index.js`): named root exports documented below.
 - `./opencode` (`./integrations/opencode/plugin.js`): the async OpenCode plugin function (`Relay`).
 - `./pi` (`./integrations/pi/index.js`): the pi extension factory, as the default export.
-- `./fixtures/handles.json` (`./test/fixtures/handles.json`): portable process-handle schema fixtures.
-- `./fixtures/ancestry.json` (`./test/fixtures/ancestry.json`): portable process-ancestry fixtures.
-- `./fixtures/whoami.json` (`./test/fixtures/whoami.json`): portable calling-session conformance cases.
+- `./fixtures/handles.json` (`./tests/fixtures/handles.json`): portable process-handle schema fixtures.
+- `./fixtures/ancestry.json` (`./tests/fixtures/ancestry.json`): portable process-ancestry fixtures.
+- `./fixtures/whoami.json` (`./tests/fixtures/whoami.json`): portable calling-session conformance cases.
 - `./qualification` (`./src/install/qualification.js`): the schema-2 HookQualification record and route admission, for a settings generator or preflight outside relay ([Route qualification exports](#route-qualification-exports); [adapters.md](adapters.md#route-qualification)).
 - `./qualification/store` (`./src/qualification/index.js`): the host contract store's reader and writers, and the shared observations file's reader, writer declaration and promotion ([Route qualification exports](#route-qualification-exports)).
-- `./fixtures/hook-qualification.json` (`./test/fixtures/hook-qualification.json`): a valid agy HookQualification record whose unproven checks carry open owners; its routes do not qualify.
+- `./fixtures/hook-qualification.json` (`./tests/fixtures/hook-qualification.json`): a valid agy HookQualification record whose unproven checks carry open owners; its routes do not qualify.
 
 Companion reference documents:
 

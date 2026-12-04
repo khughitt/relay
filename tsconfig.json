@@ -23,20 +23,20 @@
     "scripts/hook-qualification/probes/verdict.mjs",
     "scripts/hook-qualification/statistics.mjs",
     "scripts/hook-qualification/entry.mjs",
-    "test/types/**/*.js",
-    "test/capture-hook.test.js",
-    "test/ci-workflow.test.js",
-    "test/paths.test.js",
-    "test/fixtures/ask-hook.js",
-    "test/fixtures/descendant.js",
-    "test/fixtures/module-recorder.mjs",
-    "test/fixtures/serve-worker.js",
-    "test/helpers/codex-store.js",
-    "test/helpers/darwin-results.js",
-    "test/helpers/no-sqlite.mjs",
-    "test/helpers/relay-copy.js",
-    "tools/darwin-probe/lib/identity-child.mjs",
-    "tools/darwin-probe/lib/tty.mjs"
+    "tests/types/**/*.js",
+    "tests/capture-hook.test.js",
+    "tests/ci-workflow.test.js",
+    "tests/paths.test.js",
+    "tests/fixtures/ask-hook.js",
+    "tests/fixtures/descendant.js",
+    "tests/fixtures/module-recorder.mjs",
+    "tests/fixtures/serve-worker.js",
+    "tests/helpers/codex-store.js",
+    "tests/helpers/darwin-results.js",
+    "tests/helpers/no-sqlite.mjs",
+    "tests/helpers/relay-copy.js",
+    "scripts/darwin-probe/lib/identity-child.mjs",
+    "scripts/darwin-probe/lib/tty.mjs"
   ]
   // Remaining first-party omissions from relay-de0a00 are tracked by relay-c39f0c.
   // These patterns describe paths outside the program after following imports.
@@ -45,13 +45,13 @@
   // integrations/pi/*: the host API, binding options and event fixtures need types.
   // scripts/hook-qualification/**: manifests, probe results and mocked I/O need shared shapes.
   // scripts/provenance-probe/*.mjs: scenario cases and probe process results need types.
-  // test/*.test.js: shared helpers, fixture options and deliberately invalid inputs need types.
-  // test/fixtures/*: spawned fixture arguments, transport payloads and mocks need types.
-  // test/helpers/*: shared fixture and mock contracts need types before their callers.
-  // tools/answer-probe/*.mjs: harness payloads and probe results need types.
-  // tools/codex-question/*.mjs: native routing, probe results and RPC fixtures need types.
-  // tools/codex-subagent-capture/*.mjs: capture and evidence rows need types.
-  // tools/codex-worker-claims/judge.mjs: worker trace inputs and verdicts need types.
-  // tools/darwin-probe/**: stage contexts, result rows and process errors need types.
-  // tools/release/portability.mjs: release fixture options and subprocess results need types.
+  // tests/*.test.js: shared helpers, fixture options and deliberately invalid inputs need types.
+  // tests/fixtures/*: spawned fixture arguments, transport payloads and mocks need types.
+  // tests/helpers/*: shared fixture and mock contracts need types before their callers.
+  // scripts/answer-probe/*.mjs: harness payloads and probe results need types.
+  // scripts/codex-question/*.mjs: native routing, probe results and RPC fixtures need types.
+  // scripts/codex-subagent-capture/*.mjs: capture and evidence rows need types.
+  // scripts/codex-worker-claims/judge.mjs: worker trace inputs and verdicts need types.
+  // scripts/darwin-probe/**: stage contexts, result rows and process errors need types.
+  // scripts/release/portability.mjs: release fixture options and subprocess results need types.
 }

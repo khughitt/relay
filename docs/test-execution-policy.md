@@ -22,7 +22,7 @@ needed to resolve the default produces an error. A recorded skip has null
 outcomes and counts as neither a test pass nor a timing sample.
 
 `just check-hygiene` runs ops-check, ops-docs check, and tasks check. `just check-code`
-runs strict TypeScript checking for the runtime, `test/types` contracts and selected
+runs strict TypeScript checking for the runtime, `tests/types` contracts and selected
 integration, qualification, test and tool files. [`tsconfig.json`](../tsconfig.json)
 names the checked roots and records the remaining omissions and their follow-up.
 `just check` composes both. `just gate` adds the full suite. Both hooks always run hygiene

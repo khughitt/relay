@@ -111,7 +111,7 @@ hook-pre-push-fast:
 
 # Build the Darwin probe bundle from a clean relay checkout (docs/runbooks/darwin-probe.md).
 darwin-bundle:
-    node tools/darwin-probe/bundle.mjs
+    node scripts/darwin-probe/bundle.mjs
 
 # Unpack a bundle, verify its manifest hashes, and clone its relay bundle at the recorded commit.
 darwin-bundle-check tarball:
@@ -122,7 +122,7 @@ darwin-bundle-check tarball:
     node --input-type=module -e '
     import { readFileSync } from "node:fs";
     import { join } from "node:path";
-    import { cloneBundle, verifyManifest } from "./tools/darwin-probe/probe.mjs";
+    import { cloneBundle, verifyManifest } from "./scripts/darwin-probe/probe.mjs";
     const [b, d] = process.argv.slice(1), m = JSON.parse(readFileSync(join(b, "manifest.json"), "utf8"));
     const bad = verifyManifest(b, m);
     if (bad.length) { console.error(`bundle files changed: ${bad.join(", ")}`); process.exit(1); }
@@ -132,4 +132,4 @@ darwin-bundle-check tarball:
 
 # Judge a returned results tarball and write docs/runbooks/darwin-probe.md and darwin-evidence.json.
 darwin-judge tarball:
-    node tools/darwin-probe/judge-cli.mjs --tarball {{tarball}}
+    node scripts/darwin-probe/judge-cli.mjs --tarball {{tarball}}

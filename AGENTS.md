@@ -24,14 +24,15 @@ Code follows `tools/code-organization.md`.
 - Run fresh focused checks for changed behavior and `just check-hygiene` (`ops-check`, `ops-docs check`, and `tasks check`) before committing or integrating.
 - After editing `identity.toml`, `README.md`, or `AGENTS.md`, run `just docs` (`python3 tools/ops-docs write`) so the generated identity and family blocks stay synchronized.
 - Relay's registered pre-release stage skips routine broad local tests (`test`, `test-fast`) by default; `check-code` runs at every stage, including in the commit and push hooks. A valid `.tt.toml` at the invoking checkout's Git root overrides the stage default. Do not rerun broad targets solely for a commit or gate. Policy skips are not passing tests.
-- Use `just test-full` to force the full test suite, and `just check` to run strict `tsc --checkJs --noEmit` across `src/`, `bin/`, and `test/types/`. Read `docs/test-execution-policy.md` for current activation state and coverage gaps. Fast and full commands intentionally run the same suite.
-- Test the Node 22 floor as well as the development runtime. The suite includes a local tarball install/CLI smoke test (`test/pack.test.js`) and real Linux IPC/process tests.
+- Use `just test-full` to force the full test suite, and `just check` to run strict `tsc --checkJs --noEmit` across `src/`, `bin/`, and `tests/types/`. Read `docs/test-execution-policy.md` for current activation state and coverage gaps. Fast and full commands intentionally run the same suite.
+- Test the Node 22 floor as well as the development runtime. The suite includes a local tarball install/CLI smoke test (`tests/pack.test.js`) and real Linux IPC/process tests.
 - Before removing a worktree, harvest its timing logs with `tt-report`.
 
 ## Layout
 
 - `identity.toml` — Guild identity manifest (`authority` and `[documents] references`); rendered into `README.md` and `AGENTS.md` by `tools/ops-docs`.
-- `src/types.js` — Shared JSDoc contracts; preserve runtime validation at JSON boundaries. `test/types/` holds compile-time contract checks, never runtime tests.
+- `src/types.js` — Shared JSDoc contracts; preserve runtime validation at JSON boundaries. `tests/types/` holds compile-time contract checks, never runtime tests.
+- `scripts/` — Repository maintenance: harness probes, hook qualification, and release checks. New own scripts go here, never in `tools/`, which holds copied files and the palette data.
 - `docs/api.md`, `docs/registry.md`, `docs/adapters.md`, `docs/questions.md` — Shipped reference contracts.
 - `docs/runbooks/inbox-service.md`, `docs/runbooks/registry-lock-repair.md` — Shipped operator runbooks.
 - `docs/test-execution-policy.md`, `docs/runbooks/hook-install-rollback.md`, `docs/runbooks/hook-qualification.md`, `docs/runbooks/answer-route-probes.md`, `docs/runbooks/codex-question-reproof.md`, `docs/runbooks/codex-provenance-qualification.md`, `docs/runbooks/darwin-probe.md`, `docs/runbooks/release.md` — Repository-only contributor and developer guides (not shipped in the npm tarball; shipped Markdown files must not link to them with relative Markdown links).

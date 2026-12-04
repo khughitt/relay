@@ -9,10 +9,10 @@ Start with the smallest end-to-end pilot and read its hook log, terminal capture
 summary and cleanup before running the longer cases:
 
 ```sh
-node tools/answer-probe/run.mjs --out /tmp/answer-probe-pilot --only hook-answer
-node tools/answer-probe/run.mjs --out /tmp/answer-probe-deny --only deny
-node tools/answer-probe/run.mjs --out /tmp/answer-probe-release --only release
-node tools/answer-probe/run.mjs --out /tmp/answer-probe-under-denial --only under-denial
+node scripts/answer-probe/run.mjs --out /tmp/answer-probe-pilot --only hook-answer
+node scripts/answer-probe/run.mjs --out /tmp/answer-probe-deny --only deny
+node scripts/answer-probe/run.mjs --out /tmp/answer-probe-release --only release
+node scripts/answer-probe/run.mjs --out /tmp/answer-probe-under-denial --only under-denial
 ```
 
 Use fresh output directories. Without `--only`, the driver runs all four scenarios.

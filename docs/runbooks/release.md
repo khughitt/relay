@@ -22,7 +22,7 @@ Run every step from the main checkout. Name the gh account on every gh command
    match. The whole history becomes public with the repository.
 4. **Rehearse `REL`.** Clone the repository bare into a scratch directory, tag `REL` there
    (`git -C <scratch>/relay.git tag -a v<version>-rehearsal -m rehearsal "$REL"`), and run
-   `node tools/release/portability.mjs --spec git+file://<scratch>/relay.git#v<version>-rehearsal --commit "$REL"`
+   `node scripts/release/portability.mjs --spec git+file://<scratch>/relay.git#v<version>-rehearsal --commit "$REL"`
    on both runtimes. Both must print `portability: pass`. A tag cannot be moved, so a
    git-install defect has to be found here, before anything is pushed.
 5. **Account and remote.** `gh api user --jq .login` prints `khughitt`.
@@ -35,7 +35,7 @@ Run every step from the main checkout. Name the gh account on every gh command
    must print `REL` twice, and `git ls-remote --refs origin` must list `main`, the earlier
    release tags and the new tag, nothing else.
 7. **Private refusal.** While the repository is private, run
-   `node tools/release/portability.mjs --spec git+https://github.com/khughitt/relay.git#v<version> --commit "$REL"`.
+   `node scripts/release/portability.mjs --spec git+https://github.com/khughitt/relay.git#v<version> --commit "$REL"`.
    It must fail with `FAIL reach: … could not read Username for 'https://github.com': terminal prompts disabled`.
    Any other failure proves nothing. A pass means the check is not isolated.
 8. **Visibility.** Run `gh repo edit khughitt/relay --visibility public --accept-visibility-change-consequences`

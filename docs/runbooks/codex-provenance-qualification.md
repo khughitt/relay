@@ -5,7 +5,7 @@ Type: operator guide; document types 1.
 Checks that `relay model --harness codex` and `tasks` never stamp a call from an
 earlier turn with a newer turn's model
 ([Task provenance](../adapters.md#task-provenance)). Run it when the installed
-Codex version changes, beside `tools/codex-model-acceptance/run exec`, which does
+Codex version changes, beside `scripts/codex-model-acceptance/run exec`, which does
 not drive these cases.
 
 | Case | Situation |

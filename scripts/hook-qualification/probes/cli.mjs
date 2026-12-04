@@ -179,7 +179,7 @@ export async function runProbe({ harness, probe, output, mode = 'interactive', r
   const checkout = resolve(relay), relayBin = join(checkout, 'bin/relay.js');
   if (!existsSync(relayBin)) fail(`${checkout} is not a relay checkout`);
   const identity = checkoutIdentity(checkout, ['bin', 'src', 'package.json']);
-  const tool = checkoutIdentity(ROOT, ['scripts/hook-qualification', 'tools/codex-question']);
+  const tool = checkoutIdentity(ROOT, ['scripts/hook-qualification', 'scripts/codex-question']);
   const root = resolve(output);
   if (existsSync(root)) fail(`${root} exists; use a new run directory`);
   mkdirSync(root, { recursive: true, mode: 0o700 });

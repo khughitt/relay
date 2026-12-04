@@ -6,10 +6,10 @@ import {setTimeout as pause} from 'node:timers/promises';
 import {join,dirname,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createHash,randomUUID} from 'node:crypto';
-import {verifyNativeBinary,probeEnvironment,startPrivateServer} from '../../tools/codex-question/private-server.mjs';
+import {verifyNativeBinary,probeEnvironment,startPrivateServer} from '../codex-question/private-server.mjs';
 import {connectRpc} from '../../src/serve/codex/rpc.js';
 import {turnFields} from '../../src/adapters/codex-rollout.js';
-import {startScriptedProvider,responseCreated,functionCall,customToolCall,assistantMessage,completed} from '../../tools/codex-question/provider.mjs';
+import {startScriptedProvider,responseCreated,functionCall,customToolCall,assistantMessage,completed} from '../codex-question/provider.mjs';
 import * as cases from './cases.mjs';
 
 const digest=x=>createHash('sha256').update(x).digest('hex');
@@ -268,7 +268,7 @@ export async function runProvenanceProbe({codex,expected,codeRoot,out,policy,cas
   if(!policy)fail('policy-required');
   const policyBytes=readFileSync(policy),policies=JSON.parse(policyBytes),relay=execFileSync('git',['rev-parse','HEAD'],{cwd:codeRoot,env,encoding:'utf8'}).trim();
   const defs=cases.qualificationItems;
-  const identity={binary,shim,policy:digest(policyBytes),relay,runner:['./index.mjs','./cases.mjs','./pty.py','./dump.py','../../tools/codex-question/provider.mjs','../../tools/codex-question/private-server.mjs'].map(p=>digest(readFileSync(fileURLToPath(new URL(p,import.meta.url)))))};
+  const identity={binary,shim,policy:digest(policyBytes),relay,runner:['./index.mjs','./cases.mjs','./pty.py','./dump.py','../codex-question/provider.mjs','../codex-question/private-server.mjs'].map(p=>digest(readFileSync(fileURLToPath(new URL(p,import.meta.url)))))};
   const receipts=files(out,'receipt.json').map(p=>JSON.parse(readFileSync(p,'utf8')));
   if(receipts.length&&!resume)fail('resume-required');
   const ids=caseIds.length?caseIds:defs.map(x=>x.id);

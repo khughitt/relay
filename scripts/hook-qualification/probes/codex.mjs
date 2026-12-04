@@ -1,12 +1,12 @@
 // @ts-check
 // Codex live probes for cli.mjs: a real interactive TUI session against the scripted local Responses
-// provider (tools/codex-question/provider.mjs). The private CODEX_HOME holds only the probe's config and
+// provider (scripts/codex-question/provider.mjs). The private CODEX_HOME holds only the probe's config and
 // hooks.json, and --dangerously-bypass-hook-trust runs those scratch hooks without persisting trust.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { delay, harnessPath, shellQuote } from '../live.mjs';
-import { assistantMessage, completed, functionCall, responseCreated, startScriptedProvider } from '../../../tools/codex-question/provider.mjs';
-import { probeEnvironment } from '../../../tools/codex-question/private-server.mjs';
+import { assistantMessage, completed, functionCall, responseCreated, startScriptedProvider } from '../../codex-question/provider.mjs';
+import { probeEnvironment } from '../../codex-question/private-server.mjs';
 
 /** The hook kind each installer binding dispatches. */
 export const KINDS = { SessionStart: 'session-start', SubagentStart: 'child-start', UserPromptSubmit: 'prompt', PreToolUse: 'before-tool',
