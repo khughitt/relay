@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { createAddressed } from './addressed.js';
 import { boundedQuestion } from '../routes/index.js';
 import { isCursor, checkSelection } from './inbox-selection.js';
-import { checkBindings } from './binding-check.js';
+import { checkBindings } from './binding/check.js';
 import { createProcessOps } from '../bus/proc.js';
 import { isDeepStrictEqual } from 'node:util';
 import { loadStore, writeDurable } from '../interaction/store.js';
@@ -19,7 +19,7 @@ const MODES = ['here', 'away'];
 const publicEntry = (entry) => !L.isAddressed(entry);
 /** @param {{stateDir: string, clock?: () => number, io?: typeof fs, expectAnswers: typeof import("../routes/index.js").expectAnswers, onCommit?: (entry: import("../types.js").Entry) => void, addressedAdmission?: boolean,
  *  readAgents?: (timing?: import("../types.js").Deadline) => Promise<Record<string, import("../types.js").Agent>|null>,
- *  probeBindings?: import("./binding-check.js").ProbeBindings,
+ *  probeBindings?: import("./binding/check.js").ProbeBindings,
  *  processOps?: Pick<import("../types.js").ProcessOps,'probe'>}} options */
 export async function openInbox({ stateDir, clock = Date.now, io = fs, expectAnswers, onCommit = () => {}, addressedAdmission = false, readAgents = async () => null, processOps = createProcessOps(),
   probeBindings = checkBindings(readAgents, processOps) }) {
@@ -38,24 +38,20 @@ export async function openInbox({ stateDir, clock = Date.now, io = fs, expectAns
   const halted = Promise.withResolvers();
   /** @type {Promise<unknown>} */
   let chain = Promise.resolve();
-  let queued = 0;
   /** @template T @param {(now: number) => T|Promise<T>} fn @returns {Promise<T>} */
   const serial = (fn) => {
-    queued++;
     const run = chain.then(() => { if (failure) throw failure; return fn(clock()); });
-    chain = run.then(() => { queued--; }, () => { queued--; });
+    chain = run.catch(() => {});
     return run;
   };
-  // Never park binding evidence behind a queued write. If the queue is occupied
-  // when the probe finishes, drain it and collect new evidence before admission.
+  // Start after previously admitted work. A completed lookup gets a FIFO slot;
+  // its caller checks visibility and the affected entry again inside that slot.
   /** @template P,T @param {()=>Promise<P>} probe @param {(proof:P,now:number)=>T|Promise<T>} apply */
   async function probed(probe, apply) {
-    for (;;) {
-      while (queued) await chain;
-      if (failure) throw failure;
-      const proof = await probe();
-      if (!queued) return serial(now => apply(proof, now));
-    }
+    await chain;
+    if (failure) throw failure;
+    const proof = await probe();
+    return serial(now => apply(proof, now));
   }
   /** @template T @param {() => Promise<T>} write */
   async function persist(write) {

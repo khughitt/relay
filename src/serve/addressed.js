@@ -37,7 +37,7 @@ function routeEvidence(entry) {
  * onCommit:(entry:Entry)=>void, publish:(event:InboxEvent)=>void
  * }} core
  * @param {{addressedAdmission:boolean,
- * probeBindings:import('./binding-check.js').ProbeBindings}} options */
+ * probeBindings:import('./binding/check.js').ProbeBindings}} options */
 export function createAddressed({store, probed, commit, current, persist, list, watchEntries, onCommit, publish},
   {addressedAdmission, probeBindings: bindings}) {
   /** @param {string} status */
@@ -152,7 +152,7 @@ export function createAddressed({store, probed, commit, current, persist, list, 
       const requests = [];
       const expired = () => monotonicMs() >= deadline;
       if (!actor.agentId.startsWith('claude-code:') || expired()) return { requests };
-      const candidates = await probed(() => bindings([actor], deadline), ([status]) => {
+      const candidates = await probed(async () => expired() ? [] : bindings([actor], deadline), ([status]) => {
         if (expired()) return [];
         requireAlive(status);
         return store.all().filter(e => L.isAddressed(e) && addressedTo(e, actor) && e.state === 'pending'
@@ -162,7 +162,7 @@ export function createAddressed({store, probed, commit, current, persist, list, 
         if (requests.length === ADDRESS_BATCH || expired()) break;
         if (!L.isAddressed(candidate)) continue;
         const sender = candidate.route.addressed.sender;
-        await probed(() => bindings([actor, sender], deadline), async ([recipientState, senderState], now) => {
+        await probed(async () => expired() ? [] : bindings([actor, sender], deadline), async ([recipientState, senderState], now) => {
           if (expired()) return;
           requireAlive(recipientState);
           if (senderState === 'gone' || senderState === 'replaced') return;

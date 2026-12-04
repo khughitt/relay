@@ -4,7 +4,7 @@ import * as fs from 'node:fs/promises';
 import { join } from 'node:path';
 import { validateEntry } from '../src/interaction/lifecycle.js';
 import { RETENTION_MS } from '../src/interaction/store.js';
-import { bindingProbes } from '../src/serve/binding-probes.js';
+import { bindingProbes } from '../src/serve/binding/index.js';
 import { applyEvent } from '../src/bus/transaction.js';
 import { normalizeEvent } from '../src/adapters/index.js';
 import { tempState, localObservation } from './helpers/fixture.js';
@@ -722,4 +722,17 @@ test('the service probe worker checks the live process against the current regis
     await fs.unlink(p.agentsPath);
     assert.deepEqual(await bindings.probe([actor]), ['unknown']);
   } finally { await bindings.close(); }
+});
+
+test('overlapping addressed lists admit each completed binding lookup once', async t => {
+  const { recipient } = addressedQuestion();
+  const p = await tempState(t);
+  let probes = 0;
+  const { inbox } = await openInbox({ stateDir: p.stateDir, probeBindings: async () => {
+    probes++;
+    return ['alive'];
+  } });
+  const lists = await Promise.all(Array.from({ length: 12 }, () => inbox.addressed.list(recipient, {})));
+  assert.ok(lists.every(list => list.entries.length === 0));
+  assert.equal(probes, lists.length);
 });
