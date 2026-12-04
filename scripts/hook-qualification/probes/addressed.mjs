@@ -1,158 +1,44 @@
 // @ts-check
 // Addressed delivery pilot. Two ordinary Claude Code sessions use separate stub models,
 // one disposable store, and one independently recorded recipient turn boundary.
-import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { accessSync, appendFileSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { accessSync, appendFileSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createConnection, createServer } from 'node:net';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
-import { adapterFor } from '../../../src/adapters/index.js';
 import { createProcessOps } from '../../../src/bus/proc.js';
 import { paths } from '../../../src/bus/paths.js';
 import { readSnapshot } from '../../../src/bus/transaction.js';
 import { checkBudget, budgetFor, validateSubscribers } from '../../../src/subscribers.js';
 import { connectSocket } from '../../../src/serve/client.js';
 import { runServe } from '../../../src/serve/serve.js';
+import { cases, claudeFixturePermissions, claudeManualStartupKey, claudeSessionReady, donorFaults, donorFlows, faultCodes, hookOuterMs,
+  judgeAddressed, judgeDonor, laterRetryFinished, permissionMode, pilotVerdict, seedFamiliar, unavailable, waitsForLaterRetry } from './addressed-judge.mjs';
+import { write } from './addressed-trace.mjs';
 import { interfaces } from './cli.mjs';
+import { SANDBOX } from './donor-bundle.mjs';
 import { delay, harnessPath, liveEnvironment, ownedProcesses, privateTmux, seedClaudeHome, shellQuote, startStubModel } from '../live.mjs';
 
 const self = fileURLToPath(import.meta.url);
 const checkout = resolve(dirname(self), '../../..');
 const relay = join(checkout, 'bin', 'relay.js');
 const node = process.execPath;
-const permissionMode = 'default';
+const trace = join(dirname(self), 'addressed-trace.mjs');
 const empty = { schema: 3, searchPath: [], subscribers: [] };
 const optional = { name: 'addressed-delivery', purpose: 'addressed-delivery', role: 'guard', kinds: ['turn-end'],
   harnesses: ['claude-code'], nativeEvents: ['Stop'], argv: ['relay', 'addressed', 'stop'], timeoutMs: 750 };
 const digest = (/** @type {string|Buffer} */ bytes) => createHash('sha256').update(bytes).digest('hex');
 const read = (/** @type {string} */ file) => JSON.parse(readFileSync(file, 'utf8'));
-const write = (/** @type {string} */ file, /** @type {unknown} */ value) => {
-  const temp = `${file}.writing`;
-  writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
-  renameSync(temp, file);
-};
 function need(/** @type {unknown} */ ok, /** @type {string} */ message) { if (!ok) throw new Error(message); }
 
-/** @param {unknown} value @param {string} expected */
-/** @returns {boolean} */
-function contains(value, expected) {
-  if (typeof value === 'string') return value.includes(expected);
-  return value !== null && typeof value === 'object' && Object.values(value).some((part) => contains(part, expected));
-}
-
-/** @param {{pausedAt:number, submitted:any, stops:any[], requests:any[], received:any, answered:any, consumed:any, replayed:any}} facts */
-export function judgeAddressed({ pausedAt, submitted, stops, requests, received, answered, consumed, replayed }) {
-  const question = submitted?.question, id = question?.id, revision = question?.body?.artifact?.revision;
-  const actor = submitted?.route?.addressed;
-  const scoped = stops.filter((event) => event.session === actor?.recipient?.agentId && event.started >= pausedAt)
-    .sort((a, b) => a.started - b.started);
-  const firstIndex = scoped.findIndex((event) => event.event === 'Stop');
-  const first = firstIndex < 0 ? null : scoped[firstIndex];
-  const next = first === null ? null : scoped[firstIndex + 1];
-  const decision = first?.finished?.reply;
-  let firstBoundary = 'unknown';
-  if (id && first && first.retry === false && first.started >= submitted.updatedAt && decision
-      && first.handle && isDeepStrictEqual(first.handle, actor.recipient.process)) {
-    const immediate = nextModelRequest(requests, first, next);
-    firstBoundary = decision.decision === 'block' && typeof decision.reason === 'string' && decision.reason.includes(id)
-      ? (contains(immediate?.messages, decision.reason) ? 'delivered' : 'unknown') : 'missed';
-  }
-  const retryAllowed = !!first && !!next && next.started >= first.finished?.finished && next.event === 'Stop'
-    && isDeepStrictEqual(first.handle, next.handle) && next.retry === true && next.finished?.reply?.decision === 'allow';
-  const receipt = received?.id === id && Number.isSafeInteger(received?.route?.addressed?.receivedAt)
-    && received.route.addressed.receivedAt >= submitted.updatedAt;
-  const preserved = !!id && !!revision && actor?.sender?.agentId && actor?.recipient?.agentId
-    && receipt && answered?.state === 'answered' && answered.seq > received.seq
-    && answered.answer?.correlationId === id && answered.answer.body.artifactRevision === revision
-    && answered.answer.from.agentId === actor.recipient.agentId && answered.answer.to.agentId === actor.sender.agentId
-    && consumed?.id === id && consumed?.state === 'consumed' && consumed.seq > answered.seq
-    && consumed.route.addressed.consumedBy?.agentId === actor.sender.agentId
-    && replayed?.id === id && replayed?.seq === consumed.seq
-    && JSON.stringify(replayed?.answer) === JSON.stringify(answered.answer)
-    && JSON.stringify(replayed?.route) === JSON.stringify(consumed.route);
-  return { firstBoundary, retryAllowed, receipt, preserved: !!preserved, passed: firstBoundary === 'delivered' && retryAllowed && !!preserved };
-}
-
-/**
- * Relay's own diagnostic lines from a hook's stderr, bounded. A refusal writes its reason to
- * stderr as well as stdout (exit 2), so exactly that reason text is not a diagnostic.
- * @param {string} stderr @param {any} reply @param {number|null} status @returns {string[]}
- */
-export function relayDiagnostics(stderr, reply, status) {
-  let rest = stderr ?? '';
-  const reason = status === 2 && reply?.decision === 'block' && typeof reply.reason === 'string' ? `${reply.reason}\n` : null;
-  if (reason !== null && rest.includes(reason)) rest = rest.replace(reason, '');
-  return rest.split('\n').filter(Boolean).slice(0, 20).map((line) => line.slice(0, 400));
-}
-
-/** A wrapper run by the native harness. Its input observation precedes relay processing. */
-function trace(/** @type {string} */ config, /** @type {string} */ evidence, /** @type {string} */ outerMs, /** @type {string} */ event, /** @type {string} */ label) {
-  const raw = readFileSync(0, 'utf8'), payload = JSON.parse(raw), key = join(evidence, randomUUID());
-  const pid = adapterFor('claude-code').resolveSessionPid();
-  let handle = null;
-  if (pid !== null) {
-    try { handle = createProcessOps().handleOf(pid); } catch { /* The trace records the missing binding below. */ }
-  }
-  const recorded = process.env.RELAY_PILOT_HIDE_STOP !== '1' || event !== 'Stop';
-  if (recorded) write(`${key}.start.json`, { event, label, session: `claude-code:${payload.session_id}`, handle,
-    retry: payload.stop_hook_active ?? null, started: Date.now() });
-  const env = { PATH: process.env.PATH, HOME: process.env.HOME, USER: process.env.USER,
-    CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
-    XDG_STATE_HOME: process.env.XDG_STATE_HOME, RELAY_STATE_DIR: process.env.RELAY_STATE_DIR };
-  const result = spawnSync(node, [relay, 'hook', '--harness', 'claude-code', '--outer-ms', outerMs, '--subscribers', config, event],
-    { env, input: raw, encoding: 'utf8', timeout: Number(outerMs), maxBuffer: 128 * 1024 });
-  let reply = null;
-  try { reply = result.stdout?.trim() ? JSON.parse(result.stdout) : result.status === 0 ? { decision: 'allow' } : null; } catch {}
-  const diagnostics = relayDiagnostics(result.stderr ?? '', reply, result.status);
-  const diagnostic = diagnostics.find((line) => /^ADDRESSED_DELIVERY_FAILED: /.test(line)) ?? null;
-  if (recorded) write(`${key}.finish.json`, { status: result.status, reply, diagnostic, diagnostics, finished: Date.now() });
-  process.stdout.write(result.stdout ?? '');
-  process.stderr.write(result.stderr ?? '');
-  process.exitCode = result.status ?? 1;
-}
-
-/** @param {string} pane */
-export function claudePromptReady(pane) {
-  return /^─{8,}[ \t]*\r?\n❯[^\S\r\n]*\r?\n─{8,}[ \t]*$/mu.test(pane);
-}
-
-/**
- * @param {string} pane @param {string} label
- * @param {{event:string, label:string, session:string, handle:import('../../../src/types.js').Handle|null, finished:{status:number|null}|null}[]} events
- * @param {Record<string, {process:import('../../../src/types.js').Handle|null}>} agents
- */
-export function claudeSessionReady(pane, label, events, agents) {
-  return claudePromptReady(pane) && events.some((event) =>
-    event.label === label && event.event === 'SessionStart' && event.finished?.status === 0
-    && event.handle !== null && isDeepStrictEqual(agents[event.session]?.process, event.handle));
-}
-
-/** @param {string} pane */
-export function claudeManualStartupKey(pane) {
-  if (!pane.includes('Make auto mode your default permission mode?')) return null;
-  const [first, second] = pane.trimEnd().split('\n').slice(-2).map((line) => line.trim());
-  const auto = 'Yes, set auto mode as my default permission mode';
-  const manual = 'No, keep manual mode';
-  if (first === `❯ ${auto}` && second === manual) return 'Down';
-  if (first === auto && second === `❯ ${manual}`) return 'Enter';
-  return null;
-}
-
+/** @typedef {import('./addressed-judge.mjs').StubReply} StubReply */
 const quoteCommand = (/** @type {string[]} */ words) => words.map(shellQuote).join(' ');
-/** @typedef {{tool:'Bash', input:{command:string, description:string}} | {text:string} | {error:number}} StubReply */
 
 /** @param {string} script @param {string} description @returns {StubReply} */
 function bash(script, description) {
   need(/^\/[A-Za-z0-9/_-]+\.sh$/u.test(script), 'expected a shell-safe fixture script path');
   return { tool: 'Bash', input: { command: `/bin/sh ${script}`, description } };
-}
-
-/** @param {StubReply[]} replies */
-export function claudeFixturePermissions(replies) {
-  const allow = replies.flatMap((reply) => 'tool' in reply ? [`Bash(${reply.input.command})`] : []);
-  return { defaultMode: permissionMode, allow };
 }
 
 /**
@@ -161,7 +47,7 @@ export function claudeFixturePermissions(replies) {
  * @param {{config: string, tasks: string, familiar: string, refresh: string, hostFamiliar: string}} pins
  */
 function donorPreflight(pins) {
-  const owners = '/owners', fixture = '/evidence/donor';
+  const { owners, fixture } = SANDBOX;
   const pinned = (/** @type {string} */ path, /** @type {string} */ sha256, /** @type {string} */ label) => need(existsSync(path) && digest(readFileSync(path)) === sha256, `donor ${label} is not the pinned bytes`);
   pinned(`${owners}/.cargo/bin/tasks`, pins.tasks, 'tasks claim guard');
   pinned(`${owners}/d/familiar/bin/familiar`, pins.familiar, 'familiar launcher');
@@ -224,134 +110,162 @@ async function preflight() {
     ...(donor === undefined ? {} : { donor: donorPreflight(JSON.parse(donor)) }) };
 }
 
-const faultCodes = /** @type {Record<string, string>} */ ({
-  'service-absent': 'UNAVAILABLE', 'service-late': 'DEADLINE', 'subscriber-overrun': 'GUARD_FAILED',
-});
-const unavailable = Object.keys(faultCodes);
-const donorFaults = new Map(unavailable.map((fault) => [`donor-competing-${fault}`, fault]));
-/** The donor cases run the delivery and competing-guard flows with hq's full Stop composition. */
-const donorFlows = /** @type {Record<string, string>} */ ({
-  'donor-delivery': 'delivery', 'donor-interrupted': 'delivery', 'donor-competing': 'competing-guard',
-  ...Object.fromEntries([...donorFaults.keys()].map((name) => [name, 'competing-guard'])),
-});
-export const donorCases = Object.keys(donorFlows);
+/**
+ * What every scenario drives once the sender's question is saved: the recipient session, the
+ * fixture files, the recorded Stops and the disposable service.
+ * @typedef {{id:string, saved:any, r:any, rId:string, marker:(name:string) => void, entry:(name:string) => any,
+ *   file:(name:string) => string, natural:(sessionId:string|null, since?:number) => any[], readStops:() => any[],
+ *   recover:(verb:string, questionId:string) => Promise<any>, restartService:() => Promise<void>}} Flow
+ */
 
 /**
- * Whether a competing case judges every recipient Stop, and so must not end its sessions before
- * the retry Stop after the later delivery finishes: every donor case and every addressed fault.
- * @param {boolean} donor @param {string|undefined} fault
+ * The service or the guard fails at the first Stop: the Stop is allowed and the question stays pending.
+ * @param {Flow} driven @param {{fault:string, restoreFault:() => Promise<void>}} options
  */
-export const waitsForLaterRetry = (donor, fault) => donor || fault !== undefined;
-
-/**
- * True once the session's second ordinary Stop since `since` has finished and a retry Stop that
- * started after it has finished too.
- * @param {any[]} stops @param {string|null} session @param {number} since
- */
-export function laterRetryFinished(stops, session, since) {
-  const own = stops.filter((stop) => stop.session === session && stop.event === 'Stop');
-  const later = own.filter((stop) => stop.retry === false && stop.finished && stop.started >= since)
-    .sort((x, y) => x.started - y.started)[1];
-  return !!later && own.some((stop) => stop.retry === true && stop.finished && stop.started >= later.finished.finished);
+async function runUnavailableFlow({ id, saved, r, rId, marker, natural, recover }, { fault, restoreFault }) {
+  marker('continue');
+  await r.terminal.waitFor('first completed Stop', () => natural(rId, saved.updatedAt).length > 0, 20000);
+  const first = natural(rId, saved.updatedAt)[0];
+  need(first.finished.reply?.decision === 'allow'
+    && first.finished.diagnostic === `ADDRESSED_DELIVERY_FAILED: addressed-delivery Stop ${faultCodes[fault]}`, 'optional failure did not allow');
+  await restoreFault();
+  const pending = (await recover('status', id)).entry;
+  return pending.state === 'pending' && pending.route.addressed.attemptedAt === null
+    && pending.route.addressed.receivedAt === null;
 }
 
 /**
- * The outer budget each wired native event gets. Stop carries the run's binding (the deployed
- * 600 s for a donor case); the other events keep the pilot's own 20 s, inside relay's SessionEnd limit.
- * @param {string} event @param {number} stopOuterMs
+ * The recipient is cancelled, already idle or gone: no later Stop boundary and no receipt.
+ * @param {Flow} driven @param {{flow:string, commits:any[]}} options
  */
-export const hookOuterMs = (event, stopOuterMs) => event === 'Stop' ? stopOuterMs : Math.min(stopOuterMs, 20000);
-
-/**
- * Familiar's own setup in a private session home, as an installed Familiar has it: a colour scheme
- * and an active theme, here the pinned checkout's fixture pack. Without them its observer records
- * attention, then fails its visual pass before writing the session row.
- * @param {string} home @param {string} launcher
- * @param {(program: string, args: string[], options: {cwd: string, env: Record<string, string>, timeout: number}) => Promise<{code: number|null}>} run
- */
-export async function seedFamiliar(home, launcher, run) {
-  const env = { PATH: '/usr/bin:/bin', HOME: home, LANG: 'C.UTF-8' };
-  for (const args of [['scheme', 'set', 'dark'], ['theme', 'add', join(dirname(dirname(launcher)), 'tests/fixtures/theme-pack')]]) {
-    need((await run(launcher, args, { cwd: home, env, timeout: 10000 })).code === 0, `fixture familiar ${args.slice(0, 2).join(' ')} failed`);
+async function runNoBoundaryFlow({ id, saved, r, rId, file, natural, recover }, { flow, commits }) {
+  if (flow === 'recipient-cancel') {
+    await r.terminal.keys('Escape');
+    await r.terminal.waitFor('native interruption shown', async () => /interrupt|cancelled/i.test(await r.terminal.pane()), 10000);
   }
-  writeFileSync(join(home, '.config/familiar/config.yaml'), 'theme: fixture\n', { mode: 0o600 });
+  if (flow === 'recipient-death') {
+    await r.close();
+    let observed = null;
+    const expiresAt = Date.now() + 5000;
+    do {
+      observed = (await recover('status', id)).bindings.recipient;
+      if (observed === 'gone') break;
+      await delay(150);
+    } while (Date.now() < expiresAt);
+    write(file('death.json'), { binding: observed });
+    need(observed === 'gone', 'recipient death remains unconfirmed');
+  }
+  await delay(2500);
+  return natural(rId, saved.updatedAt).length === 0
+    && !commits.some((e) => e.kind === 'question' && e.route.addressed?.receivedAt !== null);
 }
-const cases = ['delivery', 'trace-lost', 'competing-guard', ...unavailable,
-  'sender-restart', 'recipient-cancel', 'recipient-idle', 'recipient-death', ...donorCases];
 
-/** @param {any[]} requests @param {any} stop @param {any} next */
-function nextModelRequest(requests, stop, next) {
-  return requests.filter((request) => request.at >= stop.finished.finished && (!next || request.at < next.started))
-    .sort((a, b) => a.at - b.at)[0];
+/** Waits for the recipient to answer on its own, at the pinned revision. @param {Flow} driven */
+async function awaitPinnedAnswer({ saved, r, rId, file, entry, natural }) {
+  await r.terminal.waitFor('answered independently', () => existsSync(file('answered.json'))
+    || natural(rId, saved.updatedAt).some((stop) => stop.finished.reply?.decision === 'allow'), 35000);
+  need(entry('answered.json') && /STALE/.test(readFileSync(file('stale.json'), 'utf8')), 'recipient did not answer at the pinned revision');
 }
-
-/** @typedef {Omit<Parameters<typeof judgeAddressed>[0], 'pausedAt'|'consumed'|'replayed'|'stops'> & {pending:any, lateQuery:boolean}} DonorDelivery */
-
 
 /**
- * Healthy Stops must have no diagnostics. A combined fault allows just its expected diagnostic
- * on the first normal Stop and must preserve the real claim denial and later delivery.
- * @param {{scenario:string, stops:any[], recipient:string|null, familiar:any, taskId:string|null,
- *   refreshRan:boolean, delivery?:DonorDelivery}} facts
+ * A mandatory guard refuses the first Stop; the question is delivered at a later one.
+ * @param {Flow} driven
+ * @param {{donor:boolean, competingFault:string|undefined, taskId:string|null, restoreFault:() => Promise<void>,
+ *   onPendingAfterFault:(pending:any) => void}} options
  */
-export function judgeDonor({ scenario, stops, recipient, familiar, taskId, refreshRan, delivery }) {
-  const own = stops.filter((stop) => stop.session === recipient && stop.event === 'Stop')
-    .sort((a, b) => a.started - b.started);
-  const first = own.find((stop) => stop.retry === false);
-  const fault = donorFaults.get(scenario);
-  const expected = fault === undefined ? [] : [`ADDRESSED_DELIVERY_FAILED: addressed-delivery Stop ${faultCodes[fault]}`];
-  const composition = own.length > 0 && own.every((stop) =>
-    isDeepStrictEqual(stop.finished?.diagnostics, stop === first ? expected : []));
-  const sessionId = recipient?.replace(/^claude-code:/, '') ?? '';
-  const row = familiar?.sessions?.[sessionId];
-  const familiarOwned = !!row && row.agentId === recipient && row.harness === 'claude-code';
-  const denial = first?.finished?.reply;
-  const mandatory = donorFlows[scenario] !== 'competing-guard' ? null
-    : !!taskId && denial?.decision === 'block' && typeof denial.reason === 'string' && denial.reason.includes(taskId);
-  const combinedFailure = fault === undefined ? null
-    : mandatory === true && !!delivery && combinedFailureObserved(first, stops, delivery, fault);
-  return { composition, familiarOwned, refreshRan, mandatory,
-    ...(fault === undefined ? {} : { combinedFailure }),
-    passed: composition && familiarOwned && refreshRan && mandatory !== false && combinedFailure !== false };
-}
-
-/** @param {any} first @param {any[]} stops @param {DonorDelivery} facts @param {string} fault */
-function combinedFailureObserved(first, stops, { submitted, pending, received, answered, requests, lateQuery }, fault) {
-  const id = submitted?.question?.id, route = submitted?.route?.addressed, revision = submitted?.question?.body?.artifact?.revision;
-  if (!id || !revision || pending?.id !== id || pending.state !== 'pending' || pending.seq !== submitted.seq
-      || pending.route?.addressed?.attemptedAt !== null || pending.route.addressed.receivedAt !== null
-      || first.started < submitted.updatedAt || !isDeepStrictEqual(first.handle, route?.recipient?.process)
-      || (fault === 'service-late' && !lateQuery)) return false;
-  const following = stops.filter((stop) => stop.session === first.session && stop.started > first.started)
-    .sort((a, b) => a.started - b.started);
-  const next = following[0], reason = first.finished.reply.reason;
-  if (reason.includes(id) || !contains(nextModelRequest(requests, first, next)?.messages, reason)
-      || next?.event !== 'Stop' || next.retry !== true || next.finished?.reply?.decision !== 'allow'
-      || !isDeepStrictEqual(next.handle, first.handle)) return false;
-  const later = following.find((stop) => stop.event === 'Stop' && stop.retry === false);
-  if (!later?.finished) return false;
-  const proof = judgeAddressed({ pausedAt: later.started, submitted, stops, requests, received, answered, consumed: null, replayed: null });
-  return proof.firstBoundary === 'delivered' && proof.retryAllowed && proof.receipt
-    && received.route.addressed.receivedAt >= later.finished.finished && answered?.id === id
-    && answered.state === 'answered' && answered.seq > received.seq && answered.answer?.correlationId === id
-    && answered.answer.from?.agentId === route.recipient.agentId && answered.answer.to?.agentId === route.sender.agentId
-    && answered.answer.body?.artifactRevision === revision;
-}
-
-/** @param {string} scenario @param {ReturnType<typeof judgeAddressed>} proof
- * @param {{failure:string|null, cleanupFailures:number, casePassed:boolean, donor?: ReturnType<typeof judgeDonor>|null}} outcome */
-export function pilotVerdict(scenario, proof, { failure, cleanupFailures, casePassed, donor = null }) {
-  if (Object.hasOwn(donorFlows, scenario)) {
-    const flow = pilotVerdict(donorFlows[scenario], proof, { failure, cleanupFailures, casePassed });
-    const passed = flow.passed && donor?.passed === true;
-    return { ...proof, passed, deliveryProof: passed && scenario === 'donor-delivery', donor };
+async function runCompetingGuard(driven, { donor, competingFault, taskId, restoreFault, onPendingAfterFault }) {
+  const { id, saved, r, rId, marker, entry, file, natural, readStops, recover } = driven;
+  if (!donor) marker('mandatory-hold');
+  marker('continue');
+  await r.terminal.waitFor('mandatory refusal and retry recorded', () =>
+    natural(rId, saved.updatedAt).length > 0 && readStops().some((x) => x.session === rId && x.event === 'Stop' && x.retry === true && x.finished), 25000);
+  const first = natural(rId, saved.updatedAt)[0];
+  if (competingFault !== undefined) await restoreFault();
+  const pending = (await recover('status', id)).entry;
+  if (competingFault !== undefined) {
+    onPendingAfterFault(pending);
+    write(file('pending-after-fault.json'), pending);
   }
-  const expected = scenario === 'delivery' ? proof.passed
-    : scenario === 'trace-lost' ? proof.firstBoundary === 'unknown' && proof.preserved
-      : scenario === 'competing-guard' || unavailable.includes(scenario) ? proof.firstBoundary === 'missed' && casePassed
-        : ['sender-restart', 'recipient-cancel', 'recipient-idle', 'recipient-death'].includes(scenario) && casePassed;
-  const passed = failure === null && cleanupFailures === 0 && expected;
-  return { ...proof, passed, deliveryProof: passed && scenario === 'delivery' };
+  const mandatory = donor ? String(first.finished.reply?.reason ?? '').includes(String(taskId)) : first.finished.reply?.reason === 'Fixture mandatory hold';
+  need(mandatory && pending.state === 'pending'
+    && (pending.route.addressed.attemptedAt === null) === (competingFault !== undefined)
+    && pending.route.addressed.receivedAt === null, 'mandatory reason or unreceived status lost');
+  await r.terminal.submit('Finish another ordinary turn.');
+  await awaitPinnedAnswer(driven);
+  // The donor's retry Stop runs three owner commands: cleanup must not end it mid-hook.
+  if (waitsForLaterRetry(donor, competingFault)) await r.terminal.waitFor('later recipient Stop and retry recorded',
+    () => laterRetryFinished(readStops(), rId, saved.updatedAt), 30000);
+  return !!entry('received.json') && !!entry('answered.json');
+}
+
+/**
+ * The sender exits and resumes as a new process: the old requests stay bound to the original one,
+ * and local recovery withdraws or takes them.
+ * @param {Flow} driven
+ * @param {{extra:string, sender:any, senderId:string, original:any,
+ *   session:(label:string, replies:StubReply[], resume:string) => Promise<any>,
+ *   script:(name:string, lines:string[]) => string, call:(args:string[]) => string, registry:() => Promise<any>}} options
+ */
+async function runSenderRestart(driven, { extra, sender, senderId, original, session, script, call, registry }) {
+  const { id, saved, r, rId, marker, file, natural, readStops, recover, restartService } = driven;
+  marker('continue');
+  await awaitPinnedAnswer(driven);
+  await r.terminal.waitFor('recipient retry recorded', () => readStops().some((x) =>
+    x.session === rId && x.event === 'Stop' && x.retry === true && x.finished), 15000);
+  marker('sender-release');
+  await sender.terminal.waitFor('sender safe to exit', () => natural(senderId, saved.updatedAt).length > 0, 15000);
+  await sender.terminal.submit('/exit');
+  await sender.terminal.waitFor('original sender exited', async () => !(await sender.terminal.alive()), 15000);
+  await sender.close();
+  const refusalScript = script('resumed.sh', [
+    ...['status', 'withdraw', 'take'].map((verb) => {
+      const path = shellQuote(file(`resumed-${verb}.txt`));
+      return `if ${call([verb, verb === 'take' ? id : extra])} 2> ${path}; then exit 9; fi
+grep -q NOT_FOUND ${path}`;
+    }),
+    `touch ${shellQuote(file('resumed-refused'))}`,
+  ]);
+  const resumed = await session('sender-resumed', [bash(refusalScript, 'Check reincarnation refusals'), { text: 'Refusals checked' }],
+    original.sessionId);
+  const newBinding = (await registry())?.agents[senderId]?.process;
+  need(newBinding && !isDeepStrictEqual(newBinding, original.process), 'sender did not resume with a new incarnation');
+  await resumed.terminal.submit('Check that the old request remains bound to the original process.');
+  await resumed.terminal.waitFor('reincarnated sender refused', () => existsSync(file('resumed-refused')), 15000);
+  const before = Date.now();
+  await r.terminal.submit('Finish another ordinary turn.');
+  await r.terminal.waitFor('later recipient Stop observed', () => natural(rId, before).length > 0, 15000);
+  need(natural(rId, before)[0].finished.reply?.decision === 'allow', 'replaced sender still prompted the recipient');
+  const pending = await recover('status', extra);
+  need(pending.bindings.sender === 'sender replaced' && pending.entry.state === 'pending', 'sender replacement disposition missing');
+  const withdrawn = await recover('withdraw', extra);
+  need(withdrawn.entry.state === 'withdrawn', 'local recovery could not withdraw the old request');
+  const taken = await recover('take', id);
+  await restartService();
+  const replay = await recover('take', id);
+  need(isDeepStrictEqual(taken.entry, replay.entry) && replay.entry.answer.from.agentId === rId
+    && replay.entry.route.addressed.consumedBy.kind === 'user', 'local recovery lost attribution or duplicated consumption');
+  write(file('local-recovery.json'), { pending: pending.entry.id, taken: replay.entry.id, seq: replay.entry.seq });
+  return true;
+}
+
+/**
+ * The delivery and lost-trace cases: the recipient answers, and the sender takes the answer again
+ * after a service restart. The judge decides them from the recorded evidence alone.
+ * @param {Flow} driven @param {{flow:string, donor:boolean, sender:any}} options
+ */
+async function runDeliveryFlow(driven, { flow, donor, sender }) {
+  const { r, rId, marker, file, readStops, restartService } = driven;
+  marker('continue');
+  await awaitPinnedAnswer(driven);
+  await sender.terminal.waitFor('first take persisted with output discarded', () => existsSync(file('output-dropped')), 30000);
+  // The donor's retry Stop runs three owner commands: let it finish before the service restarts,
+  // so its addressed guard never meets a stopped service.
+  const retried = () => readStops().some((stop) => stop.session === rId && stop.event === 'Stop' && stop.retry === true && stop.finished);
+  if (donor) await r.terminal.waitFor('recipient retry Stop recorded before the restart', retried, 30000);
+  await restartService();
+  marker('service-restarted');
+  await sender.terminal.waitFor('original sender replayed the take', () => existsSync(file('replayed.json')), 15000);
+  if (flow === 'delivery') await r.terminal.waitFor('recipient retry Stop recorded', retried, 15000);
 }
 
 /** @param {{output:string, claude?:string, outerMs:number, scenario:string, donor:{config:string, sha256:string}|null}} opts */
@@ -409,7 +323,7 @@ fi
   write(emptyConfig, empty);
   // The donor's claim guard reads the recipient's own fixture Tasks registry: one registered
   // project with one task, claimed by the recipient's own Bash in the competing case.
-  const tasksBin = '/owners/.cargo/bin/tasks', tasksProject = join(root, 'tasks-fixture');
+  const tasksBin = `${SANDBOX.owners}/.cargo/bin/tasks`, tasksProject = join(root, 'tasks-fixture');
   /** @type {string|null} */
   let taskId = null;
   const tasksEnv = (/** @type {string} */ home) => ({ PATH: '/usr/bin:/bin', HOME: home, LANG: 'C.UTF-8', XDG_CONFIG_HOME: join(home, '.config'),
@@ -503,7 +417,7 @@ fi
     if (donor !== null && label === 'recipient') await seedTasks(home);
     const hooks = Object.fromEntries(['SessionStart', 'UserPromptSubmit', 'Stop', 'SessionEnd'].map((event) => {
       const budget = hookOuterMs(event, outerMs);
-      const command = quoteCommand([node, self, 'trace', event === 'Stop' ? config : emptyConfig, evidence, String(budget), event, label]);
+      const command = quoteCommand([node, trace, event === 'Stop' ? config : emptyConfig, evidence, String(budget), event, label]);
       return [event, [{ hooks: [{ type: 'command', command, timeout: Math.ceil(budget / 1000) }] }]];
     }));
     write(join(home, '.claude/settings.json'), { hooks, permissions: claudeFixturePermissions(replies) });
@@ -517,7 +431,7 @@ fi
     } };
     sessions.push(result);
     const env = { ...liveEnvironment({ home, port: stub.port, terminal: true,
-      path: [bin, dirname(node), ...(donor === null ? [] : ['/owners/.cargo/bin']), '/usr/bin', '/bin'].join(delimiter) }), USER: 'relay-fixture', RELAY_STATE_DIR: state,
+      path: [bin, dirname(node), ...(donor === null ? [] : [`${SANDBOX.owners}/.cargo/bin`]), '/usr/bin', '/bin'].join(delimiter) }), USER: 'relay-fixture', RELAY_STATE_DIR: state,
       ...(label === 'recipient' && flow === 'trace-lost' ? { RELAY_PILOT_HIDE_STOP: '1' } : {}) };
     await terminal.start(quoteCommand(['env', '-i', ...Object.entries(env).map(([k, v]) => `${k}=${v}`), executable,
       '--setting-sources', 'user', '--model', 'claude-haiku-5-5', ...(resume === null ? [] : ['--resume', resume]),
@@ -646,115 +560,22 @@ fi
     } finally { socket.close(); await socket.closed; }
 
     await startFault();
-    if (unavailable.includes(flow)) {
-      marker('continue');
-      await r.terminal.waitFor('first completed Stop', () => natural(rId, saved.updatedAt).length > 0, 20000);
-      const first = natural(rId, saved.updatedAt)[0];
-      need(first.finished.reply?.decision === 'allow'
-        && first.finished.diagnostic === `ADDRESSED_DELIVERY_FAILED: addressed-delivery Stop ${faultCodes[flow]}`, 'optional failure did not allow');
-      await restoreFault();
-      const pending = (await recover('status', id)).entry;
-      casePassed = pending.state === 'pending' && pending.route.addressed.attemptedAt === null
-        && pending.route.addressed.receivedAt === null;
-    } else if (flow === 'recipient-cancel' || flow === 'recipient-idle' || flow === 'recipient-death') {
-      if (flow === 'recipient-cancel') {
-        await r.terminal.keys('Escape');
-        await r.terminal.waitFor('native interruption shown', async () => /interrupt|cancelled/i.test(await r.terminal.pane()), 10000);
-      }
-      if (flow === 'recipient-death') {
-        await r.close();
-        let observed = null;
-        const expiresAt = Date.now() + 5000;
-        do {
-          observed = (await recover('status', id)).bindings.recipient;
-          if (observed === 'gone') break;
-          await delay(150);
-        } while (Date.now() < expiresAt);
-        write(file('death.json'), { binding: observed });
-        need(observed === 'gone', 'recipient death remains unconfirmed');
-      }
-      await delay(2500);
-      casePassed = natural(rId, saved.updatedAt).length === 0
-        && !commits.some((e) => e.kind === 'question' && e.route.addressed?.receivedAt !== null);
-    } else {
-      if (flow === 'competing-guard' && donor === null) marker('mandatory-hold');
-      marker('continue');
-      if (flow === 'competing-guard') {
-        await r.terminal.waitFor('mandatory refusal and retry recorded', () =>
-          natural(rId, saved.updatedAt).length > 0 && readStops().some((x) => x.session === rId && x.event === 'Stop' && x.retry === true && x.finished), 25000);
-        const first = natural(rId, saved.updatedAt)[0];
-        if (competingFault !== undefined) await restoreFault();
-        const pending = (await recover('status', id)).entry;
-        if (competingFault !== undefined) {
-          pendingAfterFault = pending;
-          write(file('pending-after-fault.json'), pending);
-        }
-        const mandatory = donor === null ? first.finished.reply?.reason === 'Fixture mandatory hold' : String(first.finished.reply?.reason ?? '').includes(String(taskId));
-        need(mandatory && pending.state === 'pending'
-          && (pending.route.addressed.attemptedAt === null) === (competingFault !== undefined)
-          && pending.route.addressed.receivedAt === null, 'mandatory reason or unreceived status lost');
-        await r.terminal.submit('Finish another ordinary turn.');
-      }
-      await r.terminal.waitFor('answered independently', () => existsSync(file('answered.json'))
-        || natural(rId, saved.updatedAt).some((stop) => stop.finished.reply?.decision === 'allow'), 35000);
-      need(entry('answered.json') && /STALE/.test(readFileSync(file('stale.json'), 'utf8')), 'recipient did not answer at the pinned revision');
-      if (flow === 'sender-restart') {
-        await r.terminal.waitFor('recipient retry recorded', () => readStops().some((x) =>
-          x.session === rId && x.event === 'Stop' && x.retry === true && x.finished), 15000);
-        marker('sender-release');
-        await sender.terminal.waitFor('sender safe to exit', () => natural(senderId, saved.updatedAt).length > 0, 15000);
-        await sender.terminal.submit('/exit');
-        await sender.terminal.waitFor('original sender exited', async () => !(await sender.terminal.alive()), 15000);
-        await sender.close();
-        const refusalScript = script('resumed.sh', [
-          ...['status', 'withdraw', 'take'].map((verb) => {
-            const path = shellQuote(file(`resumed-${verb}.txt`));
-            return `if ${call([verb, verb === 'take' ? id : extra])} 2> ${path}; then exit 9; fi
-grep -q NOT_FOUND ${path}`;
-          }),
-          `touch ${shellQuote(file('resumed-refused'))}`,
-        ]);
-        const resumed = await session('sender-resumed', [bash(refusalScript, 'Check reincarnation refusals'), { text: 'Refusals checked' }],
-          initialAgents[senderId].sessionId);
-        const newBinding = (await registry())?.agents[senderId]?.process;
-        need(newBinding && !isDeepStrictEqual(newBinding, initialAgents[senderId].process), 'sender did not resume with a new incarnation');
-        await resumed.terminal.submit('Check that the old request remains bound to the original process.');
-        await resumed.terminal.waitFor('reincarnated sender refused', () => existsSync(file('resumed-refused')), 15000);
-        const before = Date.now();
-        await r.terminal.submit('Finish another ordinary turn.');
-        await r.terminal.waitFor('later recipient Stop observed', () => natural(rId, before).length > 0, 15000);
-        need(natural(rId, before)[0].finished.reply?.decision === 'allow', 'replaced sender still prompted the recipient');
-        const pending = await recover('status', extra);
-        need(pending.bindings.sender === 'sender replaced' && pending.entry.state === 'pending', 'sender replacement disposition missing');
-        const withdrawn = await recover('withdraw', extra);
-        need(withdrawn.entry.state === 'withdrawn', 'local recovery could not withdraw the old request');
-        const taken = await recover('take', id);
-        await service();
+    /** @type {Flow} */
+    const driven = { id, saved, r, rId, marker, entry, file, natural, readStops, recover,
+      restartService: async () => {
+        await /** @type {() => Promise<void>} */ (service)();
         service = await startService();
-        const replay = await recover('take', id);
-        need(isDeepStrictEqual(taken.entry, replay.entry) && replay.entry.answer.from.agentId === rId
-          && replay.entry.route.addressed.consumedBy.kind === 'user', 'local recovery lost attribution or duplicated consumption');
-        write(file('local-recovery.json'), { pending: pending.entry.id, taken: replay.entry.id, seq: replay.entry.seq });
-        casePassed = true;
-      } else if (flow === 'competing-guard') {
-        // The donor's retry Stop runs three owner commands: cleanup must not end it mid-hook.
-        if (waitsForLaterRetry(donor !== null, competingFault)) await r.terminal.waitFor('later recipient Stop and retry recorded',
-          () => laterRetryFinished(readStops(), rId, saved.updatedAt), 30000);
-        casePassed = !!entry('received.json') && !!entry('answered.json');
-      } else {
-        await sender.terminal.waitFor('first take persisted with output discarded', () => existsSync(file('output-dropped')), 30000);
-        // The donor's retry Stop runs three owner commands: let it finish before the service restarts,
-        // so its addressed guard never meets a stopped service.
-        if (donor !== null) await r.terminal.waitFor('recipient retry Stop recorded before the restart', () =>
-          readStops().some((stop) => stop.session === rId && stop.event === 'Stop' && stop.retry === true && stop.finished), 30000);
-        await service();
-        service = await startService();
-        marker('service-restarted');
-        await sender.terminal.waitFor('original sender replayed the take', () => existsSync(file('replayed.json')), 15000);
-        if (flow === 'delivery') await r.terminal.waitFor('recipient retry Stop recorded', () =>
-          readStops().some((stop) => stop.session === rId && stop.event === 'Stop' && stop.retry === true && stop.finished), 15000);
-      }
-    }
+      } };
+    if (unavailable.includes(flow)) casePassed = await runUnavailableFlow(driven, { fault: flow, restoreFault });
+    else if (flow === 'recipient-cancel' || flow === 'recipient-idle' || flow === 'recipient-death') {
+      casePassed = await runNoBoundaryFlow(driven, { flow, commits });
+    } else if (flow === 'competing-guard') {
+      casePassed = await runCompetingGuard(driven, { donor: donor !== null, competingFault, taskId, restoreFault,
+        onPendingAfterFault: (pending) => { pendingAfterFault = pending; } });
+    } else if (flow === 'sender-restart') {
+      casePassed = await runSenderRestart(driven, { extra, sender, senderId, original: initialAgents[senderId],
+        session, script, call, registry });
+    } else await runDeliveryFlow(driven, { flow, donor: donor !== null, sender });
   } catch (error) {
     failure = error instanceof Error ? error.message : String(error);
   } finally {
@@ -786,7 +607,7 @@ grep -q NOT_FOUND ${path}`;
     const familiarState = join(root, 'recipient', 'home', '.local', 'state', 'familiar', 'sessions.json');
     const donorFacts = donor === null ? null : judgeDonor({ scenario, stops, recipient: recipientId, taskId,
       delivery: { submitted, pending: pendingAfterFault, received, answered, requests, lateQuery },
-      refreshRan: existsSync('/evidence/donor/hq/local/harness-state.lock'),
+      refreshRan: existsSync(`${SANDBOX.fixture}/hq/local/harness-state.lock`),
       familiar: existsSync(familiarState) ? (() => { try { return read(familiarState); } catch { return null; } })() : null });
     const outcome = pilotVerdict(scenario, verdict, { failure, cleanupFailures, casePassed, donor: donorFacts });
     write(join(root, 'verdict.json'), { ...outcome, scenario, failure, cleanupMs, cleanupFailures, unreadableRequests, pausedAt,
@@ -797,8 +618,7 @@ grep -q NOT_FOUND ${path}`;
 
 if (process.argv[1] && realpathSync(process.argv[1]) === self) {
   const [mode, ...args] = process.argv.slice(2);
-  if (mode === 'trace') trace(args[0], args[1], args[2], args[3], args[4]);
-  else if (mode === 'preflight') {
+  if (mode === 'preflight') {
     try { process.stdout.write(`${JSON.stringify(await preflight())}\n`); }
     catch (error) { process.stderr.write(`${error instanceof Error ? error.message : error}\n`); process.exitCode = 1; }
   } else if (mode === 'run') {

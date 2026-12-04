@@ -214,7 +214,7 @@ test('the freeze detects when a deployed guard acquires the addressed delivery p
 });
 
 test('the addressed pilot distinguishes a missed first boundary from an eventual receipt', async () => {
-  const { judgeAddressed } = await import('../scripts/hook-qualification/probes/addressed.mjs');
+  const { judgeAddressed } = await import('../scripts/hook-qualification/probes/addressed-judge.mjs');
   const id = '00000000-0000-4000-8000-000000000123', revision = 'abc';
   const sender = { agentId: 'claude-code:sender', process: { pid: 10, start: '1' } };
   const recipient = { agentId: 'claude-code:recipient', process: { pid: 11, start: '2' } };
@@ -250,7 +250,7 @@ test('the addressed pilot distinguishes a missed first boundary from an eventual
 });
 
 test('negative pilot outcomes never qualify delivery and incomplete evidence never passes', async () => {
-  const { pilotVerdict } = await import('../scripts/hook-qualification/probes/addressed.mjs');
+  const { pilotVerdict } = await import('../scripts/hook-qualification/probes/addressed-judge.mjs');
   const missed = { firstBoundary: 'missed', retryAllowed: false, receipt: false, preserved: false, passed: false };
   const complete = { failure: null, cleanupFailures: 0, casePassed: true };
   for (const scenario of ['service-absent', 'service-late', 'subscriber-overrun', 'competing-guard']) {
@@ -267,7 +267,7 @@ test('negative pilot outcomes never qualify delivery and incomplete evidence nev
 });
 
 test('the addressed pilot recognizes the empty Claude Code composer without a shortcut footer', async () => {
-  const { claudePromptReady } = await import('../scripts/hook-qualification/probes/addressed.mjs');
+  const { claudePromptReady } = await import('../scripts/hook-qualification/probes/addressed-judge.mjs');
   const pane = ['Claude Code v2.1.332', '▎ Auto mode is now Claude Code’s default permission mode.',
     '────────────────────────', '❯\u00a0', '────────────────────────', '  auto mode on (shift+tab to cycle)'].join('\n');
   assert.equal(claudePromptReady(pane), true);
@@ -276,7 +276,7 @@ test('the addressed pilot recognizes the empty Claude Code composer without a sh
 });
 
 test('the addressed pilot uses Manual mode and approves only its recorded fixture commands', async () => {
-  const { claudeFixturePermissions } = await import('../scripts/hook-qualification/probes/addressed.mjs');
+  const { claudeFixturePermissions } = await import('../scripts/hook-qualification/probes/addressed-judge.mjs');
   const command = '/bin/sh /evidence/run/work/hold.sh';
   const replies = [{ tool: 'Bash', input: { command, description: 'Hold unrelated work' } },
     { text: 'Unrelated work complete' }, { error: 400 }];
@@ -284,7 +284,7 @@ test('the addressed pilot uses Manual mode and approves only its recorded fixtur
 });
 
 test('the addressed pilot waits for the native SessionStart and exact published process', async () => {
-  const { claudeSessionReady } = await import('../scripts/hook-qualification/probes/addressed.mjs');
+  const { claudeSessionReady } = await import('../scripts/hook-qualification/probes/addressed-judge.mjs');
   const pane = '────────────────────────\n❯\u00a0\n────────────────────────';
   const process = { platform: 'linux', host: 'fixture', bootId: 'boot', pid: 36, start: '123' };
   const event = { label: 'recipient', session: 'claude-code:fixture', event: 'SessionStart',
@@ -298,7 +298,7 @@ test('the addressed pilot waits for the native SessionStart and exact published 
 });
 
 test('the addressed pilot confirms only the Manual choice at the Auto-mode startup dialog', async () => {
-  const { claudeManualStartupKey } = await import('../scripts/hook-qualification/probes/addressed.mjs');
+  const { claudeManualStartupKey } = await import('../scripts/hook-qualification/probes/addressed-judge.mjs');
   const heading = '  Make auto mode your default permission mode?';
   const yes = 'Yes, set auto mode as my default permission mode';
   const no = 'No, keep manual mode';

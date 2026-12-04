@@ -10,7 +10,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { checkoutIdentity } from './cli.mjs';
-import { donorCases } from './addressed.mjs';
+import { donorCases } from './addressed-judge.mjs';
 import { DONOR_OUTER_MS, SANDBOX, checkDonorBundle } from './donor-bundle.mjs';
 
 const checkout = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');

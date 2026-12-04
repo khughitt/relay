@@ -375,7 +375,7 @@ test('a donor run refuses before launch and leaves a durable verdict', async (t)
 });
 
 test('the donor verdict needs a clean composition on every recipient Stop, familiar ownership and the real claim denial', async () => {
-  const { judgeDonor, pilotVerdict } = await load('addressed.mjs');
+  const { judgeDonor, pilotVerdict } = await load('addressed-judge.mjs');
   const recipient = 'claude-code:11111111-1111-4111-8111-111111111111', sessionId = recipient.slice('claude-code:'.length);
   const stop = (retry, reply, diagnostics = []) => ({ session: recipient, event: 'Stop', retry, finished: { reply, diagnostics } });
   const familiar = { schema: 1, sessions: { [sessionId]: { sessionId, agentId: recipient, harness: 'claude-code' } } };
@@ -406,8 +406,30 @@ test('the donor verdict needs a clean composition on every recipient Stop, famil
   assert.equal(pilotVerdict('delivery', proof, clean).passed, true, 'the one-guard cases are judged as before');
 });
 
+test('the traced hook command records the Stop around relay without loading the pilot driver or service', (t) => {
+  // Break caught: a trace module that pulls in the driver makes every traced hook pay for the service, tmux and probe CLI.
+  const path = scratch(t), log = join(path, 'modules.log'), config = join(path, 'subscribers.json');
+  writeFileSync(config, '{"schema":3,"searchPath":[],"subscribers":[]}\n', { mode: 0o600 });
+  const recorder = pathToFileURL(join(root, 'test/fixtures/module-recorder.mjs')).href;
+  const result = spawnSync(process.execPath, ['--import', recorder, join(dir, 'addressed-trace.mjs'), config, path, '20000', 'Stop', 'recipient'],
+    { input: JSON.stringify({ session_id: 's', cwd: path, stop_hook_active: false }), encoding: 'utf8', timeout: 20000,
+      env: { PATH: '/usr/bin:/bin', HOME: path, USER: 'relay-fixture', RELAY_STATE_DIR: join(path, 'state'), RELAY_MODULE_LOG: log } });
+  assert.equal(result.status, 0, result.stderr);
+  const records = (suffix) => readdirSync(path).filter((name) => name.endsWith(suffix)).map((name) => JSON.parse(readFileSync(join(path, name), 'utf8')));
+  const [start] = records('.start.json'), [finish] = records('.finish.json');
+  assert.deepEqual({ event: start.event, label: start.label, session: start.session, retry: start.retry },
+    { event: 'Stop', label: 'recipient', session: 'claude-code:s', retry: false });
+  assert.equal(finish.status, 0);
+  assert.deepEqual(finish.reply, { decision: 'allow' });
+  const loaded = readFileSync(log, 'utf8').split('\n').filter(Boolean);
+  assert.ok(loaded.some((url) => url.endsWith('/probes/addressed-judge.mjs')), 'the recorder saw the trace imports');
+  for (const unrelated of ['/probes/addressed.mjs', '/probes/cli.mjs', '/live.mjs', '/src/serve/', '/src/index.js']) {
+    assert.equal(loaded.some((url) => url.includes(unrelated)), false, `a traced hook must not load ${unrelated}`);
+  }
+});
+
 test('a Stop trace keeps relay diagnostics and drops only the refusal reason relay also writes to stderr', async () => {
-  const { relayDiagnostics } = await load('addressed.mjs');
+  const { relayDiagnostics } = await load('addressed-judge.mjs');
   const reason = 'This session holds fx-abc123.\nPark it or finish it.';
   assert.deepEqual(relayDiagnostics(`${reason}\n`, { decision: 'block', reason }, 2), []);
   assert.deepEqual(relayDiagnostics(`SUBSCRIBER_FAILED: familiar Stop exited 1\nfamiliar: ownership unproven\n${reason}\n`, { decision: 'block', reason }, 2),
@@ -419,7 +441,7 @@ test('a Stop trace keeps relay diagnostics and drops only the refusal reason rel
 });
 
 test('a judged competing case ends only after the recipient retry Stop that follows the later delivery finishes', async () => {
-  const { laterRetryFinished, waitsForLaterRetry } = await load('addressed.mjs');
+  const { laterRetryFinished, waitsForLaterRetry } = await load('addressed-judge.mjs');
   assert.equal(waitsForLaterRetry(true, undefined), true, 'plain donor-competing judges every recipient Stop');
   assert.equal(waitsForLaterRetry(true, 'service-late'), true);
   assert.equal(waitsForLaterRetry(false, 'service-late'), true);
@@ -436,14 +458,14 @@ test('a judged competing case ends only after the recipient retry Stop that foll
 });
 
 test('only the wired Stop carries the run binding; the other native events keep the pilot budget', async () => {
-  const { hookOuterMs } = await load('addressed.mjs');
+  const { hookOuterMs } = await load('addressed-judge.mjs');
   assert.equal(hookOuterMs('Stop', 600000), 600000, 'the donor Stop carries the deployed binding');
   for (const event of ['SessionStart', 'UserPromptSubmit', 'SessionEnd']) assert.equal(hookOuterMs(event, 600000), 20000, event);
   for (const event of ['SessionStart', 'UserPromptSubmit', 'Stop', 'SessionEnd']) assert.equal(hookOuterMs(event, 20000), 20000, `${event} in a one-guard case`);
 });
 
 test('a donor session home gets Familiar\'s own scheme and active theme from the pinned checkout', async (t) => {
-  const { seedFamiliar } = await load('addressed.mjs');
+  const { seedFamiliar } = await load('addressed-judge.mjs');
   const root = scratch(t), checkout = join(root, 'familiar'), home = join(root, 'home'), log = join(root, 'calls');
   mkdirSync(join(checkout, 'bin'), { recursive: true });
   mkdirSync(home);
@@ -465,7 +487,7 @@ mkdir -p "$HOME/.config/familiar"
 });
 
 test('the combined donor faults require the exact denial, an untouched pending request and later native receipt', async () => {
-  const { judgeDonor, pilotVerdict } = await load('addressed.mjs');
+  const { judgeDonor, pilotVerdict } = await load('addressed-judge.mjs');
   const recipient = 'claude-code:recipient', sender = 'claude-code:sender', id = 'question-id';
   const handle = { pid: 11, start: '2' }, taskId = 'fx-abc123', revision = 'pinned';
   const reason = 'The session holds fx-abc123. Park it or finish it.';
