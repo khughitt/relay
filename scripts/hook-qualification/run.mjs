@@ -16,7 +16,7 @@
 // per platform). --route selects routes, never their workload.
 import { spawnSync, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { cpus } from 'node:os';
@@ -24,6 +24,7 @@ import { isEntry } from './entry.mjs';
 import { statistics } from './statistics.mjs';
 import { validateManifest, checkAddition, checkRetainedWork, runBaseline, workLists } from './baseline.mjs';
 import { judge } from './judge.mjs';
+import { packageFiles } from './deployment.mjs';
 import { CANDIDATE_HOOK_PATH, renderCandidate, selectPrograms } from './candidate-config.mjs';
 import { ADDRESSED_MARKER, digestOf, fixturePrograms, programText } from './fixture-programs.mjs';
 
@@ -151,10 +152,9 @@ function deployedDigestOf(manifest, setDir) {
   const list = resolve(setDir, manifest.deployed.fileList ?? refuse(`${manifest.harness} ${manifest.event}: a deployed baseline needs deployed.fileList`));
   if (sha(list) !== manifest.deployed.packageSha256) return 'mismatch: the frozen file list changed';
   const root = dirname(dirname(manifest.deployed.relayEntry));
-  /** @param {string} dir @returns {string[]} */
-  const walk = (dir) => readdirSync(join(root, dir), { withFileTypes: true }).flatMap((e) => e.isDirectory() ? walk(join(dir, e.name)) : e.isFile() ? [join(dir, e.name)] : []);
   let present;
-  try { present = new Set(['package.json', ...walk('bin'), ...walk('src')]); } catch { return 'mismatch: the deployed package cannot be read'; }
+  try { present = new Set(packageFiles(root)); }
+  catch (error) { return `mismatch: the deployed package cannot be read: ${error instanceof Error ? error.message : error}`; }
   const frozen = new Map(readFileSync(list, 'utf8').split('\n').filter(Boolean).map((line) => { const [digest, ...path] = line.split('  '); return [path.join('  '), digest]; }));
   const differing = [...new Set([...present, ...frozen.keys()])].filter((path) => !present.has(path) || !frozen.has(path) || sha(join(root, path)) !== frozen.get(path));
   return differing.length ? `mismatch: ${differing.slice(0, 5).join(', ')}` : manifest.deployed.packageSha256;

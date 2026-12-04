@@ -10,7 +10,7 @@ import { matchSubscribers, validateSubscribers } from '../../src/subscribers.js'
 import { checkAddition, checkRetainedWork, validateManifest, workLists } from './baseline.mjs';
 import { renderCandidate } from './candidate-config.mjs';
 import { packageFiles, packageListing } from './deployment.mjs';
-import { commandWords, sameHooksTable } from './hook-settings.mjs';
+import { commandWords, parseRelayHookCommand, sameHooksTable } from './hook-settings.mjs';
 
 const harness = 'claude-code';
 const routes = new Map([
@@ -66,16 +66,15 @@ function composition(snapshot, event, route) {
       requireThat(hook.type === 'command' && typeof hook.command === 'string'
         && (hook.timeout === undefined || (Number.isFinite(hook.timeout) && hook.timeout > 0))
         && Object.keys(hook).every((key) => ['type', 'command', 'timeout'].includes(key)), `${event} handler options require a new route mapping`);
-      const [program, ...args] = commandWords(hook.command);
+      const words = commandWords(hook.command);
+      const [program, ...args] = words;
       const name = basename(program);
       if (name === 'node') {
-        const [entry, subcommand, harnessFlag, adapter, outerFlag, outer, configFlag, config, nativeEvent] = args;
-        const outerMs = Number(outer);
-        requireThat(!deployed && args.length === 9 && isAbsolute(entry) && basename(entry) === 'relay.js'
-          && basename(dirname(entry)) === 'bin' && subcommand === 'hook' && harnessFlag === '--harness' && adapter === harness
-          && outerFlag === '--outer-ms' && /^\d+$/.test(outer) && Number.isSafeInteger(outerMs) && outerMs >= 500
-          && configFlag === '--subscribers' && isAbsolute(config) && nativeEvent === event, `unrecognized deployed relay ${event} command`);
-        deployed = { entry, config, outerMs };
+        const command = parseRelayHookCommand(words, { strict: true });
+        const outerMs = Number(command?.outer);
+        requireThat(!deployed && command && command.harness === harness && command.event === event
+          && Number.isSafeInteger(outerMs) && outerMs >= 500, `unrecognized deployed relay ${event} command`);
+        deployed = { entry: command.entry, config: command.config, outerMs };
         ordered.push('deployed-relay');
       } else {
         const mapping = route.native.get(name);

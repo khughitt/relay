@@ -5,7 +5,8 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { commandWords } from '../scripts/hook-qualification/hook-settings.mjs';
+import { commandWords, deployedRelayBinding, parseRelayHookCommand } from '../scripts/hook-qualification/hook-settings.mjs';
+import { shellQuote } from '../src/install/hooks.js';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const selection = join(root, 'scripts/hook-qualification/selection.mjs');
@@ -14,6 +15,39 @@ const scratch = (t) => { const dir = mkdtempSync(join(tmpdir(), 'relay-selection
 const readJson = (file) => JSON.parse(readFileSync(file, 'utf8'));
 const writeJson = (file, value) => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, JSON.stringify(value, null, 2)); };
 const invoke = (dir, args) => spawnSync(process.execPath, [selection, ...args], { encoding: 'utf8', env: childEnv(dir) });
+
+test('a relay command under a path with an apostrophe parses to the words that were quoted', () => {
+  // Break caught: the installer writes ' as '\'', and a reader that stops at the inner quote refuses the host's own wiring.
+  const node = "/opt/o'brien ünï/bin/node", relay = "/home/o'brien/relay/bin/relay.js", config = "'quoted' name/subscribers.json";
+  const command = `${shellQuote(node)} ${shellQuote(relay)} hook --harness claude-code --outer-ms 20000 --subscribers ${shellQuote(`/c/${config}`)} Stop`;
+  assert.deepEqual(commandWords(command), [node, relay, 'hook', '--harness', 'claude-code', '--outer-ms', '20000', '--subscribers', `/c/${config}`, 'Stop']);
+  assert.deepEqual(deployedRelayBinding({ Stop: [{ hooks: [{ type: 'command', command }] }] }, 'Stop'),
+    { entry: relay, config: `/c/${config}`, outerMs: 20000, matcher: null, timeout: null, event: 'Stop' });
+  assert.deepEqual(commandWords(`${shellQuote("'")} x`), ["'", 'x']);
+  for (const unsupported of ["'unterminated", "'a'\\'b'", "a\\ b", "'a'b", "''", '"a"', 'a;b']) {
+    assert.throws(() => commandWords(unsupported), /unsupported hook command syntax/, unsupported);
+  }
+});
+
+test('a relay hook command parses loosely by flag, and strictly only in the installed form', () => {
+  const words = ['/usr/bin/node', '/opt/relay/bin/relay.js', 'hook', '--harness', 'claude-code', '--outer-ms', '20000', '--subscribers', '/c/s.json', 'Stop'];
+  const parts = { entry: '/opt/relay/bin/relay.js', harness: 'claude-code', outer: '20000', config: '/c/s.json', event: 'Stop' };
+  assert.deepEqual(parseRelayHookCommand(words), parts);
+  assert.deepEqual(parseRelayHookCommand(words, { strict: true }), parts);
+  const reordered = [...words.slice(0, 3), ...words.slice(7, 9), ...words.slice(3, 7), 'Stop'];
+  assert.deepEqual(parseRelayHookCommand(reordered), parts);
+  assert.equal(parseRelayHookCommand(reordered, { strict: true }), null);
+  assert.deepEqual(parseRelayHookCommand([...words.slice(0, 3), 'Stop']), { ...parts, harness: null, outer: null, config: null });
+  const replaced = (index, value) => words.map((word, at) => at === index ? value : word);
+  for (const [index, value] of [[0, '/usr/bin/bun'], [1, '/opt/relay/bin/other.js'], [2, 'ask']]) {
+    assert.equal(parseRelayHookCommand(replaced(index, value)), null, value);
+  }
+  for (const [name, invalid] of [['extra word', [...words, 'x']], ['missing word', words.slice(0, -1)], ['relative entry', replaced(1, 'bin/relay.js')],
+    ['entry outside bin', replaced(1, '/opt/relay/relay.js')], ['harness flag', replaced(3, '--agent')], ['outer flag', replaced(5, '--inner-ms')],
+    ['non-digit budget', replaced(6, '2e4')], ['config flag', replaced(7, '--config')], ['relative config', replaced(8, 's.json')]]) {
+    assert.equal(parseRelayHookCommand(invalid, { strict: true }), null, name);
+  }
+});
 
 test('prepare replaces every command while preserving groups, matchers and timeouts', (t) => {
   // Break caught: a recorder that drops matcher or timeout structure no longer tests the frozen selection.

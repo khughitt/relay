@@ -1,15 +1,39 @@
 // @ts-check
 // Read the command syntax emitted by the hook settings generator without evaluating a shell, and the
 // Claude Code matcher semantics the qualification tools rely on.
-import { basename } from 'node:path';
+import { basename, dirname, isAbsolute } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
-/** @param {string} command */
+/**
+ * The words of a hook command: bare words and single-quoted words, where `'\''` inside quotes is one
+ * apostrophe, as relay's installer and the settings generator write them.
+ * @param {string} command
+ */
 export function commandWords(command) {
   const line = command.trim();
-  const words = [...line.matchAll(/('[^'\r\n]+'|[A-Za-z0-9_./~:-]+)(?:[ \t]+|$)/gy)];
+  const words = [...line.matchAll(/('(?:[^'\r\n]|'\\'')+'|[A-Za-z0-9_./~:-]+)(?:[ \t]+|$)/gy)];
   if (!words.length || words.map(([matched]) => matched).join('') !== line) throw new Error('unsupported hook command syntax');
-  return words.map(([, word]) => word.startsWith("'") ? word.slice(1, -1) : word);
+  return words.map(([, word]) => word.startsWith("'") ? word.slice(1, -1).replaceAll("'\\''", "'") : word);
+}
+
+/**
+ * The parts of a relay `hook` command (`node …/relay.js hook … EVENT`), or null for any other command.
+ * Flags are read wherever they sit, and an absent one is null. `strict` admits only the installed form,
+ * `hook --harness H --outer-ms N --subscribers FILE EVENT` with absolute paths and relay.js under bin/.
+ * @param {string[]} words the command's words, from commandWords @param {{strict?: boolean}} [options]
+ */
+export function parseRelayHookCommand(words, { strict = false } = {}) {
+  const [program, entry = '', subcommand] = words;
+  if (basename(program ?? '') !== 'node' || basename(entry) !== 'relay.js' || subcommand !== 'hook') return null;
+  const flag = (/** @type {string} */ name) => {
+    const index = words.indexOf(name);
+    return index < 0 || index + 1 >= words.length ? null : words[index + 1];
+  };
+  const parts = { entry, harness: flag('--harness'), outer: flag('--outer-ms'), config: flag('--subscribers'), event: words[words.length - 1] };
+  if (!strict) return parts;
+  const installed = words.length === 10 && words[3] === '--harness' && words[5] === '--outer-ms' && words[7] === '--subscribers'
+    && isAbsolute(entry) && basename(dirname(entry)) === 'bin' && /^\d+$/.test(words[6]) && isAbsolute(words[8]);
+  return installed ? parts : null;
 }
 
 /**
@@ -86,8 +110,7 @@ export function caseOf(route, cases, payload) {
 
 /** Whether a settings entry (`{command}`) is the relay `hook` command bound to this route key. @param {{command: string}} entry @param {string} routeKey */
 export function isRouteBinding(entry, routeKey) {
-  const words = commandWords(entry.command);
-  return basename(words[0]) === 'node' && basename(words[1] ?? '') === 'relay.js' && words[2] === 'hook' && words.at(-1) === routeKey;
+  return parseRelayHookCommand(commandWords(entry.command))?.event === routeKey;
 }
 
 /**
@@ -127,20 +150,20 @@ export function deployedRelayBinding(hooks, routeKey) {
   const route = routeOf(routeKey);
   /** @type {any[]} */
   const groups = hooks?.[route.event] ?? [];
-  const candidates = groups.flatMap((group) => (group.hooks ?? []).map((/** @type {any} */ hook) => ({ matcher: group.matcher, timeout: hook.timeout, words: commandWords(hook.command) })))
-    .filter((/** @type {{words: string[]}} */ { words }) => basename(words[0]) === 'node' && basename(words[1] ?? '') === 'relay.js'
-      && words[2] === 'hook' && words.at(-1) === routeKey);
+  const candidates = groups.flatMap((group) => (group.hooks ?? []).flatMap((/** @type {any} */ hook) => {
+    const command = parseRelayHookCommand(commandWords(hook.command));
+    return command?.event === routeKey ? [{ matcher: group.matcher, timeout: hook.timeout, command }] : [];
+  }));
   if (candidates.length !== 1) throw new Error(`${routeKey}: expected one deployed relay command, found ${candidates.length}`);
-  const { words, matcher, timeout } = candidates[0];
+  const { command, matcher, timeout } = candidates[0];
   if (route.matcher !== null && !matcherSelects(matcher, route.matcher)) {
     throw new Error(`${routeKey}: the relay command's group matcher ${JSON.stringify(matcher ?? null)} does not select ${route.matcher}`);
   }
-  const flag = (/** @type {string} */ name) => {
-    const index = words.indexOf(name);
-    if (index < 0 || index + 1 >= words.length) throw new Error(`${routeKey}: relay command lacks ${name}`);
-    return words[index + 1];
+  const required = (/** @type {string|null} */ value, /** @type {string} */ name) => {
+    if (value === null) throw new Error(`${routeKey}: relay command lacks ${name}`);
+    return value;
   };
-  const outerMs = Number(flag('--outer-ms'));
+  const outerMs = Number(required(command.outer, '--outer-ms'));
   if (!Number.isSafeInteger(outerMs) || outerMs < 500) throw new Error(`${routeKey}: invalid relay outer budget`);
-  return { entry: words[1], config: flag('--subscribers'), outerMs, matcher: matcher ?? null, timeout: timeout ?? null, event: route.event };
+  return { entry: command.entry, config: required(command.config, '--subscribers'), outerMs, matcher: matcher ?? null, timeout: timeout ?? null, event: route.event };
 }

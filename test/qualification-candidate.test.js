@@ -183,13 +183,14 @@ const stopSubscriber = (name, command, over = {}) => ({ name, role: 'observer', 
 const addressedGuard = { name: 'addressed-delivery', role: 'guard', harnesses: ['claude-code'], kinds: ['turn-end'], nativeEvents: ['Stop'], argv: ['relay', 'addressed', 'stop'], timeoutMs: 750, purpose: 'addressed-delivery' };
 const donorStandIns = [stopSubscriber('familiar', 'relay-fixture-observer'), stopSubscriber('tasks-claim-guard', 'relay-fixture-guard', { role: 'guard', registry: undefined }),
   stopSubscriber('harness-state-refresh', 'relay-fixture-observer', { registry: 'occurrence' })];
-function stopRoute(f, { subscribers = [...donorStandIns, addressedGuard], declare = true, deployedSchema = 2 } = {}) {
+function stopRoute(f, { subscribers = [...donorStandIns, addressedGuard], declare = true, deployedSchema = 2, strayLink = false } = {}) {
   const config = join(f.root, 'fixture', 'config'), out = join(f.root, 'out'), deployed = join(f.root, 'deployed');
   const write = (file, value) => { writeFileSync(file, `${JSON.stringify(value)}\n`, { mode: 0o600 }); return createHash('sha256').update(readFileSync(file)).digest('hex'); };
   for (const dir of ['bin', 'src']) mkdirSync(join(deployed, dir), { recursive: true });
   writeFileSync(join(deployed, 'package.json'), '{"type":"module","version":"0.0.0-stand-in"}\n');
   writeFileSync(join(deployed, 'bin', 'relay.js'), DEPLOYED_RELAY);
   writeFileSync(join(deployed, 'src', 'index.js'), 'export {};\n');
+  if (strayLink) symlinkSync('index.js', join(deployed, 'src', 'linked.js'));
   const fileList = ['package.json', 'bin/relay.js', 'src/index.js'].map((p) => `${createHash('sha256').update(readFileSync(join(deployed, p))).digest('hex')}  ${p}\n`).join('');
   writeFileSync(join(f.root, 'deployed-files.sha256'), fileList);
   const deployedConfig = { schema: deployedSchema, ...(deployedSchema === 3 ? { searchPath: ['/usr/bin'] } : {}), subscribers: [stopSubscriber('familiar', 'relay-fixture-observer')] };
@@ -230,6 +231,7 @@ test('a declared addressed guard runs once in every timed candidate sample and n
   assert.deepEqual(value.addition, { invocation: 'candidate:addressed-delivery', subscriber: 'addressed-delivery', program: join(f.fixtureBin, 'relay'), sha256: f.programs.relay.sha256, work: ADDRESSED_WORK_SHA256 });
   assert.equal(value.fixtures.candidate['candidate:addressed-delivery'], ADDRESSED_WORK_SHA256);
   assert.equal(value.manifest.candidateOnly, 'candidate:addressed-delivery');
+  assert.equal(value.deployedDigest, value.manifest.deployed.packageSha256, 'the deployed package matches its frozen file list');
   // The failure probes keep replacing a retained subscriber.
   assert.deepEqual(value.conditions.missing.map((s) => [s.ok, s.observed, s.fallback]), [[true, 'allow', false]]);
   assert.deepEqual(value.conditions.timeout.map((s) => s.cleanup), ['complete']);
@@ -238,6 +240,14 @@ test('a declared addressed guard runs once in every timed candidate sample and n
   assert.equal(verdict.passed, false);
   assert.match(verdict.failures.join('\n'), /needs a Node 22 and a development runtime run/);
   assert.doesNotMatch(verdict.failures.join('\n'), /addition|addressed|fixture work/);
+});
+
+test('a symlink in the deployed package is a recorded mismatch, never silently skipped', onLinux, (t) => {
+  // Break caught: a walk that skips links accepts a deployed package holding code the frozen list never covered.
+  const { r, result } = stopRoute(prepared(t), { strayLink: true });
+  assert.equal(existsSync(result), true, r.stdout + r.stderr);
+  assert.equal(JSON.parse(readFileSync(result, 'utf8')).deployedDigest,
+    'mismatch: the deployed package cannot be read: unsupported deployed package entry src/linked.js');
 });
 
 test('the runner refuses an addition it cannot account for before any condition runs', onLinux, async (t) => {
