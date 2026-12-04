@@ -13,7 +13,7 @@ export function isEntry(url) {
   let entry;
   try { entry = realpathSync(process.argv[1]); }
   catch (error) {
-    if (/** @type {NodeJS.ErrnoException} */ (error).code === 'ENOENT') return false;
+    if (['ENOENT', 'ENOTDIR'].includes(/** @type {string} */ (/** @type {NodeJS.ErrnoException} */ (error).code))) return false;
     throw error;
   }
   return realpathSync(fileURLToPath(url)) === entry;

@@ -223,9 +223,11 @@ test('the qualification scripts import without an entry script path', async () =
     const url = new URL(`../scripts/hook-qualification/${name}`, import.meta.url).href;
     const r = spawnSync(process.execPath, ['--input-type=module', '-e', `await import(${JSON.stringify(url)});`], { encoding: 'utf8', env: { PATH: '/usr/bin:/bin', HOME: '/' } });
     assert.equal(r.status, 0, `${name}: ${r.stderr}`);
-    // A positional argument that is no file becomes argv[1]; it is not the entry either.
-    const argued = spawnSync(process.execPath, ['--input-type=module', '-e', `await import(${JSON.stringify(url)});`, 'no-such-entry'], { encoding: 'utf8', env: { PATH: '/usr/bin:/bin', HOME: '/' } });
-    assert.equal(argued.status, 0, `${name}: ${argued.stderr}`);
+    // A positional argument that names no file becomes argv[1]; it is not the entry either.
+    for (const missing of ['no-such-entry', 'package.json/under-a-file']) {
+      const argued = spawnSync(process.execPath, ['--input-type=module', '-e', `await import(${JSON.stringify(url)});`, missing], { encoding: 'utf8', env: { PATH: '/usr/bin:/bin', HOME: '/' } });
+      assert.equal(argued.status, 0, `${name} ${missing}: ${argued.stderr}`);
+    }
   }
 });
 

@@ -22,6 +22,7 @@
     "scripts/hook-qualification/probes/subscriber.mjs",
     "scripts/hook-qualification/probes/verdict.mjs",
     "scripts/hook-qualification/statistics.mjs",
+    "scripts/hook-qualification/entry.mjs",
     "test/types/**/*.js",
     "test/capture-hook.test.js",
     "test/ci-workflow.test.js",
