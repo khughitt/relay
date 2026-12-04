@@ -15,8 +15,8 @@ const observation = { revision: 1, configuration: 'fixture', refs: ['test'], fen
 async function setup(t) {
   const { stateDir } = await tempState(t);
   const dead = new Set(), calls = [];
-  let agents = addressedRegistry(member), registryReads = 0, revision = 1, answer = observation;
-  const { inbox } = await openInbox({ stateDir, clock: () => NOW, expectAnswers: () => ({}),
+  let agents = addressedRegistry(member), registryReads = 0, revision = 1, answer = observation, now = NOW, observe, routes = [route];
+  const { inbox } = await openInbox({ stateDir, clock: () => now, expectAnswers: () => ({}),
     processOps: { probe: (handle) => ({ status: dead.has(handle.pid) ? 'dead' : 'alive' }) },
     quietHost: { host: HANDLE.host, readRegistry: async () => {
       registryReads++;
@@ -24,11 +24,15 @@ async function setup(t) {
     }, verify: async (request) => {
       calls.push(request.call);
       if (request.call === 'authorize') return { authorized: true };
-      if (request.call === 'coverage') return { coverage: [route] };
-      return { observation: answer };
+      if (request.call === 'coverage') return { coverage: routes };
+      return { observation: observe ? await observe(request) : answer };
     } } });
   return { api: inbox.quietHost, calls, dead, reads: () => registryReads, setAgents: (...members) => { agents = addressedRegistry(...members); },
-    evidence: (next) => { answer = { ...answer, ...next }; } };
+    evidence: (next) => { answer = { ...answer, ...next }; },
+    setRoutes: (qualified) => { routes = qualified; },
+    setRegistry: (rows) => { agents = rows; },
+    setObserve: (fn) => { observe = fn; },
+    advance: (ms) => { now += ms; } };
 }
 const proposal = () => ({ actor, id: randomUUID(), deadline: NOW + 50, expiresAt: NOW + 100, exemption: null });
 
@@ -97,4 +101,133 @@ test('a missing candidate during an active lookup cannot hide a hold opened whil
   release.resolve();
   const { obligations } = await reading;
   assert.deepEqual(obligations.map(({ id }) => id), [one.id, two.id]);
+});
+
+for (const newestFirst of [false, true]) test(`independent replies commit by evidence revision (newest first: ${newestFirst})`, async (t) => {
+  const { api, setObserve } = await setup(t);
+  const p = proposal();
+  await api.open(p);
+  const started = Promise.withResolvers();
+  const evidence = [Promise.withResolvers(), Promise.withResolvers()];
+  let called = 0;
+  setObserve(() => {
+    const next = evidence[called++];
+    if (called === 2) started.resolve();
+    return next.promise;
+  });
+  const one = api.memberEvent({ id: p.id, actor: member }, false);
+  const two = api.memberEvent({ id: p.id, actor: member }, false);
+  await started.promise;
+  const older = { ...observation, revision: 1 }, newer = { ...observation, revision: 2, load: 'busy' };
+  if (newestFirst) {
+    evidence[1].resolve(newer); await two;
+    evidence[0].resolve(older); await one;
+  } else {
+    evidence[0].resolve(older); await one;
+    evidence[1].resolve(newer); await two;
+  }
+  const final = await api.status({ id: p.id, actor });
+  assert.equal(final.rows[0].observation.revision, 2);
+  assert.equal(final.verdict, 'not quiet');
+});
+
+test('a Codex worker sharing its root process is not a duplicate root binding', async (t) => {
+  const { api, setRegistry, setObserve } = await setup(t);
+  const root = { agentId: 'codex:root', process: HANDLE };
+  const worker = { agentId: 'codex:worker', process: HANDLE };
+  const rows = addressedRegistry(root, worker);
+  Object.assign(rows[worker.agentId], { scope: 'worker', root: root.agentId });
+  setRegistry(rows);
+  setObserve(({ member }) => ({ ...observation, root: member.agentId === worker.agentId ? root : null }));
+  const p = proposal();
+  await api.open(p);
+  const status = await api.status({ id: p.id, actor, verified: true });
+  assert.equal(status.rows[0].live, 'alive');
+  assert.equal((await api.lookup(root.agentId)).obligations.length, 1);
+});
+
+test('a second root claiming the same process refuses exempt issuance and delegated release', async (t) => {
+  const { api, setAgents } = await setup(t);
+  const alias = { ...member, agentId: 'claude-code:alias' };
+  const exemption = { member, reason: 'fixture run', releaser: true };
+  setAgents(member, alias);
+  await assert.rejects(api.open({ ...proposal(), exemption }), { code: 'BINDING_UNCONFIRMED' });
+  setAgents(member);
+  const p = proposal();
+  await api.open({ ...p, exemption });
+  setAgents(member, alias);
+  await assert.rejects(api.close({ id: p.id, actor: member, operationId: randomUUID() }), { code: 'FORBIDDEN' });
+  assert.equal((await api.close({ id: p.id, actor, operationId: randomUUID() })).close.reason, 'explicit');
+});
+
+test('a live worker loses its exemption when the containing root dies before registry removal', async (t) => {
+  const { api, setRegistry, setObserve, setRoutes, dead } = await setup(t);
+  const root = { agentId: 'codex:root', process: HANDLE };
+  setRoutes([{ ...route, harness: 'codex' }]);
+  const child = { agentId: 'codex:worker', process: OTHER_HANDLE };
+  // The injected registry expresses a worker with a separately tracked process.
+  const rows = addressedRegistry(root, child);
+  Object.assign(rows[child.agentId], { scope: 'worker', root: root.agentId });
+  setRegistry(rows);
+  setObserve(() => ({ ...observation, root }));
+  const p = proposal();
+  await api.open({ ...p, exemption: { member: root, reason: 'fixture', releaser: false } });
+  await api.status({ id: p.id, actor, verified: true });
+  assert.deepEqual((await api.lookup(child.agentId)).obligations, []);
+  dead.add(HANDLE.pid);
+  assert.equal((await api.lookup(child.agentId)).obligations[0]?.id, p.id);
+});
+
+test('an absent fence stays not quiet when the load observation is missing', async (t) => {
+  const { api, evidence, calls } = await setup(t);
+  const p = proposal();
+  await api.open(p);
+  evidence({ fenced: false, load: null, missing: 'unknown load' });
+  const state = await api.status({ id: p.id, actor, verified: true });
+  assert.equal(state.rows[0].state, 'unfenced');
+  assert.equal(state.verdict, 'not quiet');
+  const watch = await api.watch({ id: p.id, actor }, () => {}, assert.fail);
+  const before = calls.length;
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+    assert.ok(calls.length > before);
+  } finally { watch.unsubscribe(); }
+});
+
+test('unread busy and quiet transitions record their commit time', async (t) => {
+  const { api, evidence, advance } = await setup(t);
+  const p = proposal();
+  await api.open(p);
+  assert.equal((await api.status({ id: p.id, actor, verified: true })).verdict, 'all quiet');
+  advance(5);
+  evidence({ revision: 2, load: 'busy' });
+  await api.memberEvent({ id: p.id, actor: member }, false);
+  advance(5);
+  evidence({ revision: 3, load: 'drained' });
+  await api.memberEvent({ id: p.id, actor: member }, false);
+  advance(5);
+  const status = await api.status({ id: p.id, actor });
+  assert.equal(status.verdict, 'all quiet');
+  assert.equal(status.verdictSince, NOW + 10);
+});
+
+test('a worker contained by an obligated root is still withheld by an overlapping hold', async (t) => {
+  const { api, setRegistry, setObserve, setRoutes } = await setup(t);
+  const root = { agentId: 'codex:root', process: HANDLE };
+  setRoutes([{ ...route, harness: 'codex' }]);
+  const worker = { agentId: 'codex:worker', process: OTHER_HANDLE };
+  const rows = addressedRegistry(root, worker);
+  Object.assign(rows[worker.agentId], { scope: 'worker', root: root.agentId });
+  setRegistry(rows);
+  setObserve(({ member: requested }) => ({ ...observation, stopped: true, root: requested.agentId === worker.agentId ? root : null }));
+  const one = proposal(), two = proposal();
+  await api.open(one);
+  await api.open(two);
+  await api.status({ id: one.id, actor, verified: true });
+  await api.status({ id: two.id, actor, verified: true });
+  await api.close({ id: one.id, actor, operationId: randomUUID() });
+  const { obligations } = await api.lookup(worker.agentId);
+  assert.deepEqual(obligations.map((o) => o.id), [two.id]);
+  const release = await api.status({ id: one.id, actor });
+  assert.equal(release.rows[1].withheld, two.id);
 });

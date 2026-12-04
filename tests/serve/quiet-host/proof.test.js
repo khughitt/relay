@@ -183,10 +183,20 @@ for (const entry of cases) test(`${entry.id} ${entry.input}`, async (t) => {
     case 'Q13':
       await s.close(child);
       break;
-    case 'Q14':
+    case 'Q14': {
+      const attachment = s.waitFields();
+      first = await s.connect();
+      t.after(() => first.close());
+      const opened = await first.request('quiet-host.wait', attachment);
+      assert.deepEqual([opened.outcome, opened.expiresAt], ['held', NOW + 100]);
       assert.equal((await s.ok('extend', { actor: user, ...opId(), revision: 1, expiresAt: NOW + 200 })).expiresAt, NOW + 200);
+      first.close();
       s.advance(101);
+      const extended = await s.ok('wait', attachment);
+      assert.deepEqual([extended.outcome, extended.expiresAt, extended.close], ['held', NOW + 200, null]);
+      await s.ok('detach', attachment);
       break;
+    }
     case 'Q16': {
       await s.stop();
       const result = runCli(s.p, ['--json','quiet-host','lookup',member.agentId], undefined, { PATH: s.env.PATH });
@@ -229,4 +239,13 @@ for (const entry of cases) test(`${entry.id} ${entry.input}`, async (t) => {
   assert.match(status.assumption, /harness name/);
   // The fixture home contains only the verifier inputs/evidence; Relay state stays in its own inbox.
   assert.ok(!(await readdir(s.env.HOME)).includes('tasks'));
+});
+
+test('the verifier boundary cannot accept a positive fence and drain with no evidence reference', async (t) => {
+  const s = await fixture(t);
+  assert.equal((await s.open()).ok, true);
+  await s.configure({ observation: { ...observation, refs: [] } });
+  const state = await s.status(true);
+  assert.equal(state.verdict, 'unknown');
+  assert.equal(state.rows[0].observation, null);
 });

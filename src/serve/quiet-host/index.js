@@ -7,7 +7,7 @@ import { HOLD_LIMITS, LOCAL_ISSUER, holdExemption, holdMember, holdTime, makeHol
 import { isAddressedAgentId } from '../../identity/addressed.js';
 import { containedBy, ASSUMPTION, releaseOutcome, rowStatus, verdict } from './status.js';
 import { holdWait } from './wait.js';
-import { inventory, liveness, matches } from './membership.js';
+import { boundMember, inventory, liveness, matches } from './membership.js';
 
 /** @typedef {import('../../types.js').HoldEntry} Hold */
 /** @typedef {import('../../types.js').AddressedActor} Actor */
@@ -19,6 +19,8 @@ import { inventory, liveness, matches } from './membership.js';
  * commit:(result:import('../../types.js').Result)=>Promise<{entry:import('../../types.js').Entry,error:import('../../types.js').Refusal|null}>,
  * subscribe:(fn:(event:import('../../types.js').InboxEvent)=>void)=>()=>void,
  * processOps:Pick<import('../../types.js').ProcessOps,'probe'>, clock:()=>number}} InboxBoundary */
+
+export { holdVerifier } from './verifier.js';
 
 const fail = (/** @type {string} */ code, /** @type {string} */ message) => { throw relayError(code, message); };
 /** @param {unknown} actor @returns {Actor} */
@@ -84,8 +86,15 @@ export function createQuietHost({ store, serial, current, commit, subscribe, pro
   }
   /** @typedef {import('../../types.js').HoldRow} Row */
   /** @typedef {import('../../types.js').PeerMember} Member */
-  /** @type {Map<string,{verdict:string,since:number}>} */
-  const verdicts = new Map();
+  const recoveredAt = clock();
+  const verdicts = new Map(store.activeHolds().map((hold) => [hold.id, { verdict: verdict(hold), since: recoveredAt }]));
+  subscribe((event) => {
+    if (event.type !== 'entry' || event.entry.kind !== 'hold') return;
+    const hold = event.entry;
+    if (hold.close) { verdicts.delete(hold.id); return; }
+    const state = verdict(hold);
+    if (verdicts.get(hold.id)?.verdict !== state) verdicts.set(hold.id, { verdict: state, since: hold.updatedAt });
+  });
   /** @type {Map<string,{count:number,timer:NodeJS.Timeout,running:boolean}>} */
   const watches = new Map();
   /** @param {Hold} hold @param {Actor} actor */
@@ -94,18 +103,21 @@ export function createQuietHost({ store, serial, current, commit, subscribe, pro
   const rowFor = (hold, actor) => hold.rows.find((row) => matches(row, actor));
   /** @param {Actor} actor @param {Awaited<ReturnType<typeof read>>} snapshot */
   function bound(actor, snapshot) {
-    if ('kind' in actor) return true;
-    const agent = snapshot?.agents[actor.agentId];
-    if (!agent || !isDeepStrictEqual(agent.process, actor.process)) return false;
-    if (agent.scope !== 'worker' && Object.values(snapshot?.agents ?? {}).filter((a) => a.scope !== 'worker'
-      && isDeepStrictEqual(a.process, actor.process)).length !== 1) return false;
-    return liveness(actor.process, processOps, { deadline: performance.now() + 1000 }) === 'alive';
+    return 'kind' in actor || boundMember(actor, snapshot, processOps, { deadline: performance.now() + 1000 });
+  }
+  /** @param {Hold} hold @param {Member} member @param {Row|undefined} row */
+  function exempted(hold, member, row) {
+    const exempt = hold.exemption?.member;
+    if (!exempt) return false;
+    return isDeepStrictEqual(exempt, member) || Boolean(row && isDeepStrictEqual(exempt, containedBy(hold, row)));
   }
   /** @param {Hold} hold @param {Row} row */
   function overlap(hold, row) {
-    return store.activeHolds().find((other) => other.id !== hold.id && other.state === 'active' && other.expiresAt > clock()
-      && other.rows.some((candidate) => candidate.agentId === row.agentId && isDeepStrictEqual(candidate.process, row.process)
-        && candidate.live !== 'gone' && !containedBy(other, candidate)))?.id ?? null;
+    if (!row.process) return null;
+    const member = { agentId: row.agentId, process: row.process };
+    return store.activeHolds().find((other) => other.id !== hold.id && other.expiresAt > clock()
+      && other.rows.some((candidate) => matches(candidate, member) && candidate.live !== 'gone'
+        && !exempted(other, member, candidate)))?.id ?? null;
   }
   /** @param {Hold} hold @param {Actor} actor */
   function view(hold, actor) {
@@ -122,11 +134,9 @@ export function createQuietHost({ store, serial, current, commit, subscribe, pro
       return { ...common, row: rowView(row) };
     }
     const state = verdict(hold);
-    const since = verdicts.get(hold.id);
-    if (!since || since.verdict !== state) verdicts.set(hold.id, { verdict: state, since: clock() });
     const rows = hold.rows.map(rowView);
     const knownInventory = !hold.overflow && !hold.inventoryUnavailable;
-    return { ...common, verdict: state, verdictSince: verdicts.get(hold.id)?.since, snapshot: hold.snapshot,
+    return { ...common, verdict: state, verdictSince: hold.close ? Math.max(recoveredAt, hold.close.at) : verdicts.get(hold.id)?.since ?? recoveredAt, snapshot: hold.snapshot,
       issuer: hold.issuer, exemption: hold.exemption, exemptLive: hold.exemptLive, deadline: hold.deadline, assumption: ASSUMPTION,
       deadlineMissed: hold.deadlineMissed || (hold.acquiredAt === null && clock() >= hold.deadline),
       coverage: hold.coverage, gaps: hold.gaps, inventoryUnavailable: hold.inventoryUnavailable, overflow: hold.overflow, rows,
@@ -179,25 +189,29 @@ export function createQuietHost({ store, serial, current, commit, subscribe, pro
     return serial(async (now) => {
       const entry = await get(before.id, now);
       const held = rowFor(entry, member);
-      if (entry.revision !== before.revision || held !== row) return;
+      if (entry.revision !== before.revision || !held || held.live !== row.live || held.waited !== row.waited || held.woke !== row.woke
+        || !isDeepStrictEqual(held.root, row.root) || !isDeepStrictEqual(held.waits, row.waits)) return;
       const observation = /** @type {Row['observation']} */ (reply?.observation ? { ...reply.observation } : null);
-      let updated = row;
-      if (!observation) updated = { ...row, unavailable: true };
-      else {
-        const prior = row.observation;
+      const prior = held.observation;
+      let updated = held;
+      if (!observation) {
+        if (prior !== row.observation) return;
+        updated = { ...held, unavailable: true };
+      } else {
         if (prior && observation.revision < prior.revision) return;
         if (entry.close) {
-          if (observation.continued && (!row.waited && !prior?.stopped || overlap(entry, row))) return;
+          if (observation.continued && (!held.waited && !prior?.stopped || overlap(entry, held))) return;
           Object.assign(observation, { fenced: prior?.fenced ?? null, load: prior?.load ?? null,
             stopped: prior?.stopped ?? false, root: prior?.root ?? null });
         } else if (observation.discharged || observation.continued || observation.withheld) return;
-        const next = { ...observation, stopped: Boolean(prior?.stopped || observation.stopped),
+        const next = { ...observation, refs: observation.refs.length ? observation.refs : prior?.refs ?? [],
+          stopped: Boolean(prior?.stopped || observation.stopped),
           discharged: Boolean(prior?.discharged || observation.discharged),
           continued: prior?.continued ?? observation.continued };
         if (prior && next.revision === prior.revision && !isDeepStrictEqual(prior, next)) return;
-        updated = { ...row, observation: next, unavailable: false };
+        updated = { ...held, observation: next, unavailable: false };
       }
-      if (!isDeepStrictEqual(row, updated)) await save(updateHold(entry, now, 'observe', { rows: entry.rows.map((r) => r === row ? updated : r) }));
+      if (!isDeepStrictEqual(held, updated)) await save(updateHold(entry, now, 'observe', { rows: entry.rows.map((r) => r === held ? updated : r) }));
     });
   }
   /** @param {Hold} entry */
@@ -281,9 +295,8 @@ export function createQuietHost({ store, serial, current, commit, subscribe, pro
           const obligations = [];
           for (const candidate of current) {
             const hold = await reconcile(candidate, /** @type {ReturnType<typeof membership>} */ (patches.get(candidate.id)), sequence, now);
-            if (isDeepStrictEqual(actor, hold.exemption?.member)) continue;
-            const row = rowFor(hold, actor), root = row ? containedBy(hold, row) : null;
-            if (root && isDeepStrictEqual(root, hold.exemption?.member)) continue;
+            const row = rowFor(hold, actor);
+            if (exempted(hold, actor, row)) continue;
             if (!row) fail('CAPACITY', 'quiet-host cannot record another binding');
             if (hold.state === 'active' && hold.expiresAt > clock()) obligations.push({ id: hold.id, expiresAt: hold.expiresAt });
           }
@@ -367,8 +380,9 @@ export function createQuietHost({ store, serial, current, commit, subscribe, pro
       await authorize(frame('authorize', id, 0, { operationId: id, issuer: actor, ...p, releaser: exemption?.releaser ? exemption.member : null }));
       const [snapshot, reply] = await Promise.all([read(), verify(frame('coverage', id, 1))]);
       const timing = { deadline: performance.now() + 1000 };
-      if (exemption && (!isDeepStrictEqual(snapshot?.agents[exemption.member.agentId]?.process, exemption.member.process)
-        || liveness(exemption.member.process, processOps, timing) !== 'alive')) fail('BINDING_UNCONFIRMED', 'cannot verify the exempt session');
+      if (exemption && !boundMember(exemption.member, snapshot, processOps, timing)) {
+        fail('BINDING_UNCONFIRMED', 'cannot verify the exempt session');
+      }
       const members = inventory(snapshot, processOps, timing, 'issuance', exemption?.member);
       return serial(async (now) => {
         const prior = store.get(id);
@@ -411,8 +425,7 @@ export function createQuietHost({ store, serial, current, commit, subscribe, pro
       const actor = actorOf(input.actor);
       const id = requestId(input.id), operationId = requestId(input.operationId);
       const snapshot = 'kind' in actor ? null : await read();
-      const live = 'kind' in actor || (isDeepStrictEqual(snapshot?.agents[actor.agentId]?.process, actor.process)
-        && liveness(actor.process, processOps, { deadline: performance.now() + 1000 }) === 'alive');
+      const live = bound(actor, snapshot);
       return serial(async (now) => {
         const entry = await get(id, now);
         if (!('kind' in actor) && !(live && entry.exemption?.releaser && isDeepStrictEqual(actor, entry.exemption.member))) {

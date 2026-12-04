@@ -121,3 +121,48 @@ test('the CLI reports unknown for an unavailable guard lookup and rejects native
   assert.equal(foreign.status, 1);
   assert.match(foreign.stderr, /NO_SESSION|UNRESOLVED|FORBIDDEN|NOT_REGISTERED/);
 });
+
+test('a disconnected CLI wait reports the last known expiry without claiming release', async (t) => {
+  const { writeFile } = await import('node:fs/promises');
+  const { spawnLines } = await import('../../fixtures/spawn-lines.js');
+  const { cliEnv } = await import('../../fixtures/cli-interaction.js');
+  const { servePaths } = await import('../../../src/serve/socket-path.js');
+  const p = await tempState(t);
+  const env = cliEnv(p);
+  const processOps = { probe: () => ({ status: 'alive' }) };
+  const { inbox } = await openInbox({ stateDir: p.stateDir, processOps, expectAnswers: () => ({}),
+    quietHost: { host: HANDLE.host, readRegistry: async () => ({ schema: 2, generation: 'fixture', revision: 1, agents: addressedRegistry(actor) }),
+      verify: async ({ call }) => call === 'authorize' ? { authorized: true } : null } });
+  const server = await serveSocket({ inbox, socketPath: servePaths(p.stateDir).socketPath, processOps, log() {} });
+  t.after(() => server.close());
+  const script = join(env.HOME, 'wait.mjs');
+  const main = new URL('../../../bin/relay.js', import.meta.url);
+  await writeFile(script, `import {Socket} from 'node:net';
+    import {main} from ${JSON.stringify(main.href)};
+    // A fixture-only marker proves the CLI consumed the attached reply before the outage.
+    const emit = Socket.prototype.emit;
+    let attachReply = '';
+    Socket.prototype.emit = function(event, ...args) {
+      const result = emit.call(this, event, ...args);
+      if (event === 'data' && typeof args[0] === 'string') {
+        attachReply = (attachReply + args[0]).slice(-2048);
+        if (attachReply.includes('"outcome":"held"')) {
+          Socket.prototype.emit = emit;
+          console.log(JSON.stringify({attached:true}));
+        }
+      }
+      return result;
+    };
+    const binding = ${JSON.stringify(actor)};
+    process.exit(await main(process.argv.slice(2), {whoami: async () => ({
+      status: 'resolved', harness: 'claude-code', agent: {id: binding.agentId, process: binding.process, scope: 'session'},
+    })}));\n`);
+  const id = randomUUID(), now = Date.now(), expiresAt = now + 2000;
+  await inbox.quietHost.open({ actor: user, id, deadline: now + 100, expiresAt, exemption: null });
+  const proc = spawnLines(t, script, ['--json', 'quiet-host', 'wait', id, '--slice-ms', '4000'], { env });
+  await proc.next((msg) => msg.attached === true, 3000);
+  await server.close();
+  const outcome = await proc.next((msg) => msg.id === id, 4500);
+  assert.deepEqual(outcome, { id, expiresAt, outcome: 'service unavailable at last known expiry' });
+  assert.equal((await proc.exited).code, 1);
+});

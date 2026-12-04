@@ -13,7 +13,7 @@ export function containedBy(hold, row) {
   const route = hold.coverage?.find((r) => r.harness === row.agentId.split(':', 1)[0]);
   if (!route?.covered || route.gaps.length || row.observation?.configuration !== route.configuration) return null;
   if (!root || row.live !== 'alive' || row.unavailable || !isDeepStrictEqual(root, row.observation?.root)) return null;
-  if (isDeepStrictEqual(root, hold.exemption?.member)) return root;
+  if (isDeepStrictEqual(root, hold.exemption?.member)) return hold.exemptLive === 'alive' ? root : null;
   return hold.rows.some((r) => r.agentId === root.agentId && r.live === 'alive' && isDeepStrictEqual(r.process, root.process)) ? root : null;
 }
 /** @param {Hold} hold @param {Row} row */
@@ -28,8 +28,8 @@ export function rowStatus(hold, row) {
   if (!evidence) return { state: 'unverifiable', reason: 'no observation' };
   if (evidence.configuration !== route.configuration) return { state: 'unverifiable', reason: 'route configuration changed' };
   if (evidence.load === 'busy') return { state: 'busy', reason: evidence.refs[0] ?? 'work still running' };
-  if (evidence.missing) return { state: 'unverifiable', reason: evidence.missing };
   if (evidence.fenced === false) return { state: 'unfenced', reason: 'entry fence absent' };
+  if (evidence.missing) return { state: 'unverifiable', reason: evidence.missing };
   if (evidence.fenced === true && evidence.load === 'drained') return { state: 'quiet', reason: null };
   return { state: 'unverifiable', reason: 'fence or drain evidence missing' };
 }

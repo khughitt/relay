@@ -22,6 +22,19 @@ export function liveness(handle, processOps, timing) {
   } catch { /* missing evidence */ }
   return 'unknown';
 }
+/** @param {import('../../types.js').Agent} agent @param {import('../../types.js').Agent[]} agents */
+function unambiguous(agent, agents) {
+  return agent.scope === 'worker' || agents.filter((other) => other.scope !== 'worker'
+    && isDeepStrictEqual(other.process, agent.process)).length === 1;
+}
+/** @param {import('../../types.js').PeerMember} binding @param {Snapshot|null} snapshot
+ * @param {ProcessOps} processOps @param {import('../../types.js').Deadline} timing */
+export function boundMember(binding, snapshot, processOps, timing) {
+  const agent = snapshot?.agents[binding.agentId];
+  return Boolean(agent && isDeepStrictEqual(agent.process, binding.process)
+    && unambiguous(agent, Object.values(snapshot?.agents ?? {}))
+    && liveness(binding.process, processOps, timing) === 'alive');
+}
 /** @param {Snapshot|null} snapshot @param {ProcessOps} processOps @param {import('../../types.js').Deadline} timing
  * @param {'issuance'|'entrant'} source @param {import('../../types.js').PeerMember|null} [exempt] */
 export function inventory(snapshot, processOps, timing, source, exempt = null) {
@@ -34,11 +47,10 @@ export function inventory(snapshot, processOps, timing, source, exempt = null) {
     const bound = member(agent);
     if (exempt && isDeepStrictEqual(bound, exempt)) continue;
     if (rows.length === HOLD_LIMITS.rows) { overflow = true; break; }
-    const sameHandle = candidates.filter((other) => isDeepStrictEqual(other.process, agent.process));
     const process = bound?.process ?? null;
     const root = agent.scope === 'worker' && agent.root ? snapshot?.agents[agent.root] : undefined;
     rows.push({ agentId: agent.id, process, root: root ? member(root) : null, source,
-      live: sameHandle.length > 1 && agent.scope !== 'worker' ? 'unknown' : liveness(process, processOps, timing),
+      live: unambiguous(agent, candidates) ? liveness(process, processOps, timing) : 'unknown',
       receivedAt: null, waits: [], waited: false, woke: false, observation: null, unavailable: false });
   }
   return { rows, overflow, inventoryUnavailable: snapshot === null };

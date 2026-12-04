@@ -51,7 +51,9 @@ export function validObservation(value) {
     || ![value.withheld, value.missing].every((v) => v === null || holdText(v))
     || (value.continued !== null && (!value.discharged || value.withheld !== null))) return false;
   if (value.root !== null) holdMember(value.root);
-  return true;
+  const observed = value.fenced !== null || value.load !== null || value.stopped || value.ended
+    || value.discharged || value.continued !== null || value.withheld !== null || value.root !== null;
+  return observed ? value.refs.length > 0 : value.missing !== null;
 }
 /** @param {unknown} value */
 export function validCoverage(value) {
