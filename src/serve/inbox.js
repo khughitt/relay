@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { createAddressed } from './addressed.js';
 import { boundedQuestion } from '../routes/index.js';
 import { isCursor, checkSelection } from './inbox-selection.js';
-import { checkBindings } from './binding/check.js';
+import { checkBindings } from './binding/index.js';
 import { createProcessOps } from '../bus/proc.js';
 import { isDeepStrictEqual } from 'node:util';
 import { loadStore, writeDurable } from '../interaction/store.js';
@@ -19,7 +19,7 @@ const MODES = ['here', 'away'];
 const publicEntry = (entry) => !L.isAddressed(entry);
 /** @param {{stateDir: string, clock?: () => number, io?: typeof fs, expectAnswers: typeof import("../routes/index.js").expectAnswers, onCommit?: (entry: import("../types.js").Entry) => void, addressedAdmission?: boolean,
  *  readAgents?: (timing?: import("../types.js").Deadline) => Promise<Record<string, import("../types.js").Agent>|null>,
- *  probeBindings?: import("./binding/check.js").ProbeBindings,
+ *  probeBindings?: import("./binding/index.js").ProbeBindings,
  *  processOps?: Pick<import("../types.js").ProcessOps,'probe'>}} options */
 export async function openInbox({ stateDir, clock = Date.now, io = fs, expectAnswers, onCommit = () => {}, addressedAdmission = false, readAgents = async () => null, processOps = createProcessOps(),
   probeBindings = checkBindings(readAgents, processOps) }) {
@@ -44,18 +44,32 @@ export async function openInbox({ stateDir, clock = Date.now, io = fs, expectAns
     chain = run.catch(() => {});
     return run;
   };
+  let writeGeneration = 0;
   // Start after previously admitted work. A completed lookup gets a FIFO slot;
   // its caller checks visibility and the affected entry again inside that slot.
-  /** @template P,T @param {()=>Promise<P>} probe @param {(proof:P,now:number)=>T|Promise<T>} apply */
+  /** @template P,T @param {()=>Promise<P>} probe @param {(proof:P,now:number,fresh:boolean)=>T|Promise<T>} apply */
   async function probed(probe, apply) {
-    await chain;
-    if (failure) throw failure;
-    const proof = await probe();
-    return serial(now => apply(proof, now));
+    const retry = Symbol();
+    for (let attempt = 0; ; attempt++) {
+      await chain;
+      if (failure) throw failure;
+      const proof = await probe();
+      const observed = writeGeneration;
+      const result = await serial(now => {
+        const fresh = observed === writeGeneration;
+        if (!fresh && attempt === 0) return retry;
+        return apply(proof, now, fresh);
+      });
+      if (result !== retry) return result;
+    }
   }
   /** @template T @param {() => Promise<T>} write */
   async function persist(write) {
-    try { return await write(); }
+    try {
+      const result = await write();
+      writeGeneration++;
+      return result;
+    }
     catch (cause) { failure = relayError('STORE_FAILED', 'an inbox write failed; relay serve must restart', cause); halted.resolve(failure); throw failure; }
   }
   /** @param {import("../types.js").InboxEvent} event */

@@ -29,7 +29,7 @@ function routeEvidence(entry) {
 /** @typedef {{since?:number,states?:string[]}} Selection */
 /** @param {{
  * store: Awaited<ReturnType<typeof import('../interaction/store.js').loadStore>>['store'],
- * probed:<P,T>(probe:()=>Promise<P>,apply:(proof:P,now:number)=>T|Promise<T>)=>Promise<T>,
+ * probed:<P,T>(probe:()=>Promise<P>,apply:(proof:P,now:number,fresh:boolean)=>T|Promise<T>)=>Promise<T>,
  * commit:(r:import('../types.js').Result)=>Promise<{entry:Entry,error:import('../types.js').Refusal|null}>,
  * current:(id:string,now:number,visible:Visible)=>Promise<Entry|null>,
  * persist:<T>(write:()=>Promise<T>)=>Promise<T>, list:(selection:Selection,visible:Visible)=>Entry[],
@@ -37,9 +37,14 @@ function routeEvidence(entry) {
  * onCommit:(entry:Entry)=>void, publish:(event:InboxEvent)=>void
  * }} core
  * @param {{addressedAdmission:boolean,
- * probeBindings:import('./binding/check.js').ProbeBindings}} options */
+ * probeBindings:import('./binding/index.js').ProbeBindings}} options */
 export function createAddressed({store, probed, commit, current, persist, list, watchEntries, onCommit, publish},
   {addressedAdmission, probeBindings: bindings}) {
+  /** @template T @param {Member[]} members @param {(states:string[], now:number)=>T|Promise<T>} apply @param {number} [deadline] */
+  function withBindings(members, apply, deadline) {
+    return probed(async () => deadline !== undefined && monotonicMs() >= deadline ? [] : bindings(members, deadline),
+      (states, now, fresh) => apply(fresh ? states : members.map(() => 'unknown'), now));
+  }
   /** @param {string} status */
   function requireAlive(status) {
     if (status !== 'alive') throw relayError('BINDING_UNCONFIRMED', `cannot confirm addressed session binding (${status})`);
@@ -59,13 +64,14 @@ export function createAddressed({store, probed, commit, current, persist, list, 
         if (!L.isAddressed(saved) || ('kind' in actor ? role !== 'sender' : !isDeepStrictEqual(actor, saved.route.addressed[role]))) return null;
         const {sender, recipient} = saved.route.addressed;
         return { saved, states: await bindings([sender, recipient]) };
-      }, async (proof, now) => {
+      }, async (proof, now, fresh) => {
         if (!proof) return notFound();
         if (store.get(id) !== proof.saved) return null; // changed during lookup, check visibility and bindings again
-        if (!('kind' in actor)) requireAlive(proof.states[role === 'sender' ? 0 : 1]);
+        const states = fresh ? proof.states : ['unknown', 'unknown'];
+        if (!('kind' in actor)) requireAlive(states[role === 'sender' ? 0 : 1]);
         const entry = /** @type {AddressedEntry} */ (await current(id, now, L.isAddressed));
         const result = mutate ? await commit(mutate(entry, now)) : { entry, error: null };
-        return { ...statusView(/** @type {AddressedEntry} */ (result.entry), proof.states), error: result.error };
+        return { ...statusView(/** @type {AddressedEntry} */ (result.entry), states), error: result.error };
       });
       if (result !== null) return result;
     }
@@ -74,7 +80,7 @@ export function createAddressed({store, probed, commit, current, persist, list, 
     /** @param {Member} sender @param {Member} recipient @param {import('../types.js').QuestionMessage} message */
     submit: async (sender, recipient, message) => {
       if (!addressedAdmission) throw relayError('ADMISSION_DISABLED', 'addressed question admission is disabled');
-      return probed(() => bindings([sender, recipient]), async (states, now) => {
+      return withBindings([sender, recipient], async (states, now) => {
         requireAlive(states[0]);
         requireAlive(states[1]);
         if (message.createdAt > now + 1000) throw relayError('INVALID_MESSAGE', 'question createdAt is more than one second ahead');
@@ -127,13 +133,13 @@ export function createAddressed({store, probed, commit, current, persist, list, 
     /** @param {Member} actor @param {{since?:number,states?:string[]}} selection */
     list: async (actor, selection) => {
       checkSelection(selection);
-      return probed(() => bindings([actor]), ([status]) => {
+      return withBindings([actor], ([status]) => {
         requireAlive(status);
         return { seq: store.seq(), entries: list(selection, e => addressedTo(e, actor)) };
       });
     },
     /** @param {Member} actor @param {number} since @param {(event:import('../types.js').InboxEvent)=>void} fn @param {()=>void} lost */
-    watch: (actor, since, fn, lost) => probed(() => bindings([actor]), ([status]) => {
+    watch: (actor, since, fn, lost) => withBindings([actor], ([status]) => {
       requireAlive(status);
       let active = true, delivery = Promise.resolve();
       const unsubscribe = () => { active = false; registered.unsubscribe(); };
@@ -152,17 +158,17 @@ export function createAddressed({store, probed, commit, current, persist, list, 
       const requests = [];
       const expired = () => monotonicMs() >= deadline;
       if (!actor.agentId.startsWith('claude-code:') || expired()) return { requests };
-      const candidates = await probed(async () => expired() ? [] : bindings([actor], deadline), ([status]) => {
+      const candidates = await withBindings([actor], ([status]) => {
         if (expired()) return [];
         requireAlive(status);
         return store.all().filter(e => L.isAddressed(e) && addressedTo(e, actor) && e.state === 'pending'
           && e.route.addressed.receivedAt === null);
-      });
+      }, deadline);
       for (const candidate of candidates) {
         if (requests.length === ADDRESS_BATCH || expired()) break;
         if (!L.isAddressed(candidate)) continue;
         const sender = candidate.route.addressed.sender;
-        await probed(async () => expired() ? [] : bindings([actor, sender], deadline), async ([recipientState, senderState], now) => {
+        await withBindings([actor, sender], async ([recipientState, senderState], now) => {
           if (expired()) return;
           requireAlive(recipientState);
           if (senderState === 'gone' || senderState === 'replaced') return;
@@ -172,7 +178,7 @@ export function createAddressed({store, probed, commit, current, persist, list, 
           if (!attempt.changed) return;
           await commit(attempt);
           requests.push({ id: entry.id, sender: sender.agentId });
-        });
+        }, deadline);
       }
       return { requests };
     },

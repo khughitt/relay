@@ -1,5 +1,7 @@
 // @ts-check
 import { Worker } from 'node:worker_threads';
+export { checkBindings } from './check.js';
+/** @typedef {import('./check.js').ProbeBindings} ProbeBindings */
 
 // A single worker keeps synchronous procfs and ps reads off the socket loop.
 // Registry reads may overlap, so correlate replies even if they finish out of order.
@@ -28,7 +30,7 @@ export function bindingProbes(paths) {
     active.once('exit', code => failed(new Error(`binding worker exited (${code})`)));
     return active;
   }
-  /** @type {import('./check.js').ProbeBindings} */
+  /** @type {ProbeBindings} */
   const probe = async (members, deadline) => {
     if (closed) throw new Error('binding probes closed');
     worker ??= start();

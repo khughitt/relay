@@ -736,3 +736,46 @@ test('overlapping addressed lists admit each completed binding lookup once', asy
   assert.ok(lists.every(list => list.entries.length === 0));
   assert.equal(probes, lists.length);
 });
+
+for (const changed of ['binding', 'second write']) {
+  test(`receipt refuses stale binding evidence after a delayed write and ${changed}`, async t => {
+    const p = await tempState(t);
+    const { sender, recipient, q } = addressedQuestion();
+    const rounds = Array.from({ length: changed === 'binding' ? 1 : 2 }, () => ({
+      probing: Promise.withResolvers(), proof: Promise.withResolvers(),
+      writing: Promise.withResolvers(), finish: Promise.withResolvers(),
+    }));
+    let probes = 0, active = false, writes = 0;
+    const io = { ...fs, rename: async (from, to) => {
+      if (active && to.endsWith('/presence.json')) {
+        const round = rounds[writes++];
+        round.writing.resolve();
+        await round.finish.promise;
+      }
+      return fs.rename(from, to);
+    } };
+    const { inbox } = await openInbox({ stateDir: p.stateDir, io, clock: () => NOW, addressedAdmission: true,
+      probeBindings: async () => {
+        const round = active && rounds[probes++];
+        if (round) { round.probing.resolve(); await round.proof.promise; }
+        return active && !round && changed === 'binding' ? ['alive', 'missing'] : ['alive', 'alive'];
+      },
+    });
+    await inbox.addressed.submit(sender, recipient, q);
+    active = true;
+    const receipt = inbox.addressed.receive(recipient, q.id, 'r1');
+    const verdict = receipt.then(() => 'accepted', error => error.code);
+    for (const round of rounds) {
+      assert.equal(await Promise.race([round.probing.promise.then(() => 'probing'), verdict]), 'probing');
+      const write = inbox.setPresence('away');
+      await round.writing.promise;
+      round.proof.resolve();
+      await new Promise(resolve => setImmediate(resolve));
+      round.finish.resolve();
+      await write;
+    }
+    assert.equal(await verdict, 'BINDING_UNCONFIRMED');
+    assert.equal(probes, 2);
+    assert.equal(inbox.retained()[0].route.addressed.receivedAt, null);
+  });
+}

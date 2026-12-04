@@ -175,7 +175,10 @@ registry and process evidence. Identical submissions replay the stored entry.
 An ID collision returns a conflict without exposing the occupying entry.
 A replacement must preserve both bindings. Pipelined requests on the same
 socket wait for the preceding addressed operation. Other clients can read or
-update the human inbox while binding checks run.
+update the human inbox while binding checks run. If an inbox write delays a
+completed check, the service refreshes the evidence once. A second delay
+leaves the binding unknown and operations requiring it return
+`BINDING_UNCONFIRMED`.
 
 | Operation | Inputs beyond `actor` | Caller |
 | --- | --- | --- |
