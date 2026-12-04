@@ -15,8 +15,6 @@ const events = Object.freeze({
 });
 /** @type {import("../types.js").Adapter["hookEvents"]} */
 const hookEvents = Object.freeze(Object.fromEntries(Object.entries(events).map(([name, { kind }]) => [name, Object.freeze({ kind, registry: true })])));
-/** @type {import("../types.js").Adapter["reduceState"]} */
-const reduceState = (level) => level;
 // pi names its own process: `pi` from its command line in every mode, `pi-rpc` from its RPC entry point.
 /** @type {import("../types.js").Adapter["isHarness"]} */
 const isHarness = (row) => row.comm === 'pi' || row.comm === 'pi-rpc';
