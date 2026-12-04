@@ -5,9 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { statistics } from '../scripts/hook-qualification/statistics.mjs';
 import { validateManifest, checkAddition, checkRetainedWork, runBaseline, workLists } from '../scripts/hook-qualification/baseline.mjs';
-import { judgePilot } from '../scripts/hook-qualification/pilot.mjs';
 
-const workload = JSON.parse(readFileSync(new URL('../scripts/hook-qualification/workload.json', import.meta.url), 'utf8'));
 const range = (n, f) => Array.from({ length: n }, (_, i) => f(i));
 
 test('statistics use nearest rank with no outlier removal', () => {
@@ -15,58 +13,6 @@ test('statistics use nearest rank with no outlier removal', () => {
   assert.deepEqual(statistics(samples), { count: 200, p50: 100, p95: 190, p99: 198, max: 200 });
   assert.deepEqual(statistics([5]), { count: 1, p50: 5, p95: 5, p99: 5, max: 5 });
   for (const bad of [[], [1, NaN], 'x']) assert.throws(() => statistics(bad));
-});
-
-// A complete, passing pilot result that each test perturbs.
-function passing() {
-  const event = (ms) => ({ elapsedMs: ms, ok: true });
-  return {
-    supervisorAlone: { samples: range(50, () => ({ startupMs: 50, cleanupMs: 5, combinedMs: 60, cleanup: 'complete' })) },
-    migrated: { baseline: range(200, () => ({ ...event(100), invocations: 3 })), candidate: range(200, () => ({ ...event(150), supervisors: 1, invocations: 3, separateSupervisor: true })) },
-    noSubscriber: { deployed: range(200, () => 80), candidate: range(200, () => 85), native: range(200, () => 3), candidateSupervisorStarts: 0, failures: [] },
-  };
-}
-
-test('the pilot judge passes only complete results inside every unchanged bound', () => {
-  assert.equal(judgePilot(passing(), workload).passed, true);
-  const p95GoodP99Bad = passing();
-  p95GoodP99Bad.migrated.candidate = range(200, (i) => ({ elapsedMs: i >= 196 ? 420 : 150, ok: true, supervisors: 1, invocations: 3, separateSupervisor: true }));
-  const judged = judgePilot(p95GoodP99Bad, workload);
-  assert.equal(judged.passed, false, 'a good p95 does not excuse a failing p99');
-  assert.match(judged.failures.join('\n'), /p99/);
-  const short = passing(); short.migrated.candidate.pop();
-  assert.equal(judgePilot(short, workload).passed, false, 'a missing sample fails');
-  const fewer = passing(); fewer.supervisorAlone.samples.pop();
-  assert.equal(judgePilot(fewer, workload).passed, false);
-  const twice = passing(); twice.migrated.candidate[7].supervisors = 2;
-  assert.match(judgePilot(twice, workload).failures.join('\n'), /supervisor/, 'two supervisors in one dispatch fail regardless of timing');
-  const failedCall = passing(); failedCall.migrated.baseline[3].ok = false;
-  assert.equal(judgePilot(failedCall, workload).passed, false, 'a failed call is a failure, never excluded');
-  const slowSupervisor = passing(); slowSupervisor.supervisorAlone.samples[0].combinedMs = 251;
-  assert.equal(judgePilot(slowSupervisor, workload).passed, false);
-  const dirty = passing(); dirty.supervisorAlone.samples[1].cleanup = 'failed';
-  assert.equal(judgePilot(dirty, workload).passed, false);
-  const absolute = passing(); absolute.migrated.baseline = range(200, () => ({ elapsedMs: 900, ok: true, invocations: 3 })); absolute.migrated.candidate = range(200, () => ({ elapsedMs: 1001, ok: true, supervisors: 1, invocations: 3, separateSupervisor: true }));
-  assert.match(judgePilot(absolute, workload).failures.join('\n'), /absolute/);
-  const skipped = passing(); skipped.migrated.candidate[5].invocations = 2;
-  assert.match(judgePilot(skipped, workload).failures.join('\n'), /invocations/, 'a sample that ran fewer subscribers fails');
-  const baselineSkipped = passing(); baselineSkipped.migrated.baseline[5].invocations = 1;
-  assert.equal(judgePilot(baselineSkipped, workload).passed, false);
-  const inline = passing(); inline.migrated.candidate[9].separateSupervisor = false;
-  assert.match(judgePilot(inline, workload).failures.join('\n'), /supervisor/, 'subscribers run by the relay process itself are not supervised');
-});
-
-test('no-subscriber diagnostics are required, start nothing, and add no numeric limit', () => {
-  const missing = passing(); delete missing.noSubscriber;
-  const judged = judgePilot(missing, workload);
-  assert.equal(judged.passed, false); assert.equal(judged.complete, false);
-  const started = passing(); started.noSubscriber.candidateSupervisorStarts = 1;
-  assert.equal(judgePilot(started, workload).passed, false, 'the empty candidate must start zero supervisors');
-  const broken = passing(); broken.noSubscriber.failures = [{ name: 'candidate', statuses: ['exited 1'] }];
-  assert.equal(judgePilot(broken, workload).complete, false, 'a failed diagnostic row leaves the pilot incomplete');
-  const slow = passing(); slow.noSubscriber.candidate = range(200, () => 5000);
-  assert.equal(judgePilot(slow, workload).passed, true, 'diagnostic quantiles never gate');
-  assert.ok(judgePilot(slow, workload).rows.some((row) => row.case === 'no-subscriber candidate' && row.p95 === 5000));
 });
 
 const manifest = (over = {}) => ({

@@ -16,10 +16,11 @@
 // per platform). --route selects routes, never their workload.
 import { spawnSync, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { cpus } from 'node:os';
+import { isEntry } from './entry.mjs';
 import { statistics } from './statistics.mjs';
 import { validateManifest, checkAddition, checkRetainedWork, runBaseline, workLists } from './baseline.mjs';
 import { judge } from './judge.mjs';
@@ -499,8 +500,7 @@ async function main() {
   return failed ? 1 : 0;
 }
 
-// The entry module's URL has its symlinks resolved; argv[1] does not, so compare its real path.
-if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
+if (isEntry(import.meta.url)) {
   try { process.exitCode = await main(); }
   catch (error) { process.stderr.write(`run.mjs: ${/** @type {Error} */ (error).message}\n`); process.exitCode = 2; }
 }

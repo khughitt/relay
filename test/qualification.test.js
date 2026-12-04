@@ -223,6 +223,9 @@ test('the qualification scripts import without an entry script path', async () =
     const url = new URL(`../scripts/hook-qualification/${name}`, import.meta.url).href;
     const r = spawnSync(process.execPath, ['--input-type=module', '-e', `await import(${JSON.stringify(url)});`], { encoding: 'utf8', env: { PATH: '/usr/bin:/bin', HOME: '/' } });
     assert.equal(r.status, 0, `${name}: ${r.stderr}`);
+    // A positional argument that is no file becomes argv[1]; it is not the entry either.
+    const argued = spawnSync(process.execPath, ['--input-type=module', '-e', `await import(${JSON.stringify(url)});`, 'no-such-entry'], { encoding: 'utf8', env: { PATH: '/usr/bin:/bin', HOME: '/' } });
+    assert.equal(argued.status, 0, `${name}: ${argued.stderr}`);
   }
 });
 
@@ -239,11 +242,14 @@ test('the qualification scripts run when invoked through a symlinked path', asyn
     const linked = join(dir, 'scripts');
     symlinkSync(fileURLToPath(new URL('../scripts/hook-qualification', import.meta.url)), linked);
     const env = { PATH: '/usr/bin:/bin', HOME: dir };
-    const judged = spawnSync(process.execPath, [join(linked, 'judge.mjs'), join(dir, 'absent.json')], { encoding: 'utf8', env });
-    assert.notEqual(judged.status, 0, 'a judge that never ran must not report a pass');
-    const ran = spawnSync(process.execPath, [join(linked, 'run.mjs')], { encoding: 'utf8', env });
-    assert.equal(ran.status, 2, ran.stderr);
-    assert.match(ran.stderr, /--output DIR is required/);
+    for (const flags of [[], ['--preserve-symlinks-main']]) {
+      const judged = spawnSync(process.execPath, [...flags, join(linked, 'judge.mjs'), join(dir, 'absent.json')], { encoding: 'utf8', env });
+      assert.notEqual(judged.status, 0, 'a judge that never ran must not report a pass');
+      assert.match(judged.stderr, /absent\.json/);
+      const ran = spawnSync(process.execPath, [...flags, join(linked, 'run.mjs')], { encoding: 'utf8', env });
+      assert.equal(ran.status, 2, `${flags}: ${ran.stderr}`);
+      assert.match(ran.stderr, /--output DIR is required/);
+    }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
