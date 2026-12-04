@@ -89,6 +89,29 @@ test('committed snapshot remains honestly visible after cleanup failure',async t
   assert.ok(result.diagnostics.some(d=>d.code==='LOCK_CLEANUP_FAILED'&&d.message.includes('publication completed')));
 });
 const v1=(agents)=>JSON.stringify({schema:1,generation:'12345678-1234-4234-8234-123456789abc',revision:7,agents});
+for (const [operation, mutate] of [
+  ['applyEvent', (opts) => applyEvent(event(), opts)],
+  ['reapRegistry', reapRegistry],
+]) {
+  test(`${operation} aborts if the lock changes after staging the snapshot`, async t => {
+    const p = await tempState(t);
+    const before = v1({});
+    await fs.writeFile(p.agentsPath, before, { mode: 0o600 });
+    let replacement;
+    const io = { ...fs, async writeFile(path, data, options) {
+      await fs.writeFile(path, data, options);
+      if (path.startsWith(`${p.agentsPath}.tmp.`)) {
+        const token = JSON.parse(await fs.readFile(p.lockPath, 'utf8'));
+        replacement = JSON.stringify({ ...token, nonce: '00000000-0000-4000-8000-000000000000' });
+        await fs.writeFile(p.lockPath, replacement);
+      }
+    } };
+    await assert.rejects(mutate({ ...localObservation(p), io }), { code: 'LOCK_OWNERSHIP_LOST' });
+    assert.equal(await fs.readFile(p.agentsPath, 'utf8'), before);
+    assert.equal(await fs.readFile(p.lockPath, 'utf8'), replacement);
+    assert.deepEqual((await fs.readdir(p.stateDir)).sort(), ['agents.json', 'agents.lock']);
+  });
+}
 const row=(id,pid)=>({id,harness:'claude-code',sessionId:id.slice('claude-code:'.length),scope:'session',
   process:{platform:'linux',host:'h',bootId:null,pid,start:'1'},cwd:'/repo',repoRoot:null,remote:null,projectKey:'/repo',project:'repo',state:'idle',updatedAt:0});
 test('a schema-1 registry is refused by reads and left untouched',async t=>{

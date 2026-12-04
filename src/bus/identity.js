@@ -22,12 +22,16 @@ export function normalizeRemote(url) {
 }
 /** @param {string} cwd */
 export async function gitContext(cwd, { exec = defaultExec, clock = performance.now.bind(performance), deadline = clock() + 12000, timeoutMs = 2000 } = {}) {
+  /** @type {NodeJS.ProcessEnv} */
+  const env = { ...process.env, LC_ALL: 'C' };
+  for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR',
+    'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES']) delete env[key];
   /** @param {string[]} args */
   const run = async (args) => {
     const remaining = Math.min(2000, timeoutMs, deadline - clock());
     if (remaining <= 0) throw relayError('GIT_ERROR', 'repository deadline exceeded');
     return exec('git', ['-C', cwd, ...args], { timeout: Math.max(1, Math.floor(remaining)),
-      killSignal: 'SIGKILL', maxBuffer: 4 * 1024 * 1024, encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } });
+      killSignal: 'SIGKILL', maxBuffer: 4 * 1024 * 1024, encoding: 'utf8', env });
   };
   let repoRoot;
   try { repoRoot = (await run(['rev-parse', '--show-toplevel'])).stdout.trim(); }

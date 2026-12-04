@@ -1,18 +1,12 @@
-import { createQueue, spawnHook, logError } from '../forward/index.js';
+import { createEventGuard, createQueue, spawnHook, logError } from '../forward/index.js';
 
 /** Maps one pi extension instance, which serves one session, onto relay hook events. */
 export function bind(pi, { spawn = (event, payload) => spawnHook('pi', event, payload), env = process.env,
   report = (message) => logError('pi-extension.log', message, env), patienceMs = 1000 } = {}) {
   const queue = createQueue({ harness: 'pi', run: spawn, report });
+  const guarded = createEventGuard('pi', report);
   let started = false, closed = false, failed = false;
 
-  function guarded(event, fn) {
-    try { return fn(); }
-    catch {
-      try { Promise.resolve(report(`relay: pi ${event} INVALID_INPUT`)).catch(() => {}); }
-      catch { /* A broken reporter must not escape into pi's event dispatch. */ }
-    }
-  }
   // pi invalidates the context once a session is replaced, so it is read here and never in a job.
   // No return value: pi would read one as the handler's result.
   function forward(event, ctx) {
@@ -27,9 +21,13 @@ export function bind(pi, { spawn = (event, payload) => spawnHook('pi', event, pa
   });
   pi.on('agent_start', (_event, ctx) => { forward('agent_start', ctx); });
   // agent_settled does not say how its run ended. A retried error is followed by another agent_end.
-  pi.on('agent_end', (event) => { failed = event.messages.findLast((m) => m.role === 'assistant')?.stopReason === 'error'; });
+  pi.on('agent_end', (event) => {
+    failed = guarded('agent_end', () => event.messages.findLast((m) => m.role === 'assistant')?.stopReason === 'error') === true;
+  });
   pi.on('agent_settled', (event, ctx) => {
-    forward(event.aborted ? 'agent_settled:aborted' : failed ? 'agent_settled:error' : 'agent_settled', ctx);
+    guarded('agent_settled', () => {
+      forward(event.aborted ? 'agent_settled:aborted' : failed ? 'agent_settled:error' : 'agent_settled', ctx);
+    });
     failed = false;
   });
   // pi awaits this handler. Quitting mid-turn shuts down before the run settles, so nothing is taken
@@ -37,7 +35,7 @@ export function bind(pi, { spawn = (event, payload) => spawnHook('pi', event, pa
   pi.on('session_shutdown', async (event, ctx) => {
     if (!started || closed) return;
     closed = true;
-    const payload = event.reason === 'reload' ? undefined : guarded('session_shutdown', () => payloadOf(ctx));
+    const payload = guarded('session_shutdown', () => event.reason === 'reload' ? undefined : payloadOf(ctx));
     await queue.close(payload && 'session_shutdown', payload, { patienceMs });
   });
 }

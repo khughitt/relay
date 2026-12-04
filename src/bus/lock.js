@@ -52,7 +52,7 @@ async function acquire(path, token, io) {
   if (failure) throw failure;
   return acquired;
 }
-/** @template T @param {string} lockPath @param {() => Promise<T>} fn @param {import("../types.js").Deadline & import("../types.js").IOOptions & {processOps?: import("../types.js").ProcessOps, sleep?: (ms: number) => Promise<void>}} [options] @returns {Promise<{value: T, cleanupError: Error & {code: string|number|undefined}|null}>} */
+/** @template T @param {string} lockPath @param {(assertHeld: () => Promise<void>) => T | Promise<T>} fn @param {import("../types.js").Deadline & import("../types.js").IOOptions & {processOps?: import("../types.js").ProcessOps, sleep?: (ms: number) => Promise<void>}} [options] @returns {Promise<{value: T, cleanupError: Error & {code: string|number|undefined}|null}>} */
 export async function withLock(lockPath, fn, { clock = performance.now.bind(performance), deadline = clock() + 12000,
   processOps = createProcessOps(), sleep = ms => new Promise(resolve => setTimeout(resolve,ms)), io = fs } = {}) {
   let holder;
@@ -109,10 +109,19 @@ export async function withLock(lockPath, fn, { clock = performance.now.bind(perf
     if (cleanup) throw relayError('LOCK_CLEANUP_FAILED','cannot release reclaim guard',cleanup);
     if (error) throw error;
   }
+  /** @type {ReturnType<typeof relayError> | undefined} */
+  let ownershipError;
+  const assertHeld = async () => {
+    if (!ownershipError && !isDeepStrictEqual(await readToken(lockPath,io),token)) {
+      ownershipError = relayError('LOCK_OWNERSHIP_LOST','lock ownership changed');
+    }
+    if (ownershipError) throw ownershipError;
+  };
   let value, error, failed = false;
-  try { expired(); value = await fn(); } catch (caught) { const cause = /** @type {import('../types.js').Failure} */ (caught); failed = true; error = cause; }
-  const cleanupError = await release(lockPath,token,io);
+  try { expired(); value = await fn(assertHeld); } catch (caught) { const cause = /** @type {import('../types.js').Failure} */ (caught); failed = true; error = cause; }
+  const cleanupError = ownershipError ? null : await release(lockPath,token,io);
   if (failed && cleanupError) throw new AggregateError([error,cleanupError],'callback and lock cleanup failed');
   if (failed) throw error;
+  if (ownershipError) throw ownershipError;
   return {value: /** @type {T} */ (value),cleanupError};
 }

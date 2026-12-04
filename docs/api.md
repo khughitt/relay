@@ -123,7 +123,7 @@ dispatchHook(request: { harness: Harness; nativeEvent: string; input: NodeJS.Rea
 reconcile(request?: { outerMs?: number }, deps?): Promise<{ result: MutationResult; diagnostics: string[] }>;
 
 // R3 named root exports (src/index.js):
-withLock<T>(lockPath: string, fn: () => Promise<T>, options?: ClockOptions & {
+withLock<T>(lockPath: string, fn: (assertHeld: () => Promise<void>) => T | Promise<T>, options?: ClockOptions & {
   processOps?: ProcessOps; sleep?: (ms: number) => Promise<void>; io?: typeof import('node:fs/promises');
 }): Promise<{ value: T; cleanupError: (Error & { code: string | number | undefined }) | null }>;
 validateHandle(value: unknown): Handle;
@@ -146,9 +146,12 @@ publishes store state. Each holder is identified by its qualified process handle
 confirmed-dead holders are reclaimed using the [lock protocol](registry.md#lock-protocol-and-stale-lock-reclamation).
 The lock path's parent directory must be private, like the registry directory.
 It returns the callback's `value` and a `cleanupError` (`null` on clean release).
-A callback failure is thrown; simultaneous callback and cleanup failures are
-preserved in an `AggregateError`. Acquisition throws `LOCK_TIMEOUT` at the
-deadline for a live holder and `LOCK_IDENTITY_UNKNOWN` if the caller's own handle
+The callback may await `assertHeld()` before an operation that needs the lock.
+If the check detects a missing or replaced token, it throws `LOCK_OWNERSHIP_LOST`
+and `withLock` leaves the lock path alone. A callback failure is thrown.
+Independent callback and cleanup failures are preserved in an `AggregateError`.
+Acquisition throws `LOCK_TIMEOUT` at the deadline for a live holder and
+`LOCK_IDENTITY_UNKNOWN` if the caller's own handle
 cannot be established or the contending holder remains unknown at the deadline.
 Malformed lock tokens and abandoned reclaim guards require operator repair
 (`LOCK_REPAIR_REQUIRED`); cleanup and ownership failures retain their lock codes.

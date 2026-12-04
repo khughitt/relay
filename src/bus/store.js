@@ -31,17 +31,20 @@ export async function readJson(path, { io = fs } = {}) {
   try { return JSON.parse(text); }
   catch (cause) { throw relayError('CORRUPT_STATE','cannot read registry JSON',cause); }
 }
-/** @param {string} path @param {unknown} value @param {import("../types.js").IOOptions} [options] */
-export async function writeJsonAtomic(path, value, { io = fs } = {}) {
+/** @param {string} path @param {unknown} value @param {import("../types.js").IOOptions & {beforeRename?: () => Promise<void>}} [options] */
+export async function writeJsonAtomic(path, value, { io = fs, beforeRename } = {}) {
   await ensurePrivateDir(dirname(path),{io});
   await checkPrivate(path,false,{io});
   const temp = `${path}.tmp.${process.pid}.${randomUUID()}`;
   let error;
   try {
-    await io.writeFile(temp,`${JSON.stringify(value,null,2)}\n`,{flag:'wx',mode:0o600});
-    await io.rename(temp,path);
+    try { await io.writeFile(temp,`${JSON.stringify(value,null,2)}\n`,{flag:'wx',mode:0o600}); }
+    catch (cause) { throw relayError('IO_ERROR','cannot publish state file',cause); }
+    if (beforeRename) await beforeRename();
+    try { await io.rename(temp,path); }
+    catch (cause) { throw relayError('IO_ERROR','cannot publish state file',cause); }
     return;
-  } catch (cause) { error = relayError('IO_ERROR','cannot publish state file',cause); }
+  } catch (cause) { error = cause; }
   try { await io.unlink(temp); }
   catch (caught) { const cause = /** @type {import('../types.js').Failure} */ (caught);
     if (cause.code !== 'ENOENT') throw new AggregateError([error,relayError('IO_ERROR','cannot clean temporary state',cause)],'state write and cleanup failed');

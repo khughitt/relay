@@ -48,3 +48,16 @@ test('the recorded live leader itself may be signalled (dispatcher-side rescue)'
   const { signals, options } = harness([[{ ...leader }, { pid: 4300, start: '1100', state: 'S' }]]);
   assert.equal((await containGroup(4242, options)).cleanup, 'complete'); assert.deepEqual(signals, [[-4242, 'SIGTERM']]);
 });
+
+test('a group still present at the deadline returns the last observed survivors', async () => {
+  const survivor = { pid: 4300, start: '1200', state: 'S' };
+  const deadline = 10;
+  let time = 0;
+  const result = await containGroup(leader.pid, {
+    leader, deadline, clock: () => time, graceMs: 0,
+    members: () => time < deadline ? [survivor] : [],
+    exists: () => true,
+    kill: (_pid, signal) => { if (signal === 'SIGKILL') time = deadline; },
+  });
+  assert.deepEqual(result, { cleanup: 'failed', survivors: [survivor], signals: 2 });
+});

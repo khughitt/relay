@@ -88,7 +88,5 @@ export async function containGroup(pgid, { leader, deadline, graceMs = 100, poll
     }
     if (await drained(until)) return { cleanup: 'complete', survivors: [], signals };
   }
-  let survivors = seen;
-  try { survivors = members(pgid, { deadline: Infinity, clock }); } catch {}
-  return { cleanup: 'failed', survivors, signals };
+  return { cleanup: 'failed', survivors: seen, signals };
 }

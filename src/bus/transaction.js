@@ -95,7 +95,7 @@ const sameProcess = (a,b) => a !== null && b !== null && (a.platform !== 'linux'
 async function mutate(opts, event, context, handle, diagnostics) {
   // No mutation is admitted once its deadline has passed, and none commits after it.
   if (opts.clock() >= opts.deadline) throw relayError('DEADLINE_EXCEEDED','registry mutation deadline exceeded before admission');
-  const locked = await withLock(opts.paths.lockPath,async () => {
+  const locked = await withLock(opts.paths.lockPath,async (assertHeld) => {
     const {before,superseded} = await readForMutation(opts,diagnostics);
     const {agents,reaped,liveness} = pruneDead(before?.agents ?? {},{probe:h=>opts.processOps.probe(h,opts)});
     diagnostics.push(...diagnosticsFor(liveness));
@@ -176,7 +176,7 @@ async function mutate(opts, event, context, handle, diagnostics) {
     if (opts.clock() >= opts.deadline) throw relayError('DEADLINE_EXCEEDED','registry mutation deadline exceeded before commit');
     // A caller that has already reported this publication failed refuses its commit.
     if (opts.admitCommit && !opts.admitCommit()) throw relayError('DEADLINE_EXCEEDED','registry mutation abandoned by its caller before commit');
-    await writeJsonAtomic(opts.paths.agentsPath,snapshot,opts);
+    await writeJsonAtomic(opts.paths.agentsPath,snapshot,{io:opts.io,beforeRename:assertHeld});
     return {snapshot,changed:true,reaped,diagnostics};
   },opts);
   if (locked.cleanupError) locked.value.diagnostics.push({code: /** @type {string} */ (locked.cleanupError.code),

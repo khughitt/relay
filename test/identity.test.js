@@ -91,6 +91,27 @@ test('gitContext asks git, and reports absence rather than inventing a repo', as
   });
 });
 
+test('gitContext leaves inherited repository overrides out of both Git calls', async () => {
+  const names = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR',
+    'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES'];
+  const saved = names.map(name => process.env[name]);
+  const forwarded = [];
+  try {
+    for (const name of names) process.env[name] = '/unrelated/checkout';
+    await gitContext('/project', { exec: async (_command, args, { env }) => {
+      forwarded.push(names.filter(name => Object.hasOwn(env, name)));
+      return { stdout: args.includes('--show-toplevel') ? '/project\n' : 'https://github.com/me/project.git\n' };
+    } });
+    assert.equal(process.env.GIT_DIR, '/unrelated/checkout');
+  } finally {
+    for (const [i, name] of names.entries()) {
+      if (saved[i] === undefined) delete process.env[name];
+      else process.env[name] = saved[i];
+    }
+  }
+  assert.deepEqual(forwarded, [[], []]);
+});
+
 // --- The subprocess must be BOUNDED IN TIME --------------------------------
 //
 // `git` runs on every tool call, and `rev-parse --show-toplevel` blocks

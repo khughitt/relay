@@ -148,6 +148,35 @@ test('a failing hook or a broken context is reported by code and never reaches p
   assert.deepEqual([...b.reported].sort(), ['relay: pi agent_start INVALID_INPUT', 'relay: pi session_shutdown INPUT_TIMEOUT', 'relay: pi session_start INPUT_TIMEOUT']);
 });
 
+test('a malformed agent_end is reported and clears the previous error', async () => {
+  const b = started();
+  b.pi.emit({ type: 'agent_end', messages: [assistant('error')] }, ctx());
+  b.pi.emit({ type: 'agent_end' }, ctx());
+  b.pi.emit({ type: 'agent_settled', aborted: false }, ctx());
+  await b.pi.emit({ type: 'session_shutdown', reason: 'quit' }, ctx());
+  assert.deepEqual(b.reported, ['relay: pi agent_end INVALID_INPUT']);
+  assert.deepEqual(b.events(), ['session_start', 'agent_settled', 'session_shutdown']);
+});
+
+test('a malformed agent_settled is reported and the previous error is consumed', async () => {
+  const b = started();
+  b.pi.emit({ type: 'agent_end', messages: [assistant('error')] }, ctx());
+  b.pi.emit({ type: 'agent_settled', get aborted() { throw new Error('broken event'); } }, ctx());
+  b.pi.emit({ type: 'agent_settled', aborted: false }, ctx());
+  await b.pi.emit({ type: 'session_shutdown', reason: 'quit' }, ctx());
+  assert.deepEqual(b.reported, ['relay: pi agent_settled INVALID_INPUT']);
+  assert.deepEqual(b.events(), ['session_start', 'agent_settled', 'session_shutdown']);
+});
+
+test('a malformed shutdown is reported and drains the queue without publishing an end', async () => {
+  const b = started();
+  b.pi.emit({ type: 'agent_start' }, ctx());
+  await b.pi.emit({ type: 'session_shutdown', get reason() { throw new Error('broken event'); } }, ctx());
+  b.pi.emit({ type: 'agent_start' }, ctx());
+  assert.deepEqual(b.reported, ['relay: pi session_shutdown INVALID_INPUT']);
+  assert.deepEqual(b.events(), ['session_start', 'agent_start']);
+});
+
 test('the extension binds only in a process pi has named its own', async () => {
   const { default: factory } = await import('./index.js');
   const title = process.title;

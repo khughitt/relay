@@ -1,7 +1,7 @@
 import { isAbsolute } from 'node:path';
 import { relayError } from '../../src/protocol.js';
 import { createWindow } from './window.js';
-import { createQueue, spawnHook, logError } from '../forward/index.js';
+import { createEventGuard, createQueue, spawnHook, logError } from '../forward/index.js';
 
 export const LEVEL_EVENTS = new Set([
   'session.status', 'permission.updated', 'permission.replied',
@@ -13,15 +13,7 @@ export function createBinding({ directory, pid = process.pid, spawn = (event, pa
   const payload = { session_id: `opencode:${pid}`, cwd: directory };
 
   const queue = createQueue({ harness: 'opencode', run: (event) => spawn(event, payload), report });
-
-  const guarded = (label, fn) => {
-    try {
-      fn();
-    } catch (err) {
-      try { Promise.resolve(report(`relay: opencode ${label} INVALID_INPUT`)).catch(() => {}); }
-      catch { /* A broken reporter must not escape into the host dispatcher. */ }
-    }
-  };
+  const guarded = createEventGuard('opencode', report);
 
   queue.push('init');
   const window = createWindow();

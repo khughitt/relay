@@ -84,3 +84,14 @@ test('an event the window does not track is a bug, and says so', () => {
 test('an unknown session status is a bug, and says so', () => {
   assert.throws(() => createWindow().apply(status('s1', 'thinking')), /unknown session status/);
 });
+
+test('invalid session and permission IDs are rejected without changing the window', () => {
+  for (const id of [undefined, '', 42]) {
+    const w = createWindow();
+    for (const event of [status(id, 'busy'), status(id, 'idle'), permAsked(id, 's1'),
+      { type: 'permission.updated', properties: { id } }, permReplied(id)]) {
+      assert.throws(() => w.apply(event), { code: 'INVALID_INPUT' }, event.type);
+      assert.equal(w.level(), 'session.idle', event.type);
+    }
+  }
+});

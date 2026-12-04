@@ -3,3 +3,4 @@
 export { createQueue } from './queue.js';
 export { spawnHook } from './hook.js';
 export { logError } from './log.js';
+export { createEventGuard } from './event-guard.js';
