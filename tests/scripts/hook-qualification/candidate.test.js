@@ -1,0 +1,270 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { resolveExecutable } from '../../../src/executable.js';
+import { CANDIDATE_HOOK_PATH, renderCandidate, selectPrograms } from '../../../scripts/hook-qualification/candidate-config.mjs';
+import { ADDRESSED_MARKER, ADDRESSED_WORK_SHA256 } from '../../../scripts/hook-qualification/fixture-programs.mjs';
+import { judge } from '../../../scripts/hook-qualification/judge.mjs';
+
+const workload = JSON.parse(readFileSync(new URL('../../../scripts/hook-qualification/workload.json', import.meta.url), 'utf8'));
+
+const runner = fileURLToPath(new URL('../../../scripts/hook-qualification/run.mjs', import.meta.url));
+const subscriber = (name, command, over = {}) => ({ name, role: 'observer', registry: 'occurrence', kinds: ['session-start'], argv: [command], timeoutMs: 1000, ...over });
+const template = (over = {}) => ({ schema: 3, searchPath: ['@WORK@/bin', '@FIXTURE@/bin', '/usr/bin', '/bin'], subscribers: [subscriber('o', 'relay-fixture-observer')], ...over });
+const places = { work: '/w/route', fixture: '/f/fixture' };
+
+test('both placeholders render in the search path and nothing else changes', () => {
+  const text = `${JSON.stringify(template())}\n`;
+  assert.equal(renderCandidate(text, places), `${JSON.stringify(template({ searchPath: ['/w/route/bin', '/f/fixture/bin', '/usr/bin', '/bin'] }), null, 2)}\n`);
+  const plain = template({ searchPath: ['/usr/bin', '/bin'] });
+  assert.deepEqual(JSON.parse(renderCandidate(JSON.stringify(plain), places)), plain);
+});
+
+test('a placeholder anywhere else is refused', () => {
+  for (const bad of [template({ searchPath: ['@FIXTURE@/other'] }), template({ searchPath: ['@FIXTURE@'] }), template({ searchPath: ['@WORK@/bin/'] }),
+    template({ subscribers: [subscriber('@WORK@', 'relay-fixture-observer')] }), template({ subscribers: [subscriber('o', 'relay-fixture-observer', { argv: ['relay-fixture-observer', '@FIXTURE@/bin'] })] }),
+    template({ note: '@WORK@/bin' })]) {
+    assert.throws(() => renderCandidate(JSON.stringify(bad), places), { message: /candidate template: unexpected placeholder .*@(WORK|FIXTURE)@/ }, JSON.stringify(bad));
+  }
+});
+
+// The prepared fixture, with the route's own bin beside it, as the runner lays them out.
+function prepared(t) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'relay-candidate-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const r = spawnSync(process.execPath, [runner, '--prepare', '--output', root], { encoding: 'utf8', env: { PATH: '/usr/bin:/bin', HOME: root } });
+  assert.equal(r.status, 0, r.stderr);
+  const fixtureBin = join(root, 'fixture', 'bin'), workBin = join(root, 'work', 'bin');
+  mkdirSync(workBin, { recursive: true });
+  const programs = JSON.parse(readFileSync(join(root, 'fixture', 'programs.json'), 'utf8'));
+  const searchPath = [workBin, fixtureBin, '/usr/bin', '/bin'];
+  const select = (config, missing) => selectPrograms(config, { resolveExecutable, programs, fixtureBin, workBin, ...(missing ? { missing } : {}) });
+  const config = (...subscribers) => ({ schema: 3, searchPath, subscribers });
+  return { root, fixtureBin, workBin, programs, searchPath, select, config };
+}
+
+test('the prepared programs a candidate selects are credited by subscriber', async (t) => {
+  const f = prepared(t), name = 'relay-fixture-observer';
+  assert.deepEqual(await f.select(f.config(subscriber('o', name), subscriber('n', 'relay-fixture-notice'))), {
+    o: { path: join(f.fixtureBin, name), sha256: f.programs[name].sha256, work: f.programs[name].work },
+    n: { path: join(f.fixtureBin, 'relay-fixture-notice'), sha256: f.programs['relay-fixture-notice'].sha256, work: f.programs['relay-fixture-notice'].work } });
+  // A listed link to the prepared program is that program.
+  const links = join(f.root, 'links'); mkdirSync(links); symlinkSync(join(f.fixtureBin, name), join(links, name));
+  assert.equal((await f.select({ ...f.config(subscriber('o', name)), searchPath: [links, ...f.searchPath] })).o.path, join(f.fixtureBin, name));
+  // The route's own copy stands in for the timeout program alone.
+  for (const program of ['relay-fixture-hang', name]) writeFileSync(join(f.workBin, program), readFileSync(join(f.fixtureBin, program)), { mode: 0o755 });
+  assert.equal((await f.select(f.config(subscriber('h', 'relay-fixture-hang')))).h.path, join(f.workBin, 'relay-fixture-hang'));
+  await assert.rejects(f.select(f.config(subscriber('o', name))), { message: `candidate subscriber o selects ${join(f.workBin, name)}, not the prepared program` });
+});
+
+test('another program of the same name, changed bytes or an unknown program is refused', async (t) => {
+  const f = prepared(t), name = 'relay-fixture-observer', decoys = join(f.root, 'decoys');
+  mkdirSync(decoys); writeFileSync(join(decoys, name), '#!/bin/sh\ncat >/dev/null\n', { mode: 0o755 });
+  await assert.rejects(f.select({ ...f.config(subscriber('o', name)), searchPath: [decoys, ...f.searchPath] }), { message: `candidate subscriber o selects ${join(decoys, name)}, not the prepared program` });
+  await assert.rejects(f.select(f.config(subscriber('o', 'sh'))), { message: /candidate subscriber o selects .*, not the prepared program/ });
+  writeFileSync(join(f.fixtureBin, name), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  await assert.rejects(f.select(f.config(subscriber('o', name))), { message: /candidate subscriber o selects .*, not the prepared program/ });
+});
+
+test('a subscriber declared missing must not resolve, and any other must', async (t) => {
+  const f = prepared(t);
+  const config = f.config(subscriber('gone', 'relay-qualification-missing'), subscriber('o', 'relay-fixture-observer'));
+  assert.deepEqual(Object.keys(await f.select(config, ['gone'])), ['o']);
+  await assert.rejects(f.select(config), { code: 'EXECUTABLE_NOT_FOUND' });
+  await assert.rejects(f.select(f.config(subscriber('gone', 'relay-fixture-observer')), ['gone']), { message: /candidate subscriber gone selects .*, but the missing-command condition needs none/ });
+});
+
+test("the candidate hook's own PATH holds no prepared program", (t) => {
+  const f = prepared(t);
+  for (const dir of CANDIDATE_HOOK_PATH.split(':')) for (const name of Object.keys(f.programs)) assert.equal(existsSync(join(dir, name)), false, join(dir, name));
+});
+
+// One whole native-only route: its frozen set beside the prepared fixture, and a pilot of it.
+function route(f, { searchPath, candidate = fileURLToPath(new URL('../../..', import.meta.url)), speculative = false }) {
+  const config = join(f.root, 'fixture', 'config'), out = join(f.root, 'out');
+  const write = (file, value) => writeFileSync(file, `${JSON.stringify(value)}\n`, { mode: 0o600 });
+  write(join(config, 'candidate.json'), template({ searchPath, subscribers: [subscriber('notice', 'relay-fixture-notice', { role: 'notice', registry: undefined, harnesses: ['claude-code'] })] }));
+  write(join(config, 'candidate-empty.json'), { schema: 3, searchPath: [], subscribers: [] });
+  write(join(config, 'candidate-speculative.json'), template({ subscribers: [subscriber('prompt', 'relay-fixture-observer', { kinds: ['prompt'], harnesses: ['claude-code'] })] }));
+  const configSha256 = createHash('sha256').update(readFileSync(join(config, 'candidate.json'))).digest('hex');
+  write(join(f.root, 'set.json'), { schema: 1, host: 'h', manifests: [{ schema: 1, host: 'h', harness: 'claude-code', version: '0.0.0', mode: 'interactive', event: 'SessionStart', baselineKind: 'native-only',
+    settings: { commit: 'synthetic', path: 'synthetic', blob: 'synthetic' }, inventory: { relayedEvents: [] }, schedule: { kind: 'parallel', evidence: 'synthetic' }, fixture: 'fixture',
+    payload: { session_id: 's', hook_event_name: 'SessionStart', source: 'startup' }, candidate: { config: 'candidate.json', configSha256 },
+    noSubscriber: { candidate: 'candidate-empty.json', ...(speculative ? { speculative: 'candidate-speculative.json' } : {}) },
+    branches: [{ name: 'notice', role: 'native', fixture: 'relay-fixture-native', argv: ['@FIXTURE@/bin/relay-fixture-native'] },
+      { name: 'kept', role: 'native', migrates: false, argv: ['/bin/sh', '-c', 'cat >/dev/null; command -v relay-fixture-native >/dev/null'] }],
+    replacementMap: [{ invocation: 'notice', baseline: 'notice', candidate: 'candidate:notice' }] }] });
+  const r = spawnSync(process.execPath, [runner, '--candidate', candidate, '--baseline-manifest', join(f.root, 'set.json'), '--workload', fileURLToPath(new URL('../../../scripts/hook-qualification/workload.json', import.meta.url)), '--output', out, '--pilot'],
+    { encoding: 'utf8', env: { PATH: '/usr/bin:/bin', HOME: f.root, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
+  return { r, result: join(out, 'claude-code-SessionStart', `${process.version}-pilot.json`), state: join(out, 'claude-code-SessionStart', `${process.version}-pilot`, 'state') };
+}
+const onLinux = { skip: process.platform !== 'linux' };
+
+test('the runner refuses a candidate whose list selects another program, and measures nothing', onLinux, (t) => {
+  const f = prepared(t), decoys = join(f.root, 'decoys');
+  mkdirSync(decoys); writeFileSync(join(decoys, 'relay-fixture-notice'), '#!/bin/sh\ncat >/dev/null\n', { mode: 0o755 });
+  const { r, result, state } = route(f, { searchPath: [decoys, '@WORK@/bin', '@FIXTURE@/bin', '/usr/bin', '/bin'] });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stderr, new RegExp(`candidate subscriber notice selects ${join(decoys, 'relay-fixture-notice')}, not the prepared program`));
+  assert.match(r.stdout, /no result written/);
+  assert.equal(existsSync(result), false);
+  assert.equal(existsSync(state), false, 'no condition ran');
+});
+
+// A candidate that notes the PATH each of its hooks was launched with, and is otherwise this relay.
+test('every candidate hook runs without a fixture program on its PATH, and a kept native branch with one', onLinux, (t) => {
+  const f = prepared(t), candidate = join(f.root, 'candidate'), log = join(f.root, 'hook-paths');
+  const relay = (path) => fileURLToPath(new URL(`../../../${path}`, import.meta.url));
+  mkdirSync(join(candidate, 'bin'), { recursive: true });
+  symlinkSync(relay('src'), join(candidate, 'src'));
+  writeFileSync(join(candidate, 'package.json'), '{"type":"module"}\n');
+  writeFileSync(join(candidate, 'bin', 'relay.js'), `import { appendFileSync } from 'node:fs';
+appendFileSync(${JSON.stringify(log)}, \`\${process.env.PATH}\\n\`);
+process.argv[1] = ${JSON.stringify(relay('bin/relay.js'))};
+await import(${JSON.stringify(new URL('../../../bin/relay.js', import.meta.url).href)});
+`);
+  const git = (...args) => spawnSync('git', ['-C', candidate, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', ...args], { encoding: 'utf8', env: { PATH: '/usr/bin:/bin', HOME: f.root, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
+  assert.equal(git('init', '--quiet').status, 0);
+  assert.equal(git('rev-parse', '--show-toplevel').stdout.trim(), candidate);
+  assert.equal(git('rev-parse', '--absolute-git-dir').stdout.trim(), join(candidate, '.git'));
+  git('add', '-A'); assert.equal(git('commit', '--quiet', '-m', 'candidate').status, 0);
+  const { r, result } = route(f, { searchPath: ['@WORK@/bin', '@FIXTURE@/bin', '/usr/bin', '/bin'], candidate, speculative: true });
+  assert.equal(existsSync(result), true, r.stdout + r.stderr);
+  const { conditions, candidate: recorded } = JSON.parse(readFileSync(result, 'utf8'));
+  assert.equal(recorded.selected.notice.path, join(f.fixtureBin, 'relay-fixture-notice'));
+  // The kept branch exits 0 only with a fixture program on its PATH; it runs on both sides.
+  for (const name of ['warm', 'cold', 'concurrent']) for (const side of ['baseline', 'candidate']) for (const sample of conditions[name][side]) {
+    assert.deepEqual([sample.ok, sample.statuses], [true, ['exited 0', 'exited 0']], `${name} ${side}`);
+  }
+  // Warm, cold, missing, timeout, the concurrent batch, empty, speculative and the two start probes.
+  const paths = readFileSync(log, 'utf8').trim().split('\n');
+  assert.equal(paths.length, 4 + conditions.concurrent.candidate.length + 4);
+  assert.deepEqual([...new Set(paths)], [CANDIDATE_HOOK_PATH]);
+});
+
+test('the addressed stand-in is selected as relay from the fixture, and a substitute relay is refused', async (t) => {
+  const f = prepared(t);
+  const addressed = { name: 'addressed-delivery', role: 'guard', kinds: ['turn-end'], harnesses: ['claude-code'], nativeEvents: ['Stop'], argv: ['relay', 'addressed', 'stop'], timeoutMs: 750, purpose: 'addressed-delivery' };
+  assert.deepEqual(await f.select(f.config(addressed)), { 'addressed-delivery': { path: join(f.fixtureBin, 'relay'), sha256: f.programs.relay.sha256, work: ADDRESSED_WORK_SHA256 } });
+  const decoys = join(f.root, 'decoys');
+  mkdirSync(decoys); writeFileSync(join(decoys, 'relay'), readFileSync(join(f.fixtureBin, 'relay')), { mode: 0o755 });
+  await assert.rejects(f.select({ ...f.config(addressed), searchPath: [decoys, ...f.searchPath] }), { message: `candidate subscriber addressed-delivery selects ${join(decoys, 'relay')}, not the prepared program` });
+  writeFileSync(join(f.workBin, 'relay'), readFileSync(join(f.fixtureBin, 'relay')), { mode: 0o755 });
+  await assert.rejects(f.select(f.config(addressed)), { message: /selects .*work\/bin\/relay, not the prepared program/ });
+});
+
+test('the addressed stand-in runs only as relay addressed stop and marks its one note', onLinux, (t) => {
+  const f = prepared(t), notes = join(f.root, 'notes');
+  const run = (...args) => spawnSync(join(f.fixtureBin, 'relay'), args, { input: '{}', encoding: 'utf8', env: { PATH: '/usr/bin:/bin', RELAY_PILOT_PPID_FILE: notes } });
+  for (const bad of [[], ['addressed'], ['addressed', 'stop', 'x'], ['stop', 'addressed']]) assert.equal(run(...bad).status, 64, bad.join(' '));
+  assert.equal(existsSync(notes), false, 'a refused invocation notes nothing');
+  const r = run('addressed', 'stop');
+  assert.deepEqual([r.status, r.stdout], [0, '{"decision":"allow"}']);
+  const lines = readFileSync(notes, 'utf8').trim().split('\n');
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], new RegExp(`^${ADDRESSED_MARKER} \\d+ `));
+});
+
+// A relayed Claude Code Stop route against a test-owned stand-in for the deployed relay, which runs
+// its schema-2 subscribers by name from PATH, as the deployed relay does.
+const DEPLOYED_RELAY = `import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+const input = readFileSync(0);
+const config = JSON.parse(readFileSync(process.argv[process.argv.indexOf('--subscribers') + 1], 'utf8'));
+if (config.schema !== 2) { process.stderr.write('deployed stand-in reads schema 2\\n'); process.exit(2); }
+for (const s of config.subscribers) if (spawnSync(s.argv[0], s.argv.slice(1), { input, stdio: ['pipe', 'ignore', 'inherit'] }).status !== 0) process.exit(1);
+`;
+const stopSubscriber = (name, command, over = {}) => ({ name, role: 'observer', registry: 'snapshot', harnesses: ['claude-code'], kinds: ['turn-end'], argv: [command], timeoutMs: 1000, ...over });
+const addressedGuard = { name: 'addressed-delivery', role: 'guard', harnesses: ['claude-code'], kinds: ['turn-end'], nativeEvents: ['Stop'], argv: ['relay', 'addressed', 'stop'], timeoutMs: 750, purpose: 'addressed-delivery' };
+const donorStandIns = [stopSubscriber('familiar', 'relay-fixture-observer'), stopSubscriber('tasks-claim-guard', 'relay-fixture-guard', { role: 'guard', registry: undefined }),
+  stopSubscriber('harness-state-refresh', 'relay-fixture-observer', { registry: 'occurrence' })];
+function stopRoute(f, { subscribers = [...donorStandIns, addressedGuard], declare = true, deployedSchema = 2, strayLink = false } = {}) {
+  const config = join(f.root, 'fixture', 'config'), out = join(f.root, 'out'), deployed = join(f.root, 'deployed');
+  const write = (file, value) => { writeFileSync(file, `${JSON.stringify(value)}\n`, { mode: 0o600 }); return createHash('sha256').update(readFileSync(file)).digest('hex'); };
+  for (const dir of ['bin', 'src']) mkdirSync(join(deployed, dir), { recursive: true });
+  writeFileSync(join(deployed, 'package.json'), '{"type":"module","version":"0.0.0-stand-in"}\n');
+  writeFileSync(join(deployed, 'bin', 'relay.js'), DEPLOYED_RELAY);
+  writeFileSync(join(deployed, 'src', 'index.js'), 'export {};\n');
+  if (strayLink) symlinkSync('index.js', join(deployed, 'src', 'linked.js'));
+  const fileList = ['package.json', 'bin/relay.js', 'src/index.js'].map((p) => `${createHash('sha256').update(readFileSync(join(deployed, p))).digest('hex')}  ${p}\n`).join('');
+  writeFileSync(join(f.root, 'deployed-files.sha256'), fileList);
+  const deployedConfig = { schema: deployedSchema, ...(deployedSchema === 3 ? { searchPath: ['/usr/bin'] } : {}), subscribers: [stopSubscriber('familiar', 'relay-fixture-observer')] };
+  const configSha256 = write(join(config, 'deployed-stop.json'), deployedConfig);
+  write(join(config, 'deployed-empty.json'), { schema: 2, subscribers: [] });
+  write(join(config, 'candidate-empty.json'), { schema: 3, searchPath: [], subscribers: [] });
+  const candidateSha256 = write(join(config, 'candidate-stop.json'), template({ subscribers }));
+  const native = (name, migrates = true) => ({ name, role: 'native', migrates, fixture: 'relay-fixture-native',
+    argv: ['/bin/sh', '-c', `${migrates ? '' : 'RELAY_PILOT_PPID_FILE=/dev/null '}'@FIXTURE@/bin/relay-fixture-native'`] });
+  write(join(f.root, 'set.json'), { schema: 1, host: 'h', manifests: [{ schema: 1, host: 'h', harness: 'claude-code', version: '0.0.0', mode: 'interactive', event: 'Stop',
+    baselineKind: 'deployed-relay-plus-native', settings: { commit: 'synthetic', path: 'synthetic', blob: 'synthetic' }, inventory: { relayedEvents: ['Stop'] },
+    schedule: { kind: 'parallel', evidence: 'synthetic' }, fixture: 'fixture',
+    deployed: { version: '0.0.0-stand-in', relayEntry: join(deployed, 'bin', 'relay.js'), packageSha256: createHash('sha256').update(fileList).digest('hex'), configSha256,
+      config: 'deployed-stop.json', fileList: 'deployed-files.sha256', outerMs: 600000 },
+    candidate: { config: 'candidate-stop.json', configSha256: candidateSha256 }, ...(declare ? { candidateOnly: 'candidate:addressed-delivery' } : {}),
+    branches: [native('claim-guard'), native('harness-state-refresh'), { name: 'deployed-relay', role: 'deployed-relay',
+      argv: ['/bin/sh', '-c', "'@NODE@' '@DEPLOYED@' hook --harness claude-code --outer-ms 600000 --subscribers '@CONFIG@/deployed-stop.json' Stop"] }, native('turn-pause', false)],
+    replacementMap: [{ invocation: 'familiar', baseline: 'deployed-relay:familiar', candidate: 'candidate:familiar' },
+      { invocation: 'claim-guard', baseline: 'claim-guard', candidate: 'candidate:tasks-claim-guard' },
+      { invocation: 'harness-state-refresh', baseline: 'harness-state-refresh', candidate: 'candidate:harness-state-refresh' }],
+    payload: { session_id: 'qualification-Stop', hook_event_name: 'Stop', stop_hook_active: false }, noSubscriber: { deployed: 'deployed-empty.json', candidate: 'candidate-empty.json' } }] });
+  const r = spawnSync(process.execPath, [runner, '--candidate', fileURLToPath(new URL('../../..', import.meta.url)), '--baseline-manifest', join(f.root, 'set.json'),
+    '--workload', fileURLToPath(new URL('../../../scripts/hook-qualification/workload.json', import.meta.url)), '--output', out, '--pilot'],
+  { encoding: 'utf8', env: { PATH: '/usr/bin:/bin', HOME: f.root, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
+  return { r, result: join(out, 'claude-code-Stop', `${process.version}-pilot.json`), state: join(out, 'claude-code-Stop', `${process.version}-pilot`, 'state') };
+}
+
+test('a declared addressed guard runs once in every timed candidate sample and never in the baseline', onLinux, (t) => {
+  const f = prepared(t);
+  const { r, result } = stopRoute(f);
+  assert.equal(existsSync(result), true, r.stdout + r.stderr);
+  const value = JSON.parse(readFileSync(result, 'utf8'));
+  assert.match(r.stdout, /pilot: every condition ran once and cleaned up/, r.stdout);
+  for (const name of ['warm', 'cold', 'concurrent']) {
+    for (const s of value.conditions[name].candidate) assert.deepEqual([s.ok, s.invocations, s.addressedInvocations], [true, 4, 1], `${name} candidate`);
+    for (const s of value.conditions[name].baseline) assert.deepEqual([s.ok, s.invocations, s.addressedInvocations], [true, 3, 0], `${name} baseline`);
+  }
+  assert.deepEqual(value.addition, { invocation: 'candidate:addressed-delivery', subscriber: 'addressed-delivery', program: join(f.fixtureBin, 'relay'), sha256: f.programs.relay.sha256, work: ADDRESSED_WORK_SHA256 });
+  assert.equal(value.fixtures.candidate['candidate:addressed-delivery'], ADDRESSED_WORK_SHA256);
+  assert.equal(value.manifest.candidateOnly, 'candidate:addressed-delivery');
+  assert.equal(value.deployedDigest, value.manifest.deployed.packageSha256, 'the deployed package matches its frozen file list');
+  // The failure probes keep replacing a retained subscriber.
+  assert.deepEqual(value.conditions.missing.map((s) => [s.ok, s.observed, s.fallback]), [[true, 'allow', false]]);
+  assert.deepEqual(value.conditions.timeout.map((s) => s.cleanup), ['complete']);
+  // One host's pilot never qualifies; its judge names the missing results, not the addition.
+  const verdict = judge([value], workload);
+  assert.equal(verdict.passed, false);
+  assert.match(verdict.failures.join('\n'), /needs a Node 22 and a development runtime run/);
+  assert.doesNotMatch(verdict.failures.join('\n'), /addition|addressed|fixture work/);
+});
+
+test('a symlink in the deployed package is a recorded mismatch, never silently skipped', onLinux, (t) => {
+  // Break caught: a walk that skips links accepts a deployed package holding code the frozen list never covered.
+  const { r, result } = stopRoute(prepared(t), { strayLink: true });
+  assert.equal(existsSync(result), true, r.stdout + r.stderr);
+  assert.equal(JSON.parse(readFileSync(result, 'utf8')).deployedDigest,
+    'mismatch: the deployed package cannot be read: unsupported deployed package entry src/linked.js');
+});
+
+test('the runner refuses an addition it cannot account for before any condition runs', onLinux, async (t) => {
+  const cases = [
+    [{ declare: false }, /unmapped candidate:addressed-delivery/],
+    [{ subscribers: donorStandIns }, /the candidate config has no subscriber addressed-delivery/],
+    [{ subscribers: [{ ...addressedGuard, timeoutMs: 750 }, donorStandIns[0], { ...donorStandIns[1], role: 'observer', registry: 'snapshot' }, donorStandIns[2]] }, /failure probes would replace the addressed guard/],
+    [{ deployedSchema: 3 }, /deployed subscriber config of schema 3/],
+  ];
+  for (const [options, pattern] of cases) {
+    await t.test(String(pattern), (tt) => {
+      const f = prepared(tt);
+      const { r, result, state } = stopRoute(f, options);
+      assert.equal(r.status, 1, r.stdout + r.stderr);
+      assert.match(r.stderr, pattern);
+      assert.equal(existsSync(result), false);
+      assert.equal(existsSync(state), false, 'no condition ran');
+    });
+  }
+});

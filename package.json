@@ -19,12 +19,11 @@
     "./fixtures/hook-qualification.json": "./tests/fixtures/hook-qualification.json"
   },
   "scripts": {
-    "test": "node --test tests/*.test.js integrations/*/*.test.mjs"
+    "test": "node --test 'tests/**/*.test.js' 'integrations/*/*.test.mjs'"
   },
   "files": [
     "bin/",
     "src/",
-    "tools/palette.json",
     "integrations/forward/*.js",
     "integrations/opencode/*.js",
     "integrations/pi/*.js",

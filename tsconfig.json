@@ -24,17 +24,17 @@
     "scripts/hook-qualification/statistics.mjs",
     "scripts/hook-qualification/entry.mjs",
     "tests/types/**/*.js",
-    "tests/capture-hook.test.js",
+    "tests/scripts/codex-subagent-capture/capture-hook.test.js",
     "tests/ci-workflow.test.js",
-    "tests/paths.test.js",
+    "tests/bus/paths.test.js",
     "tests/fixtures/ask-hook.js",
     "tests/fixtures/descendant.js",
     "tests/fixtures/module-recorder.mjs",
     "tests/fixtures/serve-worker.js",
-    "tests/helpers/codex-store.js",
-    "tests/helpers/darwin-results.js",
-    "tests/helpers/no-sqlite.mjs",
-    "tests/helpers/relay-copy.js",
+    "tests/fixtures/codex-store.js",
+    "tests/fixtures/darwin-results.js",
+    "tests/fixtures/no-sqlite.mjs",
+    "tests/fixtures/relay-copy.js",
     "scripts/darwin-probe/lib/identity-child.mjs",
     "scripts/darwin-probe/lib/tty.mjs"
   ]
@@ -45,9 +45,8 @@
   // integrations/pi/*: the host API, binding options and event fixtures need types.
   // scripts/hook-qualification/**: manifests, probe results and mocked I/O need shared shapes.
   // scripts/provenance-probe/*.mjs: scenario cases and probe process results need types.
-  // tests/*.test.js: shared helpers, fixture options and deliberately invalid inputs need types.
-  // tests/fixtures/*: spawned fixture arguments, transport payloads and mocks need types.
-  // tests/helpers/*: shared fixture and mock contracts need types before their callers.
+  // tests/**/*.test.js: shared fixtures, fixture options and deliberately invalid inputs need types.
+  // tests/fixtures/*: shared fixture contracts, spawned arguments, transport payloads and mocks need types.
   // scripts/answer-probe/*.mjs: harness payloads and probe results need types.
   // scripts/codex-question/*.mjs: native routing, probe results and RPC fixtures need types.
   // scripts/codex-subagent-capture/*.mjs: capture and evidence rows need types.

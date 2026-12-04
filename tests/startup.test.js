@@ -5,7 +5,7 @@ import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promis
 import { realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { subscriberConfig } from './helpers/fixture.js';
+import { subscriberConfig } from './fixtures/relay-state.js';
 
 const cli = new URL('../bin/relay.js', import.meta.url).pathname;
 const recorder = new URL('./fixtures/module-recorder.mjs', import.meta.url).href;

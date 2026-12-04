@@ -6,7 +6,7 @@ import { mkdtempSync, mkdirSync, realpathSync, rmSync, existsSync, readFileSync,
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { dispatchHook } from '../src/dispatch.js';
-import { tempPaths, writeSubscribers } from './helpers/fixture.js';
+import { tempPaths, writeSubscribers } from './fixtures/relay-state.js';
 
 const fixture = new URL('./fixtures/subscriber.js', import.meta.url).pathname;
 const local = { resolveSessionPid: () => process.pid, gitContext: async () => ({ remote: null, repoRoot: null }) };

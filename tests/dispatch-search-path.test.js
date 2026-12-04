@@ -5,8 +5,8 @@ import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readSnapshot } from '../src/bus/transaction.js';
-import { TEST_SEARCH_PATH, tempPaths, writeSubscribers } from './helpers/fixture.js';
-import { argv, guard, strip, payload, hook, absent } from './helpers/dispatch.js';
+import { TEST_SEARCH_PATH, tempPaths, writeSubscribers } from './fixtures/relay-state.js';
+import { argv, guard, strip, payload, hook, absent } from './fixtures/dispatch.js';
 
 // Executable resolution: argv[0] is a basename found in the configured search path alone. Each
 // tree holds a checkout, a linked worktree, a non-Git directory and the host's listed directory.

@@ -69,7 +69,8 @@ Each hook entry written by `relay install` invokes `relay.js` through the instal
 - `docs/` — Shipped public reference contracts and operator runbooks, plus contributor guides in the repository.
 - `tests/` — Runtime test suite, portable fixtures (`tests/fixtures/handles.json`, `tests/fixtures/ancestry.json`), and compile-time contract checks (`tests/types/`).
 - `scripts/` — Repository maintenance: harness probes, hook qualification, and release checks.
-- `tools/` — Files copied from other repositories (see `tools/README.md`) and the shared palette data.
+- `tools/` — Files copied from ops (see `tools/README.md`).
+- `vendor/` — Files copied from other repositories: the shared palette from hq.
 
 ## Documentation
 
@@ -103,7 +104,7 @@ Relay's registered pre-release stage skips routine broad local tests by default.
 
 ```sh
 just check-hygiene
-just test-one tests/cli.test.js
+just test-one tests/cli/cli.test.js
 just docs
 just check
 just test-full

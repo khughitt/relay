@@ -78,8 +78,8 @@ and result hashes; a successful recheck does not silently replace the reviewed p
 For focused source tests, set `RELAY_CODEX_SOURCE_ROOT` to the generated
 `source-0.166.0` directory and `RELAY_CODEX_SOURCE_VERSION=0.166.0`; set
 `RELAY_CODEX_TEST_BIN` to the exact binary for positive evidence validation.
-Use `just test-one tests/codex-source-proof.test.js tests/codex-reproof.test.js
-tests/codex-evidence.test.js` on Node 22 and the development runtime. Without the
+Use `just test-one tests/scripts/codex-question/source-proof.test.js tests/scripts/codex-question/reproof.test.js
+tests/serve/codex/evidence.test.js` on Node 22 and the development runtime. Without the
 source input, archive-dependent source tests explicitly skip; a skip is not proof.
 Run mandatory hygiene and obey the invoking checkout's test policy for broad work.
 

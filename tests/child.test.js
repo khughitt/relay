@@ -4,7 +4,7 @@ import { mkdtemp, rm, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { runGroupLeader, OUTPUT_LIMIT } from '../src/child.js';
-import { processMarker, noneMarked, reapMarked } from './helpers/survivors.js';
+import { processMarker, noneMarked, reapMarked } from './fixtures/survivors.js';
 
 const fixture = new URL('./fixtures/subscriber.js', import.meta.url).pathname;
 const argv = (mode, ...rest) => [process.execPath, fixture, mode, ...rest];

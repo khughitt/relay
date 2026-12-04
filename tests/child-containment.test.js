@@ -12,9 +12,9 @@ import { launchSupervisor, releaseSupervisor } from '../src/supervisor-launch.js
 import { createProcessOps } from '../src/bus/proc.js';
 import { dispatchHook, reconcile } from '../src/dispatch.js';
 import { relayError } from '../src/protocol.js';
-import { processMarker, markedPids, reapMarked } from './helpers/survivors.js';
-import { until } from './helpers/wait.js';
-import { tempPaths, writeSubscribers } from './helpers/fixture.js';
+import { processMarker, markedPids, reapMarked } from './fixtures/survivors.js';
+import { until } from './fixtures/wait.js';
+import { tempPaths, writeSubscribers } from './fixtures/relay-state.js';
 
 const fixture = new URL('./fixtures/descendant.js', import.meta.url).pathname;
 const node = (mode, ...rest) => [process.execPath, fixture, mode, ...rest];

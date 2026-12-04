@@ -3,7 +3,7 @@ import {openInbox} from '../../src/serve/inbox.js';
 import {openCodexConnector} from '../../src/serve/codex/connector.js';
 import {expectAnswers} from '../../src/routes/index.js';
 import {connectRpc} from '../../src/serve/codex/rpc.js';
-import {answerMessage} from '../helpers/interaction.js';
+import {answerMessage} from './interaction.js';
 const saved=JSON.parse(await readFile(process.argv[2],'utf8')),stop=new AbortController();
 for(const signal of ['SIGINT','SIGTERM'])process.once(signal,()=>stop.abort());
 const {inbox,rejected}=await openInbox({stateDir:saved.stateDir,expectAnswers,onCommit:entry=>{if(saved.crashAt==='receipt'&&entry.state==='consumed')process.send?.({phase:'receipt',entry})}});

@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { processMarker, markedPids, reapMarked } from './helpers/survivors.js';
-import { until } from './helpers/wait.js';
+import { processMarker, markedPids, reapMarked } from './fixtures/survivors.js';
+import { until } from './fixtures/wait.js';
 
 const fixture = new URL('./fixtures/subscriber.js', import.meta.url).pathname;
 

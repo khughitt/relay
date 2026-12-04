@@ -32,7 +32,9 @@ Code follows `tools/code-organization.md`.
 
 - `identity.toml` — Guild identity manifest (`authority` and `[documents] references`); rendered into `README.md` and `AGENTS.md` by `tools/ops-docs`.
 - `src/types.js` — Shared JSDoc contracts; preserve runtime validation at JSON boundaries. `tests/types/` holds compile-time contract checks, never runtime tests.
-- `scripts/` — Repository maintenance: harness probes, hook qualification, and release checks. New own scripts go here, never in `tools/`, which holds copied files and the palette data.
+- `scripts/` — Repository maintenance: harness probes, hook qualification, and release checks. New own scripts go here, never in `tools/`, which holds files copied from ops.
+- `tests/` — Suites mirror the `src/` and `scripts/` paths; root-level suites cover root `src/` modules and repository-wide contracts. Shared test support and data live in `tests/fixtures/`.
+- `vendor/hq/palette.toml` — Byte-identical copy of hq's palette, never edited here; `src/cli/palette.json` is the form the CLI reads. Refresh with `git -C <hq> show main:palette.toml > vendor/hq/palette.toml`, then update `src/cli/palette.json`; `tests/cli/cli.test.js` checks they agree.
 - `docs/api.md`, `docs/registry.md`, `docs/adapters.md`, `docs/questions.md` — Shipped reference contracts.
 - `docs/runbooks/inbox-service.md`, `docs/runbooks/registry-lock-repair.md` — Shipped operator runbooks.
 - `docs/test-execution-policy.md`, `docs/runbooks/hook-install-rollback.md`, `docs/runbooks/hook-qualification.md`, `docs/runbooks/answer-route-probes.md`, `docs/runbooks/codex-question-reproof.md`, `docs/runbooks/codex-provenance-qualification.md`, `docs/runbooks/darwin-probe.md`, `docs/runbooks/release.md` — Repository-only contributor and developer guides (not shipped in the npm tarball; shipped Markdown files must not link to them with relative Markdown links).

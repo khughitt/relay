@@ -8,10 +8,10 @@ export function parseTap(text) {
 // relay's gating suite is `npm test`'s file set less the probe's own tests: those repeat D5 and
 // D8 on the Mac, run git commit under the user's global config, and a probe-test failure must
 // not block relay's release gate. The files are listed explicitly rather than globbed.
-const PROBE_TEST = /^darwin-probe-.*\.test\.js$/;
+const PROBE_TEST = /^scripts\/darwin-probe\//;
 export function suiteFiles(clone) {
   const list = (dir, suffix) => readdirSync(join(clone, dir)).filter((f) => f.endsWith(suffix)).sort();
-  const tests = list('tests', '.test.js');
+  const tests = readdirSync(join(clone, 'tests'), { recursive: true }).filter((f) => f.endsWith('.test.js')).sort();
   const files = [...tests.filter((f) => !PROBE_TEST.test(f)).map((f) => `tests/${f}`), ...['forward', 'opencode', 'pi'].flatMap((dir) => list(`integrations/${dir}`, '.test.mjs').map((f) => `integrations/${dir}/${f}`))];
   return { files, excluded: tests.filter((f) => PROBE_TEST.test(f)).length };
 }

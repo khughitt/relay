@@ -7,7 +7,7 @@ let colors;
 
 function palette() {
   if (colors) return colors;
-  const data = JSON.parse(readFileSync(new URL('../../tools/palette.json', import.meta.url), 'utf8'));
+  const data = JSON.parse(readFileSync(new URL('./palette.json', import.meta.url), 'utf8'));
   if (data.version !== 1) throw new Error(`unsupported HQ palette version ${data.version}`);
   colors = new Map();
   for (const [name, entry] of Object.entries(/** @type {Record<string, HarnessStyle>} */ (data.harness))) {

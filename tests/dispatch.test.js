@@ -15,9 +15,9 @@ import { normalizeEvent } from '../src/adapters/index.js';
 import { relayError } from '../src/protocol.js';
 import { CONTEXT_LIMIT } from '../src/adapters/reply.js';
 import { RECONCILE } from '../src/subscribers.js';
-import { subscriberConfig, tempPaths, writeSubscribers } from './helpers/fixture.js';
-import { processMarker, noneMarked, reapMarked } from './helpers/survivors.js';
-import { CWD, argv, guard, observer, strip, payload, local, hook, absent, published } from './helpers/dispatch.js';
+import { subscriberConfig, tempPaths, writeSubscribers } from './fixtures/relay-state.js';
+import { processMarker, noneMarked, reapMarked } from './fixtures/survivors.js';
+import { CWD, argv, guard, observer, strip, payload, local, hook, absent, published } from './fixtures/dispatch.js';
 
 const denyOut = '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":';
 const slow = (value, ms) => () => new Promise((resolve) => setTimeout(() => resolve(value), ms));

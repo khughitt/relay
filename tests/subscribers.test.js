@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { validateSubscribers, loadSubscribers, loadSubscribersFrom, matchSubscribers, matchReconcile, budgetFor, checkBudget, RECONCILE } from '../src/subscribers.js';
 import { adapterFor } from '../src/adapters/index.js';
 import { normalizeHookEvent } from '../src/adapters/hook-event.js';
-import { subscriberConfig, tempPaths, writeSubscribers } from './helpers/fixture.js';
+import { subscriberConfig, tempPaths, writeSubscribers } from './fixtures/relay-state.js';
 
 const guard = (over = {}) => ({ name: 'guard', role: 'guard', kinds: ['before-tool'], harnesses: ['claude-code', 'codex'], tools: ['Bash'], argv: ['true'], timeoutMs: 100, ...over });
 const observer = (over = {}) => ({ name: 'observer', role: 'observer', registry: 'snapshot', kinds: ['before-tool', RECONCILE], argv: ['true'], timeoutMs: 100, ...over });

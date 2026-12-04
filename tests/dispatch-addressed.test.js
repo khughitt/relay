@@ -3,14 +3,14 @@ import assert from 'node:assert/strict';
 import net from "node:net";
 import { openInbox } from "../src/serve/inbox.js";
 import { serveSocket } from "../src/serve/socket.js";
-import { addressedQuestion, addressedRegistry, HANDLE } from "./helpers/interaction.js";
+import { addressedQuestion, addressedRegistry, HANDLE } from "./fixtures/interaction.js";
 import { mkdir, writeFile, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createProcessOps } from '../src/bus/proc.js';
 import { relayError } from '../src/protocol.js';
-import { TEST_SEARCH_PATH, tempPaths, writeSubscribers } from './helpers/fixture.js';
-import { CWD, guard, observer, strip, hook, published } from './helpers/dispatch.js';
+import { TEST_SEARCH_PATH, tempPaths, writeSubscribers } from './fixtures/relay-state.js';
+import { CWD, guard, observer, strip, hook, published } from './fixtures/dispatch.js';
 
 const addressedStop = { name: 'addressed', purpose: 'addressed-delivery', role: 'guard', kinds: ['turn-end'],
   harnesses: ['claude-code'], nativeEvents: ['Stop'], argv: ['relay', 'addressed', 'stop'], timeoutMs: 750 };

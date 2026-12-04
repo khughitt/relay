@@ -5,9 +5,9 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { dispatchHook } from '../src/dispatch.js';
 import { readSnapshot } from '../src/bus/transaction.js';
-import { tempPaths, writeSubscribers } from './helpers/fixture.js';
-import { agyStore, encodeTrajectoryMetadata } from './helpers/agy-store.js';
-import { CWD, guard, strip, payload, local, hook } from './helpers/dispatch.js';
+import { tempPaths, writeSubscribers } from './fixtures/relay-state.js';
+import { agyStore, encodeTrajectoryMetadata } from './fixtures/agy-store.js';
+import { CWD, guard, strip, payload, local, hook } from './fixtures/dispatch.js';
 
 // The recorded payloads name /work/project; subscribers run in the event cwd, so point it at a real directory.
 const agyFixture = async (name) => (await readFile(new URL(`./fixtures/agy/${name}.json`, import.meta.url), 'utf8')).replaceAll('"/work/project"', JSON.stringify(CWD));

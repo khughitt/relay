@@ -12,7 +12,7 @@ import { withLock } from '../src/bus/lock.js';
 import { normalizeEvent } from '../src/adapters/index.js';
 import { validateSubscribers } from '../src/subscribers.js';
 import { relayError } from '../src/protocol.js';
-import { subscriberConfig, TEST_SEARCH_PATH, tempPaths, writeSubscribers } from './helpers/fixture.js';
+import { subscriberConfig, TEST_SEARCH_PATH, tempPaths, writeSubscribers } from './fixtures/relay-state.js';
 import { createConsumer } from './fixtures/snapshot-consumer.js';
 
 const fixture = new URL('./fixtures/subscriber.js', import.meta.url).pathname;

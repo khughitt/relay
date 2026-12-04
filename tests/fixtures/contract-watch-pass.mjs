@@ -2,7 +2,7 @@
 // launches: the fixture probe it launches SIGKILLs this process before any outcome is recorded.
 //   contract-watch-pass.mjs ROOT VERSION
 import { watchPass } from '../../scripts/hook-qualification/contract/watch.mjs';
-import { fixtureHost } from '../helpers/contract-host.js';
+import { fixtureHost } from './contract-host.js';
 
 const [root, version] = process.argv.slice(2);
 const { host } = fixtureHost({ root, clock: { now: new Date() }, behaviour: { args: ['kill-parent'] } });

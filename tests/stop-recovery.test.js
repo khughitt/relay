@@ -9,7 +9,7 @@ import { spawnSync } from 'node:child_process';
 import { dispatchHook } from '../src/dispatch.js';
 import { readRecoveryInput, failureReply } from '../src/dispatch-failure.js';
 import { adapterFor } from '../src/adapters/index.js';
-import { tempPaths, writeSubscribers } from './helpers/fixture.js';
+import { tempPaths, writeSubscribers } from './fixtures/relay-state.js';
 
 const fixture = new URL('./fixtures/subscriber.js', import.meta.url).pathname;
 const cli = new URL('../bin/relay.js', import.meta.url).pathname;

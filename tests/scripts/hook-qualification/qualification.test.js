@@ -1,0 +1,523 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { judge } from '../../../scripts/hook-qualification/judge.mjs';
+import { ADDRESSED_WORK_SHA256 } from '../../../scripts/hook-qualification/fixture-programs.mjs';
+import { COMMIT } from '../../fixtures/qualification.js';
+
+const workload = JSON.parse(readFileSync(new URL('../../../scripts/hook-qualification/workload.json', import.meta.url), 'utf8'));
+const q = workload.qualification;
+const range = (n, f) => Array.from({ length: n }, (_, i) => f(i));
+const PACKAGE = 'e'.repeat(64), SCRIPT = 'f'.repeat(64), MEASURED = 'a'.repeat(64);
+
+test('the qualification workload is the frozen table, and the pilot bounds are unchanged', () => {
+  assert.deepEqual(workload.pilot.migrated.bounds, { p95DeltaMs: 100, p99DeltaMs: 150, maxDeltaMs: 250, absoluteMaxMs: 1000 });
+  assert.deepEqual({ outerMs: q.outerMs, timeoutMs: q.timeoutMs, contextChars: q.contextChars, payloadBytes: q.payloadBytes, wallMs: q.wallMs },
+    { outerMs: 20000, timeoutMs: 1000, contextChars: 64, payloadBytes: 1024, wallMs: 600000 });
+  // Design revision 8: one host per platform; the table sets no host count.
+  assert.equal('hosts' in q, false);
+  assert.deepEqual(q.conditions, {
+    warm: { warmups: 20, samples: 200, bounds: { p95DeltaMs: 100, p99DeltaMs: 150, maxDeltaMs: 250, absoluteMaxMs: 1000 } },
+    cold: { samples: 50, bounds: { p99DeltaMs: 200, maxDeltaMs: 300, absoluteMaxMs: 1500 } },
+    missing: { samples: 50, bounds: { maxMs: 1000 } },
+    timeout: { samples: 20, bounds: { overTimeoutMs: 750 } },
+    concurrent: { batches: 20, batchSize: 4, bounds: { p99DeltaMs: 250, maxDeltaMs: 500, absoluteMaxMs: 2000 } },
+    supervisorAlone: { samples: 50, bounds: { combinedP99Ms: 150, combinedMaxMs: 250 } },
+    noSubscriber: { warmups: 20, samples: 200 },
+  });
+  assert.deepEqual(q.schedules, { 'claude-code': { kind: 'parallel', evidence: 'https://code.claude.com/docs/en/hooks#hook-handler-fields' } });
+});
+
+// One complete, passing result for one host and runtime; each test perturbs a copy.
+const sample = (ms, stateDir, over = {}) => ({ elapsedMs: ms, ok: true, statuses: ['exited 0', 'exited 0'], survivors: [], invocations: 3, stderr: '', stateDir,
+  branches: [{ name: 'deployed-relay', startedMs: 0, elapsedMs: ms }, { name: 'turn-pause', startedMs: 1, elapsedMs: ms / 2 }], ...over });
+const candidateSample = (ms, stateDir, over = {}) => ({ ...sample(ms, stateDir), statuses: ['exited 0'], branches: [{ name: 'candidate-relay', startedMs: 0, elapsedMs: ms }], ...over });
+function manifest(host) {
+  return { schema: 1, host, harness: 'claude-code', version: '2.1.322', mode: 'interactive', event: 'PreToolUse', baselineKind: 'deployed-relay-plus-native',
+    settings: { repository: 'hq', commit: '9'.repeat(40), path: 'harnesses/claude/settings.json', blob: '8'.repeat(40) },
+    inventory: { relayedEvents: ['PreToolUse', 'Stop'] },
+    deployed: { version: '0.3.0', relayEntry: '/deployed/relay.js', packageSha256: PACKAGE, configSha256: 'b'.repeat(64) },
+    schedule: { kind: 'parallel', evidence: 'https://code.claude.com/docs/en/hooks#hook-handler-fields' },
+    branches: [{ name: 'deployed-relay', role: 'deployed-relay', argv: ['/bin/sh', '-c', 'x'] }, { name: 'turn-pause', role: 'native', migrates: true, argv: ['/bin/sh', '-c', 'y'] }],
+    replacementMap: [
+      { invocation: 'ops-guard', baseline: 'deployed-relay:ops-guard', candidate: 'candidate:ops-guard' },
+      { invocation: 'familiar', baseline: 'deployed-relay:familiar', candidate: 'candidate:familiar' },
+      { invocation: 'turn-pause', baseline: 'turn-pause', candidate: 'candidate:turn-pause' }],
+    candidate: { configSha256: 'c'.repeat(64) } };
+}
+function result(host, runtime) {
+  const c = q.conditions;
+  const pair = (n, base, cand, dirs) => ({ baseline: range(n, (i) => sample(base, dirs ? `/s/${host}/${runtime}/b${i}` : `/s/${host}/${runtime}/warm-b`)),
+    candidate: range(n, (i) => candidateSample(cand, dirs ? `/s/${host}/${runtime}/c${i}` : `/s/${host}/${runtime}/warm-c`)) });
+  return {
+    schema: 1, mode: 'measure', route: { harness: 'claude-code', event: 'PreToolUse', outerMs: 20000 }, host, runtime, harnessAncestor: { pid: 4100, resolved: 4100 },
+    candidate: { commit: COMMIT, dirty: false, configSha256: 'c'.repeat(64), measuredConfigSha256: MEASURED }, manifest: manifest(host), deployedDigest: PACKAGE,
+    workLists: { baseline: ['deployed-relay:ops-guard', 'deployed-relay:familiar', 'turn-pause'], candidate: ['candidate:ops-guard', 'candidate:turn-pause', 'candidate:familiar'] },
+    fixtures: { baseline: { 'deployed-relay:ops-guard': SCRIPT, 'deployed-relay:familiar': SCRIPT, 'turn-pause': SCRIPT },
+      candidate: { 'candidate:ops-guard': SCRIPT, 'candidate:familiar': SCRIPT, 'candidate:turn-pause': SCRIPT } },
+    conditions: {
+      supervisorAlone: range(c.supervisorAlone.samples, () => ({ startupMs: 60, cleanupMs: 5, combinedMs: 70, cleanup: 'complete' })),
+      warm: pair(c.warm.samples, 100, 140, false),
+      cold: pair(c.cold.samples, 150, 200, true),
+      missing: range(c.missing.samples, () => ({ elapsedMs: 120, ok: true, expected: 'refusal', observed: 'refusal', fallback: false, survivors: [] })),
+      timeout: range(c.timeout.samples, () => ({ elapsedMs: 1300, ok: true, cleanup: 'complete', survivors: [] })),
+      concurrent: { ...pair(c.concurrent.batches * c.concurrent.batchSize, 160, 220, false), lostOccurrences: 0 },
+      noSubscriber: { deployed: range(c.noSubscriber.samples, () => 80), candidate: range(c.noSubscriber.samples, () => 85), native: range(c.noSubscriber.samples, () => 3), failures: [], starts: { candidate: false } },
+    },
+  };
+}
+const completePair = () => ['host-a', 'host-b'].flatMap((host) => ['v22.23.2', 'v26.5.0'].map((runtime) => result(host, runtime)));
+const oneHost = () => completePair().filter((r) => r.host === 'host-a');
+const failing = (mutate) => { const samples = completePair(); mutate(samples); return judge(samples, workload); };
+
+test('a complete pair of hosts, each on Node 22 and the development runtime, passes', () => {
+  const verdict = judge(completePair(), workload);
+  assert.deepEqual(verdict.failures, []);
+  assert.equal(verdict.passed, true);
+  assert.ok(verdict.rows.some((r) => r.host === 'host-b' && r.runtime === 'v26.5.0' && r.case === 'warm candidate'));
+  assert.deepEqual(verdict.evidence.map((e) => e.split(' ', 1)[0]).sort(), ['host=host-a', 'host=host-a', 'host=host-b', 'host=host-b']);
+  assert.ok(verdict.evidence.every((e) => e.includes(COMMIT) && e.includes('claude-code PreToolUse') && / outerMs=20000 /.test(e)), 'each line names the budget it was measured at');
+  assert.ok(verdict.evidence.every((e) => e.includes(` template=${'c'.repeat(64)} measured=${MEASURED} `)), 'each line names the frozen template and the config measured from it');
+});
+
+test('one host per platform: a single host on Node 22 and the development runtime passes', () => {
+  const verdict = judge(oneHost(), workload);
+  assert.deepEqual(verdict.failures, []);
+  assert.equal(verdict.passed, true);
+  assert.deepEqual(verdict.evidence.map((e) => e.split(' ', 1)[0]), ['host=host-a', 'host=host-a']);
+  for (const runtime of ['v22.23.2', 'v26.5.0']) {
+    const missing = judge(oneHost().filter((r) => r.runtime !== runtime), workload);
+    assert.equal(missing.passed, false, runtime);
+    assert.equal(missing.complete, false, runtime);
+    assert.match(missing.failures.join('\n'), /host-a needs a Node 22 and a development runtime run/, runtime);
+  }
+  // Each host is judged on its own: a second host's failure fails the verdict.
+  const samples = completePair();
+  samples[3].conditions.cold.candidate[0].elapsedMs = 520;
+  assert.match(judge(samples, workload).failures.join('\n'), /^host-b v26\.5\.0: cold max/m);
+  assert.equal(judge(samples, workload).passed, false);
+});
+
+test('the judge refuses incomplete, mismatched or unsound evidence', () => {
+  assert.deepEqual(judge([], workload).failures, ['no results']);
+  const cases = [
+    ['missing sample', /warm.*200/, (s) => s[0].conditions.warm.candidate.pop()],
+    ['one runtime per host', /Node 22 and a development runtime/, (s) => s.splice(1, 1)],
+    ['different commits', /one candidate commit/, (s) => { s[2].candidate.commit = 'd'.repeat(40); }],
+    ['dirty candidate', /uncommitted/, (s) => { s[0].candidate.dirty = true; }],
+    ['no measured candidate config', /names no measured candidate config/, (s) => { delete s[2].candidate.measuredConfigSha256; }],
+    ['reused host manifest', /manifest is for host-a/, (s) => { s[2].manifest = manifest('host-a'); }],
+    ['wrong baseline kind', /native-only.*relays PreToolUse|relays PreToolUse/, (s) => { Object.assign(s[0].manifest, { baselineKind: 'native-only', deployed: null, branches: [s[0].manifest.branches[1]] }); }],
+    ['wrong deployed artifact', /deployed package/, (s) => { s[1].deployedDigest = 'a'.repeat(64); }],
+    ['serial baseline', /serial.*parallel|parallel/, (s) => { s[0].manifest.schedule = { kind: 'serial', evidence: 'x' }; }],
+    ['serialized branches', /overlap/, (s) => { s[0].conditions.warm.baseline[4].branches[1].startedMs = 500; }],
+    ['work credited to one side', /replacement map/, (s) => { s[0].workLists.candidate = ['candidate:ops-guard', 'candidate:turn-pause']; }],
+    ['unequal fixtures', /fixture/, (s) => { s[3].fixtures.candidate['candidate:familiar'] = '0'.repeat(64); }],
+    ['no-subscriber diagnostics absent', /no-subscriber/, (s) => { delete s[0].conditions.noSubscriber; }],
+    ['empty candidate started a supervisor', /supervisor/, (s) => { s[0].conditions.noSubscriber.starts.candidate = true; }],
+    ['cold mixed with warm', /cold/, (s) => { s[0].conditions.cold.candidate[3].stateDir = s[0].conditions.warm.candidate[0].stateDir; }],
+    ['warm samples from fresh state', /warm/, (s) => { s[1].conditions.warm.baseline[9].stateDir = '/s/fresh'; }],
+    ['p99 bad despite good p95', /warm p99/, (s) => { s[0].conditions.warm.candidate.forEach((x, i) => { if (i >= 196) x.elapsedMs = 420; }); }],
+    ['max bad', /cold max/, (s) => { s[0].conditions.cold.candidate[0].elapsedMs = 520; }],
+    ['absolute bound', /concurrent absolute max/, (s) => { s[0].conditions.concurrent.baseline.forEach((x) => { x.elapsedMs = 1800; }); s[0].conditions.concurrent.candidate.forEach((x) => { x.elapsedMs = 2100; }); }],
+    ['failed call', /failed/, (s) => { s[0].conditions.cold.baseline[2].ok = false; }],
+    ['surviving process', /surviv/, (s) => { s[0].conditions.timeout[1].survivors = ['grandchild 4242']; }],
+    ['timeout late', /timeout/, (s) => { s[0].conditions.timeout[0].elapsedMs = 1800; }],
+    ['missing command fallback', /fallback|missing/, (s) => { s[0].conditions.missing[0].fallback = true; }],
+    ['wrong missing-command failure', /missing/, (s) => { s[0].conditions.missing[1].observed = 'allow'; }],
+    ['lost occurrence', /occurrence/, (s) => { s[0].conditions.concurrent.lostOccurrences = 1; }],
+    ['candidate failure diagnostic', /diagnostic/, (s) => { s[0].conditions.warm.candidate[0].stderr = 'relay: CONTAINMENT_FAILED: x\n'; }],
+    ['supervisor alone tail', /supervisor-alone/, (s) => { s[0].conditions.supervisorAlone[0].combinedMs = 251; }],
+    ['pilot results', /pilot/, (s) => { s[0].mode = 'pilot'; }],
+    ['speculative start unobserved', /speculative/, (s) => { Object.assign(s[0].conditions.noSubscriber, { speculative: range(200, () => 95) }); s[0].conditions.noSubscriber.starts.speculative = false; }],
+    ['unscheduled harness', /scheduling evidence/, (s) => { for (const r of s) { r.route.harness = 'codex'; r.manifest.harness = 'codex'; } }],
+    ['no harness ancestor check', /harness ancestor/, (s) => { delete s[0].harnessAncestor; }],
+    ['hooks borrowed another session', /harness ancestor/, (s) => { s[3].harnessAncestor.resolved = 1; }],
+  ];
+  for (const [name, message, mutate] of cases) {
+    const verdict = failing(mutate);
+    assert.equal(verdict.passed, false, name);
+    assert.match(verdict.failures.join('\n'), message, name);
+  }
+});
+
+// The relayed Stop route with the addressed guard declared as candidate-only work: three paired
+// invocations, the addition's own work on the candidate, and its per-sample observations.
+const ADDITION = 'candidate:addressed-delivery', ADDRESSED_PROGRAM = 'd'.repeat(64);
+function stopResult(host, runtime) {
+  const r = result(host, runtime);
+  r.route = { ...r.route, event: 'Stop' };
+  r.manifest = { ...r.manifest, event: 'Stop', candidateOnly: ADDITION, replacementMap: [
+    { invocation: 'familiar', baseline: 'deployed-relay:familiar', candidate: 'candidate:familiar' },
+    { invocation: 'claim-guard', baseline: 'claim-guard', candidate: 'candidate:tasks-claim-guard' },
+    { invocation: 'harness-state-refresh', baseline: 'turn-pause', candidate: 'candidate:harness-state-refresh' }] };
+  r.workLists = { baseline: ['deployed-relay:familiar', 'claim-guard', 'turn-pause'],
+    candidate: ['candidate:familiar', 'candidate:tasks-claim-guard', 'candidate:harness-state-refresh', ADDITION] };
+  r.fixtures = { baseline: { 'deployed-relay:familiar': SCRIPT, 'claim-guard': SCRIPT, 'turn-pause': SCRIPT },
+    candidate: { 'candidate:familiar': SCRIPT, 'candidate:tasks-claim-guard': SCRIPT, 'candidate:harness-state-refresh': SCRIPT, [ADDITION]: ADDRESSED_WORK_SHA256 } };
+  r.addition = { invocation: ADDITION, subscriber: 'addressed-delivery', program: '/f/fixture/bin/relay', sha256: ADDRESSED_PROGRAM, work: ADDRESSED_WORK_SHA256 };
+  for (const name of ['warm', 'cold', 'concurrent']) {
+    for (const s of r.conditions[name].baseline) s.addressedInvocations = 0;
+    for (const s of r.conditions[name].candidate) Object.assign(s, { invocations: 4, addressedInvocations: 1 });
+  }
+  return r;
+}
+const stopPair = () => ['host-a', 'host-b'].flatMap((host) => ['v22.23.2', 'v26.5.0'].map((runtime) => stopResult(host, runtime)));
+const stopFailing = (mutate) => { const samples = stopPair(); mutate(samples); return judge(samples, workload); };
+
+test('a declared addition passes when its own work and one run per candidate sample are in the evidence', () => {
+  const verdict = judge(stopPair(), workload);
+  assert.deepEqual(verdict.failures, []);
+  assert.equal(verdict.passed, true);
+  // The control: the unchanged equal-work comparison still passes beside it.
+  assert.equal(judge(completePair(), workload).passed, true);
+});
+
+test('the judge refuses addition evidence that is absent, doubled, mismatched or on the baseline', () => {
+  const cases = [
+    [(s) => { delete s[1].addition; }, /candidate-only .* evidence/],
+    [(s) => { s[2].addition.work = SCRIPT; }, /candidate-only .* not the addressed stand-in/],
+    [(s) => { s[0].fixtures.candidate[ADDITION] = SCRIPT; }, /candidate-only .* not the addressed stand-in/],
+    [(s) => { delete s[0].fixtures.candidate[ADDITION]; }, /candidate-only .* not the addressed stand-in/],
+    [(s) => { s[3].addition.sha256 = 'e'.repeat(64); }, /addition metadata differs/],
+    [(s) => { delete s[3].manifest.candidateOnly; s[3].workLists.candidate.pop(); delete s[3].addition; }, /addition metadata differs/],
+    [(s) => { delete s[0].conditions.warm.candidate[4].addressedInvocations; }, /warm candidate sample .* addressed guard 0|warm candidate .*addressed/],
+    [(s) => { s[1].conditions.cold.candidate[3].addressedInvocations = 0; }, /cold candidate .*addressed/],
+    [(s) => { s[1].conditions.concurrent.candidate[9].addressedInvocations = 2; }, /concurrent candidate .*addressed/],
+    [(s) => { s[2].conditions.warm.baseline[0].addressedInvocations = 1; }, /warm baseline .*addressed/],
+    [(s) => { delete s[2].conditions.cold.baseline[0].addressedInvocations; }, /cold baseline .*addressed/],
+    [(s) => { s[0].fixtures.candidate['candidate:tasks-claim-guard'] = 'e'.repeat(64); }, /claim-guard runs different fixture work/],
+    [(s) => { s[0].workLists.candidate.push(ADDITION); }, /candidate work does not match/],
+  ];
+  for (const [mutate, pattern] of cases) {
+    const verdict = stopFailing(mutate);
+    assert.equal(verdict.passed, false, String(pattern));
+    assert.match(verdict.failures.join('\n'), pattern);
+  }
+  // The extra guard's overhead is charged to the candidate against the unchanged gates.
+  const slow = stopFailing((s) => { for (const x of s[0].conditions.warm.candidate) x.elapsedMs = 100 + q.conditions.warm.bounds.p95DeltaMs + 1; });
+  assert.match(slow.failures.join('\n'), /warm p95 delta 101\.0 > 100 ms/);
+  const incomplete = stopFailing((s) => { s.pop(); });
+  assert.equal(incomplete.complete, false);
+  assert.match(incomplete.failures.join('\n'), /host-b needs a Node 22 and a development runtime run/);
+});
+
+test('the native-only comparator for a newly transported route needs no deployed relay', () => {
+  const samples = completePair();
+  for (const r of samples) {
+    Object.assign(r.manifest, { baselineKind: 'native-only', deployed: null, inventory: { relayedEvents: ['Stop'] },
+      branches: [{ name: 'turn-pause', role: 'native', migrates: true, argv: ['/bin/sh', '-c', 'y'] }],
+      replacementMap: [{ invocation: 'turn-pause', baseline: 'turn-pause', candidate: 'candidate:turn-pause' }] });
+    r.deployedDigest = null;
+    r.workLists = { baseline: ['turn-pause'], candidate: ['candidate:turn-pause'] };
+    r.fixtures = { baseline: { 'turn-pause': SCRIPT }, candidate: { 'candidate:turn-pause': SCRIPT } };
+    for (const s of [...r.conditions.warm.baseline, ...r.conditions.cold.baseline, ...r.conditions.concurrent.baseline]) s.branches = [s.branches[1]];
+    delete r.conditions.noSubscriber.deployed;
+  }
+  assert.deepEqual(judge(samples, workload).failures, []);
+});
+
+test('the qualification scripts import without an entry script path', async () => {
+  const { spawnSync } = await import('node:child_process');
+  for (const name of ['judge.mjs', 'run.mjs']) {
+    const url = new URL(`../../../scripts/hook-qualification/${name}`, import.meta.url).href;
+    const r = spawnSync(process.execPath, ['--input-type=module', '-e', `await import(${JSON.stringify(url)});`], { encoding: 'utf8', env: { PATH: '/usr/bin:/bin', HOME: '/' } });
+    assert.equal(r.status, 0, `${name}: ${r.stderr}`);
+    // A positional argument that names no file becomes argv[1]; it is not the entry either.
+    for (const missing of ['no-such-entry', 'package.json/under-a-file']) {
+      const argued = spawnSync(process.execPath, ['--input-type=module', '-e', `await import(${JSON.stringify(url)});`, missing], { encoding: 'utf8', env: { PATH: '/usr/bin:/bin', HOME: '/' } });
+      assert.equal(argued.status, 0, `${name} ${missing}: ${argued.stderr}`);
+    }
+  }
+});
+
+// Node resolves symlinks in the entry module's URL but not in process.argv[1]; a script reached
+// through a linked directory (a checkout's .worktrees link) must still run, never exit 0 unrun.
+test('the qualification scripts run when invoked through a symlinked path', async () => {
+  const { mkdtempSync, symlinkSync, rmSync } = await import('node:fs');
+  const { spawnSync } = await import('node:child_process');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const dir = mkdtempSync(join(tmpdir(), 'relay-linked-'));
+  try {
+    const linked = join(dir, 'scripts');
+    symlinkSync(fileURLToPath(new URL('../../../scripts/hook-qualification', import.meta.url)), linked);
+    const env = { PATH: '/usr/bin:/bin', HOME: dir };
+    for (const flags of [[], ['--preserve-symlinks-main']]) {
+      const judged = spawnSync(process.execPath, [...flags, join(linked, 'judge.mjs'), join(dir, 'absent.json')], { encoding: 'utf8', env });
+      assert.notEqual(judged.status, 0, 'a judge that never ran must not report a pass');
+      assert.match(judged.stderr, /absent\.json/);
+      const ran = spawnSync(process.execPath, [...flags, join(linked, 'run.mjs')], { encoding: 'utf8', env });
+      assert.equal(ran.status, 2, `${flags}: ${ran.stderr}`);
+      assert.match(ran.stderr, /--output DIR is required/);
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// A route process is plain node, whose /proc comm names no harness (Node 24 and later rename the
+// main thread at startup); a route that did not name itself for its harness left its hooks without a
+// session or, under a real harness session, borrowing that outer session silently. Its command line
+// stays its own, so command-line views show the runner rather than a harness session.
+test('a route names itself for its harness on every runtime, so its hooks resolve the route process', async () => {
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { spawnSync } = await import('node:child_process');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const dir = mkdtempSync(join(tmpdir(), 'relay-harness-'));
+  try {
+    const run = new URL('../../../scripts/hook-qualification/run.mjs', import.meta.url).href, candidate = fileURLToPath(new URL('../../..', import.meta.url));
+    const script = `const { readFileSync } = await import('node:fs');
+const { becomeHarness, hookSessionPid } = await import(${JSON.stringify(run)});
+const before = readFileSync('/proc/self/cmdline');
+becomeHarness('claude-code');
+process.stdout.write(JSON.stringify({ pid: process.pid, comm: readFileSync('/proc/self/comm', 'utf8').trim(), cmdlineKept: before.equals(readFileSync('/proc/self/cmdline')),
+  resolved: hookSessionPid({ candidate: ${JSON.stringify(candidate)}, harness: 'claude-code' }) }));`;
+    const r = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', env: { PATH: '/usr/bin:/bin', HOME: dir } });
+    assert.equal(r.status, 0, r.stderr);
+    const { pid, comm, cmdlineKept, resolved } = JSON.parse(r.stdout);
+    assert.equal(comm, 'claude');
+    assert.equal(cmdlineKept, true, 'the route keeps its own command line');
+    assert.equal(resolved, pid, `on ${process.version} hooks resolved session ${resolved}, not the route process ${pid}`);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a route refuses when its hooks would resolve no session or another one', async () => {
+  const { assertHarnessAncestor } = await import('../../../scripts/hook-qualification/run.mjs');
+  assert.doesNotThrow(() => assertHarnessAncestor(41, 41));
+  assert.throws(() => assertHarnessAncestor(null, 41), /hooks would resolve session none, not this route's fake harness process 41/);
+  assert.throws(() => assertHarnessAncestor(7, 41), /hooks would resolve session 7, not this route's fake harness process 41/);
+});
+
+// Schema-2 HookQualification: build results keyed by relay commit, composition digest and
+// platform; contract blocks keyed by harness version and session mode, each cell an observation.
+const qualificationApi = await import('../../../src/install/qualification.js');
+const { parseQualification, qualifyInstall, qualifyBinding, mergeQualification, compareVersions } = qualificationApi;
+const helpers = await import('../../fixtures/qualification.js');
+const { DIGEST, qualificationFor, contractBlock } = helpers;
+const clone = (value) => JSON.parse(JSON.stringify(value));
+const STOP = { event: 'Stop', role: 'guard', outerMs: 600000 };
+const NOTICE = { event: 'SessionStart', role: 'notice', outerMs: 600000, contextLimit: 10000 };
+const OBSERVER = { event: 'UserPromptSubmit', role: 'observer', outerMs: 600000 };
+
+test('a schema-2 record is strict about its build entries, contract blocks and cells', () => {
+  const record = qualificationFor({ harness: 'claude-code', version: '2.1.335', routes: [STOP, NOTICE] });
+  const parsed = parseQualification(JSON.stringify(record));
+  assert.equal(parsed.schema, 2);
+  assert.equal(parsed.contract[0].routes[0].retryFlag.status, 'passed');
+  assert.equal(parsed.contract[0].routes[1].retryFlag.status, 'not-applicable', 'retry is exempt off Stop');
+  const bad = (mutate) => { const value = clone(record); mutate(value, value.build[0], value.build[0].routes[0], value.contract[0], value.contract[0].routes[0]); return JSON.stringify(value); };
+  for (const [name, text] of [
+    ['not JSON', '{'],
+    ['unknown schema', bad((d) => { d.schema = 3; })],
+    ['unknown field', bad((d) => { d.extra = true; })],
+    ['harness', bad((d) => { d.harness = 'pi'; })],
+    ['short build commit', bad((_, b) => { b.relayCommit = 'abc1234'; })],
+    ['digest', bad((_, b) => { b.configDigest = 'x'; })],
+    ['build platform', bad((_, b) => { b.platform = ''; })],
+    ['build field', bad((_, b) => { b.version = '2.1.335'; })],
+    ['build route event', bad((_, __, r) => { r.event = 'Nope'; })],
+    ['build route role', bad((_, __, r) => { r.role = 'writer'; })],
+    ['build outerMs', bad((_, __, r) => { r.outerMs = 1500; })],
+    ['build cases', bad((_, __, r) => { r.cases = ['all', 'all']; })],
+    ['passed latency without cases', bad((_, __, r) => { r.cases = []; })],
+    ['contract check on a build route', bad((_, __, r) => { r.decode = r.failure; })],
+    ['missing build check', bad((_, __, r) => { delete r.cleanup; })],
+    ['policy not-applicable on a guard', bad((_, __, r) => { r.policyEquivalence = { status: 'not-applicable', evidence: [] }; })],
+    ['duplicate build route', bad((_, b) => { b.routes.push(b.routes[0]); })],
+    ['contract version', bad((_, __, ___, c) => { c.version = 'v2.1'; })],
+    ['contract version leading zero', bad((_, __, ___, c) => { c.version = '2.01.3'; })],
+    ['contract mode', bad((_, __, ___, c) => { c.sessionMode = ''; })],
+    ['contract commit', bad((_, __, ___, c) => { c.relayCommit = 'abc'; })],
+    ['contract field', bad((_, __, ___, c) => { c.configDigest = DIGEST; })],
+    ['missing contract check', bad((_, __, ___, ____, r) => { delete r.selection; })],
+    ['build check on a contract route', bad((_, __, ___, ____, r) => { r.latency = clone(r.decode); })],
+    ['cell without at', bad((_, __, ___, ____, r) => { delete r.decode.at; })],
+    ['cell at not a time', bad((_, __, ___, ____, r) => { r.decode.at = 'yesterday'; })],
+    ['cell at not UTC', bad((_, __, ___, ____, r) => { r.decode.at = '2026-12-03T11:36:00+01:00'; })],
+    ['passed selection without cases', bad((_, __, ___, ____, r) => { r.cases = []; })],
+    ['retry not-applicable rule broken', bad((d) => { d.contract[0].routes[1].retryFlag = { status: 'passed', at: '2026-12-01', evidence: ['x'] }; })],
+    ['contextLimit', bad((_, __, ___, ____, r) => { r.contextLimit = 0; })],
+    ['duplicate contract route', bad((_, __, ___, c) => { c.routes.push(c.routes[0]); })],
+    ['duplicate contract block', bad((d) => { d.contract.push(d.contract[0]); })],
+  ]) assert.throws(() => parseQualification(text), { code: 'INVALID_QUALIFICATION' }, name);
+});
+
+test('a schema-1 record is refused with its migration, never read', () => {
+  const schema1 = { schema: 1, harness: 'claude-code', version: '2.1.331', sessionMode: 'interactive', platform: 'linux', relayCommit: COMMIT, configDigest: DIGEST, rows: [] };
+  assert.throws(() => parseQualification(JSON.stringify(schema1)), { code: 'INVALID_QUALIFICATION', message: /schema 1 is no longer read.*schema 2.*build.*contract/ });
+});
+
+test('every cell status has its own evidence rule; failed is retired and carried is never stored', () => {
+  const record = qualificationFor({ harness: 'claude-code', version: '2.1.335', routes: [STOP] });
+  const withCell = (where, check, cell) => { const value = clone(record); value[where][0].routes[0][check] = cell; return JSON.stringify(value); };
+  const at = '2026-12-03T11:36:00Z';
+  for (const status of ['passed', 'drift', 'unknown', 'not-applicable']) {
+    const cell = status === 'not-applicable' ? { status, at, evidence: [] } : { status, at, evidence: [`decode ${status}`] };
+    assert.equal(parseQualification(withCell('contract', 'decode', cell)).contract[0].routes[0].decode.status, status, status);
+  }
+  assert.equal(parseQualification(withCell('contract', 'decode', { status: 'unknown', at, evidence: ['not run'], owner: 'relay-123abc' })).contract[0].routes[0].decode.owner, 'relay-123abc');
+  for (const status of ['unknown', 'unavailable', 'unsupported']) {
+    assert.equal(parseQualification(withCell('build', 'cleanup', { status, evidence: ['why'], owner: 'relay-123abc' })).build[0].routes[0].cleanup.status, status, status);
+    assert.throws(() => parseQualification(withCell('build', 'cleanup', { status, evidence: ['why'] })), { code: 'INVALID_QUALIFICATION' }, `${status} without owner`);
+  }
+  for (const [name, text] of [
+    ['contract failed', withCell('contract', 'decode', { status: 'failed', at, evidence: ['x'] })],
+    ['build failed', withCell('build', 'cleanup', { status: 'failed', evidence: ['x'], owner: 'relay-123abc' })],
+    ['drift on a build check', withCell('build', 'cleanup', { status: 'drift', evidence: ['x'], owner: 'relay-123abc' })],
+    ['unavailable on a contract check', withCell('contract', 'decode', { status: 'unavailable', at, evidence: ['x'] })],
+    ['stored carried status', withCell('contract', 'decode', { status: 'carried', at, evidence: ['x'] })],
+    ['stored carried provenance', withCell('contract', 'decode', { status: 'passed', at, evidence: ['x'], provenance: 'carried', from: { version: '2.1.331', at } })],
+    ['passed without evidence', withCell('contract', 'decode', { status: 'passed', at, evidence: [] })],
+    ['drift without evidence', withCell('contract', 'decode', { status: 'drift', at, evidence: [] })],
+    ['owner shape', withCell('contract', 'decode', { status: 'unknown', at, evidence: ['x'], owner: 'someone' })],
+  ]) assert.throws(() => parseQualification(text), { code: 'INVALID_QUALIFICATION' }, name);
+});
+
+test('harness versions order numerically, segment by segment', () => {
+  assert.equal(compareVersions('2.1.335', '2.1.40') > 0, true, '335 is later than 40, unlike string order');
+  assert.equal(compareVersions('0.172.0', '0.168.0') > 0, true);
+  assert.equal(compareVersions('2.1.335', '2.1.335'), 0);
+  assert.equal(compareVersions('2.1', '2.1.0'), 0);
+  assert.equal(compareVersions('2.2.0', '2.10.0') < 0, true);
+  assert.equal(compareVersions('10.0.0', '9.99.99') > 0, true);
+  assert.throws(() => compareVersions('2.1.335-beta', '2.1.335'), { code: 'INVALID_QUALIFICATION' });
+});
+
+// Admission (Task 2): one installation target; each test perturbs a fresh record.
+const target = (over = {}) => ({ harness: 'claude-code', version: '2.1.335', mode: 'interactive', platform: process.platform, relayCommit: COMMIT, configDigest: DIGEST, ...over });
+const record = (routes, over = {}) => qualificationFor({ harness: 'claude-code', version: '2.1.335', routes, ...over });
+const admit = (value, route, over = {}, observations = []) => qualifyBinding(mergeQualification(parseQualification(JSON.stringify(value)), observations), route, target(over));
+const routeIn = (value, event, role = undefined) => value.contract[0].routes.find((r) => r.event === event && (role === undefined || r.role === role));
+const buildIn = (value, event) => value.build[0].routes.find((r) => r.event === event);
+
+test('latency is filled only from a build entry with this relay commit, digest and platform, at most this budget', () => {
+  assert.equal(admit(record([STOP]), STOP).outerMs, 600000);
+  for (const [field, over] of [['relayCommit', { relayCommit: 'c'.repeat(40) }], ['configDigest', { configDigest: 'd'.repeat(64) }], ['platform', { platform: 'darwin-other' }]]) {
+    assert.throws(() => admit(record([STOP]), STOP, over), { code: 'UNQUALIFIED_ROUTE', message: new RegExp(field) }, field);
+  }
+  const larger = record([STOP]); buildIn(larger, 'Stop').outerMs = 900000;
+  assert.throws(() => admit(larger, STOP), { code: 'UNQUALIFIED_ROUTE', message: /no build result.*Stop.*guard.*600000/ }, 'an entry for a larger budget never fills a smaller binding');
+  const lines = (evidence) => { const value = record([STOP]); buildIn(value, 'Stop').latency.evidence = evidence; return value; };
+  assert.equal(admit(lines(['host=host-a outerMs=20000 warm p95 delta 1.0 ms']), STOP).event, 'Stop', 'one passed host line is enough');
+  assert.throws(() => admit(lines(['measured somewhere']), STOP), { code: 'UNQUALIFIED_ROUTE', message: /host=NAME/ });
+  assert.throws(() => admit(lines(['host=host-a p95 ok']), STOP), { code: 'UNQUALIFIED_ROUTE', message: /outerMs=N/ });
+  assert.throws(() => admit(lines(['host=host-a outerMs=900000 ok']), STOP), { code: 'UNQUALIFIED_ROUTE', message: /outerMs=900000.*600000/ });
+});
+
+test('a sibling event\'s latency entry never fills a cell', () => {
+  const value = record([STOP, OBSERVER]);
+  value.build[0].routes = value.build[0].routes.filter((r) => r.event !== 'UserPromptSubmit');
+  value.build[0].routes.push({ ...clone(buildIn(value, 'Stop')), role: 'observer' });
+  assert.throws(() => admit(value, OBSERVER), { code: 'UNQUALIFIED_ROUTE', message: /no build result \(claude-code,UserPromptSubmit,observer,600000\)/ });
+  value.build[0].routes.push({ ...clone(buildIn(value, 'Stop')), event: 'UserPromptSubmit', role: 'guard' });
+  assert.throws(() => admit(value, OBSERVER), { code: 'UNQUALIFIED_ROUTE', message: /no build result/ }, 'nor another role\'s');
+});
+
+test('an uncovered AskUserQuestion case leaves PreToolUse unqualified', () => {
+  const pre = { event: 'PreToolUse', role: 'observer', outerMs: 600000, cases: ['AskUserQuestion', 'other'] };
+  const value = record([pre]);
+  assert.equal(admit(value, pre).event, 'PreToolUse');
+  buildIn(value, 'PreToolUse').cases = ['other'];
+  assert.throws(() => admit(value, pre), { code: 'UNQUALIFIED_ROUTE', message: /latency covers cases \[other\], not AskUserQuestion/ });
+  routeIn(value, 'PreToolUse').cases = ['other'];
+  assert.equal(admit(value, pre).event, 'PreToolUse', 'the binding\'s cases at this version and mode come from its selection cell');
+});
+
+test('in one block a drifted notice is refused, its passing sibling admitted, and an unknown third route carries', () => {
+  const v1 = '2.1.331', v2 = '2.1.335', routes = [NOTICE, OBSERVER, { event: 'SessionEnd', role: 'observer', outerMs: 60000 }];
+  const value = record(routes, { version: v1, at: '2026-11-24T10:00:00Z' });
+  value.contract.push(contractBlock({ harness: 'claude-code', version: v2, routes, at: '2026-12-03T11:36:00Z' }));
+  const latest = value.contract[1];
+  routeIn({ contract: [latest] }, 'SessionStart').liveDelivery = { status: 'drift', at: '2026-12-03T11:25:00Z', evidence: ['notice context missing from the model request'] };
+  routeIn({ contract: [latest] }, 'SessionEnd').liveDelivery = { status: 'unknown', at: '2026-12-03T11:25:00Z', evidence: ['the session ended before the hook started'], owner: 'relay-123abc' };
+  assert.throws(() => admit(value, NOTICE), { code: 'UNQUALIFIED_ROUTE', message: /SessionStart.*liveDelivery drifted at 2\.1\.335 \(2026-12-03T11:25:00Z\): notice context missing from the model request/ });
+  const sibling = admit(value, OBSERVER);
+  assert.deepEqual(sibling.checks.liveDelivery, { status: 'passed', provenance: 'observed', from: { version: v2, at: '2026-12-03T11:36:00Z' } });
+  const third = admit(value, routes[2]);
+  assert.deepEqual(third.checks.liveDelivery, { status: 'passed', provenance: 'carried', from: { version: v1, at: '2026-11-24T10:00:00Z' } });
+  assert.equal(third.checks.decode.provenance, 'observed');
+});
+
+test('a host unknown does not erase a committed passed at the same version', () => {
+  const value = record([OBSERVER]);
+  const rerun = contractBlock({ harness: 'claude-code', version: '2.1.335', routes: [OBSERVER], at: '2026-12-05T00:00:00Z' });
+  rerun.routes[0].decode = { status: 'unknown', at: '2026-12-05T00:00:00Z', evidence: ['the rerun could not start the harness'] };
+  assert.deepEqual(admit(value, OBSERVER, {}, [rerun]).checks.decode, { status: 'passed', provenance: 'observed', from: { version: '2.1.335', at: helpers.AT } });
+  const fixed = contractBlock({ harness: 'claude-code', version: '2.1.335', routes: [OBSERVER], at: '2026-12-06T00:00:00Z' });
+  fixed.routes[0].decode = { status: 'drift', at: '2026-12-06T00:00:00Z', evidence: ['a later conclusive observation replaces it'] };
+  assert.throws(() => admit(value, OBSERVER, {}, [rerun, fixed]), { code: 'UNQUALIFIED_ROUTE', message: /decode drifted at 2\.1\.335/ });
+});
+
+test('passed at V1, drift at V2 in the host store, then an unknown rerun at V2: install at V2 still refuses', () => {
+  const value = record([OBSERVER], { version: '2.1.334' });
+  const drift = contractBlock({ harness: 'claude-code', version: '2.1.335', routes: [OBSERVER], at: '2026-12-04T00:00:00Z' });
+  drift.routes[0].selection = { status: 'drift', at: '2026-12-04T00:00:00Z', evidence: ['an unexpected entry fired for case all'] };
+  const rerun = contractBlock({ harness: 'claude-code', version: '2.1.335', routes: [OBSERVER], at: '2026-12-05T00:00:00Z' });
+  rerun.routes[0].selection = { status: 'unknown', at: '2026-12-05T00:00:00Z', evidence: ['the rerun timed out'] };
+  assert.equal(admit(value, OBSERVER, { version: '2.1.335' }).checks.selection.provenance, 'carried', 'with no observation V2 carries V1');
+  assert.throws(() => admit(value, OBSERVER, { version: '2.1.335' }, [drift, rerun]), { code: 'UNQUALIFIED_ROUTE', message: /selection drifted at 2\.1\.335 \(2026-12-04T00:00:00Z\): an unexpected entry fired/ });
+  assert.throws(() => admit(value, OBSERVER, { version: '2.1.336' }, [drift, rerun]), { code: 'UNQUALIFIED_ROUTE', message: /selection drifted at 2\.1\.335/ }, 'drift reached first on the walk down refuses later versions too');
+});
+
+test('a check with no conclusive observation at or below the installed version refuses as unknown', () => {
+  const value = record([OBSERVER]);
+  routeIn(value, 'UserPromptSubmit').outerFailure = { status: 'unknown', at: helpers.AT, evidence: ['outer failure not probed'], owner: 'relay-123abc' };
+  assert.throws(() => admit(value, OBSERVER), { code: 'UNQUALIFIED_ROUTE', message: /outerFailure is unknown at 2\.1\.335 interactive.*relay-123abc.*outer failure not probed/ });
+  assert.throws(() => admit(record([OBSERVER], { version: '2.1.336' }), OBSERVER), { code: 'UNQUALIFIED_ROUTE', message: /selection is unknown at 2\.1\.335 interactive: no observation at this or an earlier version/ }, 'a later version never carries downward');
+  assert.throws(() => admit(record([OBSERVER]), OBSERVER, { mode: 'print' }), { code: 'UNQUALIFIED_ROUTE', message: /unknown at 2\.1\.335 print/ });
+});
+
+test('a carried retryFlag on a fail-closed Stop route is refused while its other checks carry', () => {
+  const value = record([STOP, OBSERVER], { version: '2.1.334' });
+  assert.throws(() => admit(value, STOP), { code: 'UNQUALIFIED_ROUTE', message: /fail-closed Stop route needs retryFlag passed, observed at 2\.1\.335 interactive; it is carried from 2\.1\.334/ });
+  const carried = admit(value, OBSERVER);
+  assert.equal(carried.checks.decode.provenance, 'carried');
+  const result = qualifyInstall({ harness: 'claude-code', subscribers: { schema: 3, searchPath: [], subscribers: [] }, bindings: [{ event: 'UserPromptSubmit', outerMs: 600000 }],
+    qualification: parseQualification(JSON.stringify(record([{ ...OBSERVER, role: 'registry' }], { version: '2.1.334' }))), target: target() });
+  assert.equal(result.warnings.length, 1);
+  assert.match(result.warnings[0], /^route \(claude-code,UserPromptSubmit,registry,600000\) at claude-code 2\.1\.335 interactive is admitted on carried evidence: selection from 2\.1\.334 \(2026-12-01T00:00:00Z\), decode from 2\.1\.334/);
+});
+
+test('a fail-closed Stop route whose exact-version retryFlag is not-applicable is refused', () => {
+  const value = record([STOP]);
+  routeIn(value, 'Stop').retryFlag = { status: 'not-applicable', at: helpers.AT, evidence: ['the mode cannot show a retry'] };
+  assert.throws(() => admit(value, STOP), { code: 'UNQUALIFIED_ROUTE', message: /fail-closed Stop route needs retryFlag passed, observed at 2\.1\.335 interactive; it is not-applicable/ });
+});
+
+// relay's own failure (a config load failure, say) refuses a Claude Code or Codex Stop whatever
+// role runs on it, so every role on such an event needs the exact-version retry proof.
+test('an observer-only Stop or SubagentStop route needs retryFlag passed at the exact version too', () => {
+  const observer = { ...STOP, role: 'observer' };
+  assert.equal(admit(record([observer]), observer).checks.retryFlag.provenance, 'observed', 'an exact-version passed retryFlag admits');
+  assert.throws(() => admit(record([observer], { version: '2.1.334' }), observer),
+    { code: 'UNQUALIFIED_ROUTE', message: /fail-closed Stop route needs retryFlag passed, observed at 2\.1\.335 interactive; it is carried from 2\.1\.334/ });
+  const notApplicable = record([observer]);
+  routeIn(notApplicable, 'Stop', 'observer').retryFlag = { status: 'not-applicable', at: helpers.AT, evidence: ['the mode cannot show a retry'] };
+  assert.throws(() => admit(notApplicable, observer), { code: 'UNQUALIFIED_ROUTE', message: /fail-closed Stop route needs retryFlag passed.*it is not-applicable/ });
+  const registry = { ...STOP, role: 'registry' };
+  assert.throws(() => admit(record([registry], { version: '2.1.334' }), registry), { code: 'UNQUALIFIED_ROUTE', message: /fail-closed Stop route.*carried from 2\.1\.334/ }, 'a registry writer too');
+  const sub = { event: 'SubagentStop', role: 'observer', outerMs: 600000 };
+  const codex = qualificationFor({ harness: 'codex', version: '0.172.0', routes: [sub] });
+  const merged = mergeQualification(parseQualification(JSON.stringify(codex)), []);
+  assert.throws(() => qualifyBinding(merged, sub, target({ harness: 'codex', version: '0.173.0' })),
+    { code: 'UNQUALIFIED_ROUTE', message: /fail-closed SubagentStop route needs retryFlag passed, observed at 0\.173\.0 interactive; it is carried from 0\.172\.0/ });
+});
+
+test('a notice takes its native context limit from its delivery observation', () => {
+  assert.equal(admit(record([NOTICE]), NOTICE).contextLimit, 10000);
+  assert.throws(() => admit(record([{ ...NOTICE, contextLimit: undefined }]), NOTICE), { code: 'UNQUALIFIED_ROUTE', message: /contextLimit/ });
+  assert.throws(() => admit(record([{ ...NOTICE, contextLimit: 4000 }]), NOTICE), { code: 'UNQUALIFIED_ROUTE', message: /4000.*10000/ });
+  assert.equal(admit(record([OBSERVER]), OBSERVER).contextLimit, null, 'an observer has no context channel');
+});
+
+test('routes qualify independently: missing SubagentStop retry proof leaves Stop qualified', () => {
+  const routes = [{ event: 'Stop', role: 'guard', outerMs: 600000 }, { event: 'SubagentStop', role: 'guard', outerMs: 600000 }];
+  const value = qualificationFor({ harness: 'codex', version: '0.172.0', routes });
+  value.contract[0].routes[1].retryFlag = { status: 'unknown', at: helpers.AT, evidence: ['retry after a refused SubagentStop not probed'], owner: 'relay-123abc' };
+  const codex = target({ harness: 'codex', version: '0.172.0' });
+  const merged = mergeQualification(parseQualification(JSON.stringify(value)), []);
+  assert.equal(qualifyBinding(merged, routes[0], codex).event, 'Stop');
+  assert.throws(() => qualifyBinding(merged, routes[1], codex), { code: 'UNQUALIFIED_ROUTE', message: /SubagentStop.*retryFlag is unknown/ });
+});
