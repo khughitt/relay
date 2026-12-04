@@ -13,3 +13,19 @@ test('budget exhaustion after growth is sticky unknown rather than cached receip
  assert.equal(typeof mod.createReceiptReaders,'function');const readers=mod.createReceiptReaders({home:f.root,maxBytes:statSync(a).size+4});t.after(()=>readers.close());const held=readers.get(a);assert.equal((await held.read()).state,'ok');
  appendFileSync(a,'12345');assert.equal((await held.read()).state,'unknown');assert.equal((await held.read()).state,'unknown');
 });
+test('growth after a read starts still counts against the aggregate reader budget', async t => {
+ const f = tempStore(t);
+ const header = record('session_meta', {});
+ const call = record('response_item', {type:'function_call',call_id:'a',name:'request_user_input'});
+ const a = f.day(['d'], 'a', [header]);
+ const b = f.day(['d'], 'b', [header]);
+ const readers = mod.createReceiptReaders({home:f.root,maxBytes:statSync(a).size + statSync(b).size});
+ t.after(() => readers.close());
+ const reading = readers.get(a);
+ const steady = readers.get(b);
+ const pending = reading.read();
+ appendFileSync(a, call + '\n');
+ assert.equal((await pending).state, 'unknown');
+ assert.equal((await reading.read()).state, 'unknown');
+ assert.equal((await steady.read()).state, 'ok');
+});

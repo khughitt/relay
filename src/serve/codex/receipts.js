@@ -16,21 +16,22 @@ export function createReceiptReaders({home,maxBytes=64*1024*1024,maxReaders=16})
     /** @type {ReturnType<typeof openRolloutRecord>|null} */ let raw=null;
     let charge=0;
     /** @type {Promise<void>|undefined} */ let closing;
+    /** @param {number} size */
+    function reserveSize(size) {
+      const next=Math.max(charge,size);
+      const total=[...readers.values()].reduce((sum,r)=>sum+r.charge,0);
+      if(total-charge+next>maxBytes)return false;
+      charge=next;return true;
+    }
     const reader={get charge(){return charge;},async read(){
       if(!raw)return unknown();
-      try{
-        charge=Math.max(charge,lstatSync(path).size);
-        if([...readers.values()].reduce((sum,r)=>sum+r.charge,0)<=maxBytes){
-          const snapshot=await raw.read();
-          if(raw&&snapshot.state==='ok')return snapshot;
-        }
-      }catch{/* An unreadable rollout supplies no receipt evidence. */}
+      const snapshot=await raw.read();
+      if(raw&&snapshot.state==='ok')return snapshot;
       await reader.close();return unknown();
-    },async close(){if(raw){closing=raw.close();raw=null;}charge=0;await closing;}};
+    },async close(){if(raw){closing=raw.close();raw=null;}await closing;charge=0;}};
     readers.set(path,reader);
     try{
-      charge=lstatSync(path).size;
-      if([...readers.values()].reduce((sum,r)=>sum+r.charge,0)<=maxBytes)raw=openRolloutRecord({path,sessionsDir:join(home,'sessions'),uid:/** @type {number} */ (process.getuid?.())});
+      if(reserveSize(lstatSync(path).size))raw=openRolloutRecord({path,sessionsDir:join(home,'sessions'),uid:/** @type {number} */ (process.getuid?.()),reserveSize});
     }catch{/* Missing or unsafe rollouts remain unknown for this reader. */}
     if(!raw)charge=0;
     return reader;

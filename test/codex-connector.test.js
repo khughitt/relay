@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
+import {writeFile} from 'node:fs/promises';
 import {setTimeout as pause} from 'node:timers/promises';
 import {serverFixture,until,line,waiting} from './helpers/codex-server.js';
 import {blue,owner,params} from './helpers/codex-question.js';
-import {answerMessage} from './helpers/interaction.js';
+import {answerMessage,deferMessage} from './helpers/interaction.js';
 import {toQuestion} from '../src/routes/codex.js';
 import {connectRpc} from '../src/serve/codex/rpc.js';
 const mod=await import('../src/serve/codex/connector.js').catch(e=>{if(e.code==='ERR_MODULE_NOT_FOUND')return {};throw e});
@@ -110,6 +111,67 @@ test('an unloaded thread can still resolve a receipt for a reattached owner with
  await until(() => f.inbox.retained()[0].state === 'consumed');
  assert.equal(f.count('thread/resume'), 1);
  assert.deepEqual(f.inbox.retained()[0].observed, blue);
+});
+test('a reloaded thread can admit a new waiting episode after a released question on the same connection', async t => {
+ const f = await serverFixture(t);
+ const connector = await start(t, f);
+ await until(() => f.inbox.retained().length === 1);
+ const [first] = f.inbox.retained();
+ await f.inbox.defer(first.id, deferMessage(first.question));
+ await f.append(line('response_item',{type:'function_call_output',call_id:'call',output:JSON.stringify(blue)}));
+ f.push({method:'turn/completed',params:{threadId:'thread',turn:{id:'turn',status:'completed'}}});
+ await until(() => f.inbox.retained()[0].route.terminal);
+
+ const handle = f.handler.handle;
+ let loaded = false;
+ let scannedUnloaded = false;
+ f.handler.handle = m => {
+  if (m.method === 'thread/loaded/list' && !loaded) {
+   scannedUnloaded = true;
+   return {data:[],nextCursor:null};
+  }
+  if (m.method === 'thread/resume') {
+   f.push({id:92,method:'item/tool/requestUserInput',params:{...params,turnId:'new-turn',itemId:'new-call'}});
+   return {thread:f.metadata,collaborationMode:{mode:'plan'}};
+  }
+  return handle(m);
+ };
+ await until(() => scannedUnloaded);
+ await connector.idle();
+ await f.append(line('response_item',{type:'function_call',call_id:'new-call',name:'request_user_input'}));
+ loaded = true;
+ await until(() => f.inbox.retained().length === 2);
+ assert.equal(f.inbox.retained()[1].state, 'pending');
+ assert.equal(f.count('initialize'), 1);
+ assert.equal(f.count('thread/resume'), 2);
+});
+test('terminal during provenance wait still settles an exact pathless handed replay', async t => {
+ const f = await serverFixture(t);
+ await writeFile(f.path, '');
+ const question = toQuestion(params, {id:randomUUID(),now:Date.now(),agentId:'codex:thread',cwd:'/repo'});
+ await f.inbox.codexAsk(question, owner);
+ await f.inbox.answer(question.id, answerMessage(question, {values:{q1:{type:'choice',optionIds:['o1']}}}));
+ await f.inbox.codexHanded(question.id, owner);
+ let resumed = false;
+ f.options.provenanceMs = 1000;
+ f.options.connect = async options => {
+  const rpc = await connectRpc(options);
+  const call = rpc.call.bind(rpc);
+  rpc.call = async (method, ...args) => {
+   const result = await call(method, ...args);
+   if (method === 'thread/resume') resumed = true;
+   return result;
+  };
+  return rpc;
+ };
+ await start(t, f);
+ await until(() => resumed);
+ f.push({method:'turn/completed',params:{threadId:'thread',turn:{id:'turn',status:'completed'}}});
+ await until(() => f.inbox.retained()[0].route.terminal);
+ await f.append(line('response_item',{type:'function_call',call_id:'call',name:'request_user_input'})
+  + line('response_item',{type:'function_call_output',call_id:'call',output:JSON.stringify(blue)}));
+ await until(() => f.inbox.retained()[0].state === 'consumed');
+ assert.equal(f.sent.some(m => m.id === 91 && m.result), false);
 });
 test('provenance waits for the earlier call write and expiry stays native',async t=>{
  const f=await serverFixture(t);await import('node:fs/promises').then(fs=>fs.writeFile(f.path,''));await start(t,f);

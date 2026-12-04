@@ -14,8 +14,8 @@ function fail(code){throw Object.assign(new Error(code),{code})}
 const under=(root,path)=>{const r=relative(root,path);return r!==''&&r!=='..'&&!r.startsWith('../')&&!isAbsolute(r)};
 /** @param {import("node:fs").Stats} a @param {import("node:fs").Stats} b */
 const same=(a,b)=>(/** @type {const} */ (['dev','ino','uid','mode'])).every(k=>a[k]===b[k]);
-/** @param {{path:string,sessionsDir:string,uid:number,maxLineBytes?:number,maxReadBytes?:number}} options */
-export function openRolloutRecord({path,sessionsDir,uid,maxLineBytes=1024*1024,maxReadBytes=64*1024*1024}) {
+/** @param {{path:string,sessionsDir:string,uid:number,maxLineBytes?:number,maxReadBytes?:number,reserveSize?:(size:number)=>boolean}} options */
+export function openRolloutRecord({path,sessionsDir,uid,maxLineBytes=1024*1024,maxReadBytes=64*1024*1024,reserveSize=()=>true}) {
  path=resolve(path);sessionsDir=realpathSync(sessionsDir);
  if(!under(sessionsDir,path)||!under(sessionsDir,resolve(realpathSync(dirname(path)),/** @type {string} */ (path.split('/').at(-1)))))fail('path-outside-sessions');
  if(!path.endsWith('.jsonl'))fail('compressed');
@@ -69,7 +69,8 @@ export function openRolloutRecord({path,sessionsDir,uid,maxLineBytes=1024*1024,m
     if(current.isSymbolicLink()||!same(identity,current)||!same(identity,held))return unknown('identity-changed');
     if(held.size<offset||held.size<previousSize)return unknown('shrunk');
     previousSize=held.size;
-    if(Math.max(current.size,held.size)>maxReadBytes)return unknown('read-limit');
+    const size=Math.max(current.size,held.size);
+    if(size>maxReadBytes||!reserveSize(size))return unknown('read-limit');
     while(offset<held.size) {
      const buffer=Buffer.alloc(Math.min(65536,held.size-offset));
      const {bytesRead}=await readAt(fd,buffer,0,buffer.length,offset);
@@ -84,7 +85,8 @@ export function openRolloutRecord({path,sessionsDir,uid,maxLineBytes=1024*1024,m
     if(closed)return unknown('identity-changed');
     const finalPath=await lstat(path);
     if(closed||!same(identity,finalPath)||!same(identity,finalHeld)||Math.min(finalPath.size,finalHeld.size)<offset)return unknown('identity-changed');
-    if(Math.max(finalPath.size,finalHeld.size)>maxReadBytes)return unknown('read-limit');
+    const finalSize=Math.max(finalPath.size,finalHeld.size);
+    if(finalSize>maxReadBytes||!reserveSize(finalSize))return unknown('read-limit');
     return result;
    }catch(caught){const e=/** @type {NodeJS.ErrnoException} */ (caught);return unknown(['line-limit','malformed-line'].includes(e.code??'')?/** @type {string} */ (e.code):'identity-changed')}
  }

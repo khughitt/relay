@@ -41,6 +41,7 @@ export async function openCodexConnector({config,inbox,readSnapshot,processOps,s
   /** @type {Map<string,any>} */ const threads=new Map();
   /** @type {Map<string,any>} */ const statuses=new Map();
   /** @type {Map<string,number>} */ const raced=new Map();
+  /** @type {Set<string>} */ const reconnectThreads=new Set();
   /** @type {Map<string,string>} */ const receiptPaths=new Map();
   /** @type {import('../../types.js').Handle|null} */ let generation=null;
   /** @type {import('./rpc.js').Rpc|null} */ let rpc=null;
@@ -87,7 +88,6 @@ export async function openCodexConnector({config,inbox,readSnapshot,processOps,s
     if(old&&(!isDeepStrictEqual(old.question,message)||!isDeepStrictEqual(old.route.connector,owner))){await release(t,'CODEX_JOIN_RACED');return;}
     await delivery?.admit(p,true);
     if(!old){const r=await inbox.codexAsk(message,owner);if(r.error)throw Error('CODEX_STORE');}
-    else if(!owner.rolloutPath)receiptPaths.set(message.id,t.recordPath);
     await drain(message.id);
   }
   /** @param {string} id */
@@ -186,12 +186,13 @@ export async function openCodexConnector({config,inbox,readSnapshot,processOps,s
     if(statuses.get(id)?.revision===version){const prior=statuses.get(id);statuses.set(id,{status:{type:metadata.status?.type,activeFlags:waiting(metadata.status)?['waitingOnUserInput']:[]},epoch:(prior?.epoch??0)+(waiting(metadata.status)&&!waiting(prior?.status)?1:0),revision:++revision});}
     const observed=statuses.get(id);
     const history=entries().filter(e=>e.route.connector.tuple.threadId===id);
-    if(existing?.discoveryConnection!==connection&&history.length&&!history.some(e=>['pending','answered','handed'].includes(e.state))){
-      const t=existing??{id};t.discoveryConnection=connection;threads.set(id,t);if(waiting(observed.status))raced.set(id,observed.epoch);return;
+    if(reconnectThreads.delete(id)&&history.length&&!history.some(e=>['pending','answered','handed'].includes(e.state))){
+      if(waiting(observed.status))raced.set(id,observed.epoch);
+      return;
     }
     if(!waiting(observed.status)||raced.get(id)===observed.epoch)return;
     const latest=await row(id);if(!latest||!waiting(statuses.get(id)?.status)||statuses.get(id)?.epoch!==observed.epoch)return;
-    const t=existing??{id};Object.assign(t,{discoveryConnection:connection,joining:true,selected:false,subscribed:false,epoch:observed.epoch,cwd:metadata.cwd,request:null,sentId:null});threads.set(id,t);
+    const t=existing??{id};Object.assign(t,{joining:true,selected:false,subscribed:false,epoch:observed.epoch,cwd:metadata.cwd,request:null,sentId:null});threads.set(id,t);
     let resolveReplay=()=>{};const replayed=new Promise(/** @param {(value?:unknown)=>void} resolve */ resolve=>{resolveReplay=resolve});t.replayed=resolveReplay;
     try {
       const resumed=resumeProjection(await rpc?.call('thread/resume',{threadId:id,excludeTurns:true},async()=>{
@@ -205,6 +206,9 @@ export async function openCodexConnector({config,inbox,readSnapshot,processOps,s
       if(known.some((/** @type {any} */ e)=>callId(e.route.connector.tuple)!==callId(t.request.params))){await release(t,'CODEX_JOIN_RACED');return;}
       if(!resumed?.thread?.path||resumed.thread.id!==id||resumed.collaborationMode?.mode!=='plan'){await release(t,'CODEX_JOIN_RACED');return;}
       t.recordPath=resumed.thread.path;t.record=readers.get(t.recordPath);
+      // A terminal can revoke live delivery while provenance is still being written.
+      const saved=known.find(e=>!e.route.connector.rolloutPath&&isDeepStrictEqual(e.route.connector.generationBinding,generation));
+      if(saved)receiptPaths.set(saved.id,t.recordPath);
       t.mode='plan';t.selected=true;await admit(t,t.request);
     } catch {if(!connection?.signal.aborted)await release(t,'CODEX_JOIN_RACED');}
     finally{t.joining=false;t.replayed=null;}
@@ -217,6 +221,7 @@ export async function openCodexConnector({config,inbox,readSnapshot,processOps,s
       ids.push(...result.data);
       if(result.nextCursor===null) {
         const loaded=new Set(ids);
+        for(const id of reconnectThreads)if(!loaded.has(id))reconnectThreads.delete(id);
         for(const id of statuses.keys())if(!loaded.has(id)){
           const t=threads.get(id);
           if(t){retire(t);t.subscribed=false;threads.delete(id);}
@@ -237,7 +242,7 @@ export async function openCodexConnector({config,inbox,readSnapshot,processOps,s
       try {
         const found=await identity(config,processOps);if(!found)throw Error('CODEX_IDENTITY');
         for(const e of entries())if(!isDeepStrictEqual(e.route.connector.generationBinding,found))await inbox.codexGone(e.id,e.route.connector,'replacement');
-        if(!isDeepStrictEqual(generation,found)){threads.clear();statuses.clear();}
+        for(const e of entries())reconnectThreads.add(e.route.connector.tuple.threadId);
         generation=found;
         rpc=await connect({socketPath:config.socket,signal:connection.signal,onMessage:receive,onFailure:()=>connection?.abort()});
         delivery=createRequestDelivery({send:(m,beforeWrite)=>/** @type {import('./rpc.js').Rpc} */ (rpc).send(m,()=>{if(connection?.signal.aborted||!generation||processOps.probe(generation).status!=='alive')throw Error('revoked');beforeWrite();}),onSuperseded:gone});
@@ -250,8 +255,9 @@ export async function openCodexConnector({config,inbox,readSnapshot,processOps,s
       }catch{if(!closed&&!lifetime.signal.aborted)log('CODEX_CONNECTION');}
       finally {
         lifetime.signal.removeEventListener('abort',stop);connection.abort();delivery?.close();await rpc?.close();
-        for(const t of threads.values()){t.abort?.abort();t.selected=false;t.joining=false;t.subscribed=false;t.request=null;t.sentId=null;t.record=null;}
-        await chain;raced.clear();rpc=null;delivery=null;
+        for(const t of threads.values())retire(t);
+        await chain;
+        threads.clear();statuses.clear();raced.clear();reconnectThreads.clear();rpc=null;delivery=null;
       }
       if(!lifetime.signal.aborted)try{await pause(backoff,undefined,{signal:lifetime.signal});backoff=Math.min(30000,backoff*2);}catch{}
     }
