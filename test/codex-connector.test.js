@@ -119,18 +119,25 @@ test('a reloaded thread can admit a new waiting episode after a released questio
  const [first] = f.inbox.retained();
  await f.inbox.defer(first.id, deferMessage(first.question));
  await f.append(line('response_item',{type:'function_call_output',call_id:'call',output:JSON.stringify(blue)}));
+ f.metadata.status = {type:'idle'};
+ f.push({method:'thread/status/changed',params:{threadId:'thread',status:f.metadata.status}});
  f.push({method:'turn/completed',params:{threadId:'thread',turn:{id:'turn',status:'completed'}}});
- await until(() => f.inbox.retained()[0].route.terminal);
+ await until(() => f.inbox.retained()[0].route.terminal && f.count('thread/unsubscribe') === 1);
 
  const handle = f.handler.handle;
  let loaded = false;
  let scannedUnloaded = false;
+ let pendingIdleScan = true;
  f.handler.handle = m => {
   if (m.method === 'thread/loaded/list' && !loaded) {
+   if (pendingIdleScan) {
+    pendingIdleScan = false;
+    return handle(m);
+   }
    scannedUnloaded = true;
    return {data:[],nextCursor:null};
   }
-  if (m.method === 'thread/resume') {
+  if (loaded && m.method === 'thread/resume') {
    f.push({id:92,method:'item/tool/requestUserInput',params:{...params,turnId:'new-turn',itemId:'new-call'}});
    return {thread:f.metadata,collaborationMode:{mode:'plan'}};
   }
@@ -139,6 +146,7 @@ test('a reloaded thread can admit a new waiting episode after a released questio
  await until(() => scannedUnloaded);
  await connector.idle();
  await f.append(line('response_item',{type:'function_call',call_id:'new-call',name:'request_user_input'}));
+ f.metadata.status = waiting;
  loaded = true;
  await until(() => f.inbox.retained().length === 2);
  assert.equal(f.inbox.retained()[1].state, 'pending');
