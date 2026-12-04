@@ -112,6 +112,30 @@ for (const [operation, mutate] of [
     assert.deepEqual((await fs.readdir(p.stateDir)).sort(), ['agents.json', 'agents.lock']);
   });
 }
+for (const [boundary, deadlineExpires] of [['the deadline', true], ['the caller', false]]) {
+  test(`publication stops if the pre-rename ownership check outlasts ${boundary}`, async t => {
+    const p = await tempState(t);
+    const before = v1({});
+    await fs.writeFile(p.agentsPath, before, { mode: 0o600 });
+    let staged = false, checked = false;
+    const io = { ...fs,
+      async writeFile(path, data, options) {
+        await fs.writeFile(path, data, options);
+        if (path.startsWith(`${p.agentsPath}.tmp.`)) staged = true;
+      },
+      async readFile(path, options) {
+        if (path === p.lockPath && staged) checked = true;
+        return fs.readFile(path, options);
+      },
+    };
+    await assert.rejects(applyEvent(event(), { ...localObservation(p), io,
+      deadline: 10, clock: () => deadlineExpires && checked ? 10 : 0,
+      admitCommit: () => deadlineExpires || !checked,
+    }), { code: 'DEADLINE_EXCEEDED' });
+    assert.equal(await fs.readFile(p.agentsPath, 'utf8'), before);
+    assert.deepEqual(await fs.readdir(p.stateDir), ['agents.json']);
+  });
+}
 const row=(id,pid)=>({id,harness:'claude-code',sessionId:id.slice('claude-code:'.length),scope:'session',
   process:{platform:'linux',host:'h',bootId:null,pid,start:'1'},cwd:'/repo',repoRoot:null,remote:null,projectKey:'/repo',project:'repo',state:'idle',updatedAt:0});
 test('a schema-1 registry is refused by reads and left untouched',async t=>{

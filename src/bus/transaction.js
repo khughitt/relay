@@ -173,10 +173,15 @@ async function mutate(opts, event, context, handle, diagnostics) {
     }
     if (!changed) return {snapshot:before,changed:false,reaped,diagnostics};
     const snapshot = validateSnapshot({schema:2,generation:before?.generation ?? opts.uuid(),revision:(before?.revision ?? 0)+1,agents});
-    if (opts.clock() >= opts.deadline) throw relayError('DEADLINE_EXCEEDED','registry mutation deadline exceeded before commit');
-    // A caller that has already reported this publication failed refuses its commit.
-    if (opts.admitCommit && !opts.admitCommit()) throw relayError('DEADLINE_EXCEEDED','registry mutation abandoned by its caller before commit');
-    await writeJsonAtomic(opts.paths.agentsPath,snapshot,{io:opts.io,beforeRename:assertHeld});
+    await writeJsonAtomic(opts.paths.agentsPath, snapshot, {
+      io: opts.io,
+      async beforeRename() {
+        await assertHeld();
+        if (opts.clock() >= opts.deadline) throw relayError('DEADLINE_EXCEEDED','registry mutation deadline exceeded before commit');
+        // A caller that has already reported this publication failed refuses its commit.
+        if (opts.admitCommit && !opts.admitCommit()) throw relayError('DEADLINE_EXCEEDED','registry mutation abandoned by its caller before commit');
+      },
+    });
     return {snapshot,changed:true,reaped,diagnostics};
   },opts);
   if (locked.cleanupError) locked.value.diagnostics.push({code: /** @type {string} */ (locked.cleanupError.code),
