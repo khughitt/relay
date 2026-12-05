@@ -573,6 +573,20 @@ The committed evidence is one schema-2 record per harness in the repository at `
 | Claude Code | 2.1.323, interactive (linux, 16cf7dae) | Stop (observer) | unknown (relay-81fdf1) | passed | passed | unknown (relay-d487c1) | unknown (relay-d487c1) | unknown (relay-d487c1) |
 | Claude Code | 2.1.323, interactive (linux, 16cf7dae) | StopFailure (observer) | unknown (relay-81fdf1) | passed | passed | unknown (relay-d487c1) | n/a | unknown (relay-d487c1) |
 | Claude Code | 2.1.323, interactive (linux, 16cf7dae) | SessionEnd (observer) | unknown (relay-81fdf1) | passed | passed | unknown (relay-d487c1) | n/a | unknown (relay-d487c1) |
+| Codex | 0.174.0, interactive (linux, 8fc96c73) | SessionStart (notice) | unknown (relay-b3dc99) | unknown (relay-b3dc99) | passed | passed | n/a | passed |
+| Codex | 0.174.0, interactive (linux, 8fc96c73) | SessionStart (observer) | unknown (relay-b3dc99) | unknown (relay-b3dc99) | passed | passed | n/a | passed |
+| Codex | 0.174.0, interactive (linux, 8fc96c73) | SubagentStart (observer) | unknown (relay-b3dc99) | unknown (relay-b3dc99) | passed | passed | n/a | passed |
+| Codex | 0.174.0, interactive (linux, 8fc96c73) | UserPromptSubmit (guard) | unknown (relay-b3dc99) | unknown (relay-b3dc99) | passed | passed | n/a | passed |
+| Codex | 0.174.0, interactive (linux, 8fc96c73) | UserPromptSubmit (notice) | unknown (relay-b3dc99) | unknown (relay-b3dc99) | passed | passed | n/a | passed |
+| Codex | 0.174.0, interactive (linux, 8fc96c73) | UserPromptSubmit (observer) | unknown (relay-b3dc99) | unknown (relay-b3dc99) | passed | passed | n/a | passed |
+| Codex | 0.174.0, interactive (linux, 8fc96c73) | PreToolUse (guard) | unknown (relay-b3dc99) | unknown (relay-b3dc99) | passed | passed | n/a | passed |
+| Codex | 0.174.0, interactive (linux, 8fc96c73) | PreToolUse (observer) | unknown (relay-b3dc99) | unknown (relay-b3dc99) | passed | passed | n/a | passed |
+| Codex | 0.174.0, interactive (linux, 8fc96c73) | PermissionRequest (observer) | unknown (relay-b3dc99) | unknown (relay-b3dc99) | passed | passed | n/a | passed |
+| Codex | 0.174.0, interactive (linux, 8fc96c73) | Stop (guard) | unknown (relay-b3dc99) | unknown (relay-b3dc99) | passed | passed | passed | passed |
+| Codex | 0.174.0, interactive (linux, 8fc96c73) | Stop (observer) | unknown (relay-b3dc99) | unknown (relay-b3dc99) | passed | passed | passed | passed |
+| Codex | 0.174.0, interactive (linux, 8fc96c73) | SubagentStop (guard) | unknown (relay-b3dc99) | unknown (relay-b3dc99) | passed | passed | passed | passed |
+| Codex | 0.174.0, interactive (linux, 8fc96c73) | SubagentStop (observer) | unknown (relay-b3dc99) | unknown (relay-b3dc99) | passed | passed | passed | passed |
+| Codex | 0.174.0, interactive (linux, 8fc96c73) | SessionEnd (observer) | unknown (relay-b3dc99) | unknown (relay-b3dc99) | passed | passed | n/a | unknown (relay-45e2e6) |
 | Codex | 0.172.0, interactive (linux, b66a180a) | SessionStart (observer) | unknown (relay-b3dc99) | passed | passed | passed | n/a | drift (relay-e200ec) |
 | Codex | 0.172.0, interactive (linux, b66a180a) | SubagentStart (observer) | unknown (relay-b3dc99) | passed | passed | passed | n/a | drift (relay-e200ec) |
 | Codex | 0.172.0, interactive (linux, b66a180a) | UserPromptSubmit (observer) | unknown (relay-b3dc99) | passed | passed | passed | n/a | drift (relay-e200ec) |
@@ -618,6 +632,13 @@ The committed evidence is one schema-2 record per harness in the repository at `
 | Claude Code | `16cf7dae`, no composition (linux) | Stop (observer), 600 s | none | passed | passed | unavailable (relay-d487c1) | unknown (tasks-e67608) |
 | Claude Code | `16cf7dae`, no composition (linux) | StopFailure (observer), 600 s | none | passed | passed | unknown (relay-d487c1) | unknown (hq-a83688) |
 | Claude Code | `16cf7dae`, no composition (linux) | SessionEnd (observer), 60 s | none | passed | passed | unknown (relay-d487c1) | unknown (hq-a83688) |
+| Codex | `8fc96c73`, no composition (linux) | SessionStart (observer), 600 s | none | passed | passed | unknown (relay-2da1aa) | unknown (hq-2e7bf4) |
+| Codex | `8fc96c73`, no composition (linux) | SubagentStart (observer), 600 s | none | passed | passed | unknown (relay-2da1aa) | unknown (hq-fe88ef) |
+| Codex | `8fc96c73`, no composition (linux) | UserPromptSubmit (observer), 600 s | none | passed | passed | unknown (relay-2da1aa) | unknown (hq-fe88ef) |
+| Codex | `8fc96c73`, no composition (linux) | PreToolUse (observer), 600 s | none | passed | passed | unknown (relay-2da1aa) | unknown (hq-fe88ef) |
+| Codex | `8fc96c73`, no composition (linux) | PermissionRequest (observer), 600 s | none | passed | passed | unknown (relay-2da1aa) | unknown (hq-fe88ef) |
+| Codex | `8fc96c73`, no composition (linux) | Stop (observer), 600 s | none | passed | passed | unknown (relay-2da1aa) | unknown (hq-fe88ef) |
+| Codex | `8fc96c73`, no composition (linux) | SubagentStop (observer), 600 s | none | passed | passed | unknown (relay-2da1aa) | unknown (hq-fe88ef) |
 | Codex | `0cfaaa42`, no composition (linux) | SessionStart (observer), 600 s | none | passed | unsupported (relay-e200ec) | unknown (relay-2da1aa) | unknown (hq-a83688) |
 | Codex | `0cfaaa42`, no composition (linux) | SubagentStart (observer), 600 s | none | passed | unsupported (relay-e200ec) | unknown (relay-2da1aa) | unknown (hq-a83688) |
 | Codex | `0cfaaa42`, no composition (linux) | UserPromptSubmit (observer), 600 s | none | passed | unsupported (relay-e200ec) | unknown (relay-2da1aa) | unknown (hq-a83688) |

@@ -2954,6 +2954,252 @@
       "harness": "codex",
       "build": [
         {
+          "relayCommit": "8fc96c7397d4f70770ef3167ae762bed082aa392",
+          "configDigest": null,
+          "platform": "linux",
+          "note": "relay-2205db attachment codex-post-fix-verdicts.json, attempt 0.174.0-interactive-20261205T112540Z-b945a3: Codex 0.174.0 interactive (host-a), relay delivery probes on the default hook budgets and outer-timeout on a 3 s harness budget. The seven observer routes ran in the delivery probe. The outer probes exercised hanging subscribers per event, with guards or a notice on some events. No installed composition was measured.",
+          "routes": [
+            {
+              "event": "SessionStart",
+              "role": "observer",
+              "outerMs": 600000,
+              "cases": [],
+              "failure": {
+                "status": "passed",
+                "evidence": [
+                  "Fixture failure replies in tests/dispatch.test.js and tests/stop-recovery.test.js at 8fc96c7397d4f70770ef3167ae762bed082aa392 (relay-2205db)."
+                ]
+              },
+              "cleanup": {
+                "status": "passed",
+                "evidence": [
+                  "relay-2205db attachment codex-post-fix-verdicts.json, attempt 0.174.0-interactive-20261205T112540Z-b945a3: the delivery observer for SessionStart ran and the probe cleanup reported zero surviving processes and clean relay reap.",
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-timeout SessionStart passed: longest 2653 ms (bound 5000 ms), 0 survivors, 0 reap incidents",
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-kill SessionStart passed: longest 890 ms (bound 3000 ms), 0 survivors, 0 reap incidents"
+                ]
+              },
+              "latency": {
+                "status": "unknown",
+                "evidence": [
+                  "The contract and cleanup probes did not measure route latency."
+                ],
+                "owner": "relay-2da1aa"
+              },
+              "policyEquivalence": {
+                "status": "unknown",
+                "evidence": [
+                  "The synthetic probe composition did not replay owner policy commands."
+                ],
+                "owner": "hq-2e7bf4"
+              }
+            },
+            {
+              "event": "SubagentStart",
+              "role": "observer",
+              "outerMs": 600000,
+              "cases": [],
+              "failure": {
+                "status": "passed",
+                "evidence": [
+                  "Fixture failure replies in tests/dispatch.test.js and tests/stop-recovery.test.js at 8fc96c7397d4f70770ef3167ae762bed082aa392 (relay-2205db)."
+                ]
+              },
+              "cleanup": {
+                "status": "passed",
+                "evidence": [
+                  "relay-2205db attachment codex-post-fix-verdicts.json, attempt 0.174.0-interactive-20261205T112540Z-b945a3: the delivery observer for SubagentStart ran and the probe cleanup reported zero surviving processes and clean relay reap.",
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-timeout SubagentStart passed: longest 2684 ms (bound 5000 ms), 0 survivors, 0 reap incidents",
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-kill SubagentStart passed: longest 1006 ms (bound 3000 ms), 0 survivors, 0 reap incidents"
+                ]
+              },
+              "latency": {
+                "status": "unknown",
+                "evidence": [
+                  "The contract and cleanup probes did not measure route latency."
+                ],
+                "owner": "relay-2da1aa"
+              },
+              "policyEquivalence": {
+                "status": "unknown",
+                "evidence": [
+                  "The synthetic probe composition did not replay owner policy commands."
+                ],
+                "owner": "hq-fe88ef"
+              }
+            },
+            {
+              "event": "UserPromptSubmit",
+              "role": "observer",
+              "outerMs": 600000,
+              "cases": [],
+              "failure": {
+                "status": "passed",
+                "evidence": [
+                  "Fixture failure replies in tests/dispatch.test.js and tests/stop-recovery.test.js at 8fc96c7397d4f70770ef3167ae762bed082aa392 (relay-2205db)."
+                ]
+              },
+              "cleanup": {
+                "status": "passed",
+                "evidence": [
+                  "relay-2205db attachment codex-post-fix-verdicts.json, attempt 0.174.0-interactive-20261205T112540Z-b945a3: the delivery observer for UserPromptSubmit ran and the probe cleanup reported zero surviving processes and clean relay reap.",
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-timeout UserPromptSubmit passed: longest 2641 ms (bound 5000 ms), 0 survivors, 0 reap incidents",
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-kill UserPromptSubmit passed: longest 993 ms (bound 3000 ms), 0 survivors, 0 reap incidents"
+                ]
+              },
+              "latency": {
+                "status": "unknown",
+                "evidence": [
+                  "The contract and cleanup probes did not measure route latency."
+                ],
+                "owner": "relay-2da1aa"
+              },
+              "policyEquivalence": {
+                "status": "unknown",
+                "evidence": [
+                  "The synthetic probe composition did not replay owner policy commands."
+                ],
+                "owner": "hq-fe88ef"
+              }
+            },
+            {
+              "event": "PreToolUse",
+              "role": "observer",
+              "outerMs": 600000,
+              "cases": [],
+              "failure": {
+                "status": "passed",
+                "evidence": [
+                  "Fixture failure replies in tests/dispatch.test.js and tests/stop-recovery.test.js at 8fc96c7397d4f70770ef3167ae762bed082aa392 (relay-2205db)."
+                ]
+              },
+              "cleanup": {
+                "status": "passed",
+                "evidence": [
+                  "relay-2205db attachment codex-post-fix-verdicts.json, attempt 0.174.0-interactive-20261205T112540Z-b945a3: the delivery observer for PreToolUse ran and the probe cleanup reported zero surviving processes and clean relay reap.",
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-timeout PreToolUse passed: longest 2650 ms (bound 5000 ms), 0 survivors, 0 reap incidents",
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-kill PreToolUse passed: longest 901 ms (bound 3000 ms), 0 survivors, 0 reap incidents"
+                ]
+              },
+              "latency": {
+                "status": "unknown",
+                "evidence": [
+                  "The contract and cleanup probes did not measure route latency."
+                ],
+                "owner": "relay-2da1aa"
+              },
+              "policyEquivalence": {
+                "status": "unknown",
+                "evidence": [
+                  "The synthetic probe composition did not replay owner policy commands."
+                ],
+                "owner": "hq-fe88ef"
+              }
+            },
+            {
+              "event": "PermissionRequest",
+              "role": "observer",
+              "outerMs": 600000,
+              "cases": [],
+              "failure": {
+                "status": "passed",
+                "evidence": [
+                  "Fixture failure replies in tests/dispatch.test.js and tests/stop-recovery.test.js at 8fc96c7397d4f70770ef3167ae762bed082aa392 (relay-2205db)."
+                ]
+              },
+              "cleanup": {
+                "status": "passed",
+                "evidence": [
+                  "relay-2205db attachment codex-post-fix-verdicts.json, attempt 0.174.0-interactive-20261205T112540Z-b945a3: the delivery observer for PermissionRequest ran and the probe cleanup reported zero surviving processes and clean relay reap.",
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-timeout PermissionRequest passed: longest 2388 ms (bound 5000 ms), 0 survivors, 0 reap incidents",
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-kill PermissionRequest passed: longest 901 ms (bound 3000 ms), 0 survivors, 0 reap incidents"
+                ]
+              },
+              "latency": {
+                "status": "unknown",
+                "evidence": [
+                  "The contract and cleanup probes did not measure route latency."
+                ],
+                "owner": "relay-2da1aa"
+              },
+              "policyEquivalence": {
+                "status": "unknown",
+                "evidence": [
+                  "The synthetic probe composition did not replay owner policy commands."
+                ],
+                "owner": "hq-fe88ef"
+              }
+            },
+            {
+              "event": "Stop",
+              "role": "observer",
+              "outerMs": 600000,
+              "cases": [],
+              "failure": {
+                "status": "passed",
+                "evidence": [
+                  "Fixture failure replies in tests/dispatch.test.js and tests/stop-recovery.test.js at 8fc96c7397d4f70770ef3167ae762bed082aa392 (relay-2205db)."
+                ]
+              },
+              "cleanup": {
+                "status": "passed",
+                "evidence": [
+                  "relay-2205db attachment codex-post-fix-verdicts.json, attempt 0.174.0-interactive-20261205T112540Z-b945a3: the delivery observer for Stop ran and the probe cleanup reported zero surviving processes and clean relay reap.",
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-timeout Stop passed: longest 2684 ms (bound 5000 ms), 0 survivors, 0 reap incidents",
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-kill Stop passed: longest 1006 ms (bound 3000 ms), 0 survivors, 0 reap incidents"
+                ]
+              },
+              "latency": {
+                "status": "unknown",
+                "evidence": [
+                  "The contract and cleanup probes did not measure route latency."
+                ],
+                "owner": "relay-2da1aa"
+              },
+              "policyEquivalence": {
+                "status": "unknown",
+                "evidence": [
+                  "The synthetic probe composition did not replay owner policy commands."
+                ],
+                "owner": "hq-fe88ef"
+              }
+            },
+            {
+              "event": "SubagentStop",
+              "role": "observer",
+              "outerMs": 600000,
+              "cases": [],
+              "failure": {
+                "status": "passed",
+                "evidence": [
+                  "Fixture failure replies in tests/dispatch.test.js and tests/stop-recovery.test.js at 8fc96c7397d4f70770ef3167ae762bed082aa392 (relay-2205db)."
+                ]
+              },
+              "cleanup": {
+                "status": "passed",
+                "evidence": [
+                  "relay-2205db attachment codex-post-fix-verdicts.json, attempt 0.174.0-interactive-20261205T112540Z-b945a3: the delivery observer for SubagentStop ran and the probe cleanup reported zero surviving processes and clean relay reap.",
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-timeout SubagentStop passed: longest 2652 ms (bound 5000 ms), 0 survivors, 0 reap incidents",
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-kill SubagentStop passed: longest 874 ms (bound 3000 ms), 0 survivors, 0 reap incidents"
+                ]
+              },
+              "latency": {
+                "status": "unknown",
+                "evidence": [
+                  "The contract and cleanup probes did not measure route latency."
+                ],
+                "owner": "relay-2da1aa"
+              },
+              "policyEquivalence": {
+                "status": "unknown",
+                "evidence": [
+                  "The synthetic probe composition did not replay owner policy commands."
+                ],
+                "owner": "hq-fe88ef"
+              }
+            }
+          ]
+        },
+        {
           "relayCommit": "0cfaaa429709ecf2d20f3e4de79fbe45c7381908",
           "configDigest": null,
           "platform": "linux",
@@ -3505,6 +3751,740 @@
         }
       ],
       "contract": [
+        {
+          "version": "0.174.0",
+          "sessionMode": "interactive",
+          "platform": "linux",
+          "relayCommit": "8fc96c7397d4f70770ef3167ae762bed082aa392",
+          "note": "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): routes and default selection programs, decode --live over 0 manifest sets, live probes delivery, stop-retry, outer-timeout, outer-kill",
+          "routes": [
+            {
+              "event": "SessionStart",
+              "role": "notice",
+              "cases": [],
+              "contextLimit": 10000,
+              "selection": {
+                "status": "unknown",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): no codex routes program exists to observe selection"
+                ],
+                "owner": "relay-b3dc99"
+              },
+              "decode": {
+                "status": "unknown",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): no codex routes program records live payloads to decode"
+                ],
+                "owner": "relay-b3dc99"
+              },
+              "nativeReply": {
+                "status": "passed",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "native reply: contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): delivery context SessionStart passed: 10000 characters (10000 UTF-8 bytes) intact in 5 of 6 model requests"
+                ]
+              },
+              "liveDelivery": {
+                "status": "passed",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): delivery context SessionStart passed: 10000 characters (10000 UTF-8 bytes) intact in 5 of 6 model requests"
+                ]
+              },
+              "retryFlag": {
+                "status": "not-applicable",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": []
+              },
+              "outerFailure": {
+                "status": "passed",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-timeout SessionStart passed: longest 2653 ms (bound 5000 ms), 0 survivors, 0 reap incidents",
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-timeout proceeds: the guarded tool call ran",
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-kill SessionStart passed: longest 890 ms (bound 3000 ms), 0 survivors, 0 reap incidents",
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-kill proceeds: the guarded tool call ran"
+                ]
+              }
+            },
+            {
+              "event": "SessionStart",
+              "role": "observer",
+              "cases": [],
+              "contextLimit": null,
+              "selection": {
+                "status": "unknown",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): no codex routes program exists to observe selection"
+                ],
+                "owner": "relay-b3dc99"
+              },
+              "decode": {
+                "status": "unknown",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): no codex routes program records live payloads to decode"
+                ],
+                "owner": "relay-b3dc99"
+              },
+              "nativeReply": {
+                "status": "passed",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "native reply: contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): delivery observers received session-start"
+                ]
+              },
+              "liveDelivery": {
+                "status": "passed",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): delivery observers received session-start"
+                ]
+              },
+              "retryFlag": {
+                "status": "not-applicable",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": []
+              },
+              "outerFailure": {
+                "status": "passed",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-timeout SessionStart passed: longest 2653 ms (bound 5000 ms), 0 survivors, 0 reap incidents",
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-timeout proceeds: the guarded tool call ran",
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-kill SessionStart passed: longest 890 ms (bound 3000 ms), 0 survivors, 0 reap incidents",
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-kill proceeds: the guarded tool call ran"
+                ]
+              }
+            },
+            {
+              "event": "SubagentStart",
+              "role": "observer",
+              "cases": [],
+              "contextLimit": null,
+              "selection": {
+                "status": "unknown",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): no codex routes program exists to observe selection"
+                ],
+                "owner": "relay-b3dc99"
+              },
+              "decode": {
+                "status": "unknown",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): no codex routes program records live payloads to decode"
+                ],
+                "owner": "relay-b3dc99"
+              },
+              "nativeReply": {
+                "status": "passed",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "native reply: contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): delivery observers received child-start"
+                ]
+              },
+              "liveDelivery": {
+                "status": "passed",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): delivery observers received child-start"
+                ]
+              },
+              "retryFlag": {
+                "status": "not-applicable",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": []
+              },
+              "outerFailure": {
+                "status": "passed",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-timeout SubagentStart passed: longest 2684 ms (bound 5000 ms), 0 survivors, 0 reap incidents",
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-timeout proceeds: the guarded tool call ran",
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-kill SubagentStart passed: longest 1006 ms (bound 3000 ms), 0 survivors, 0 reap incidents",
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-kill proceeds: the guarded tool call ran"
+                ]
+              }
+            },
+            {
+              "event": "UserPromptSubmit",
+              "role": "guard",
+              "cases": [],
+              "contextLimit": 10000,
+              "selection": {
+                "status": "unknown",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): no codex routes program exists to observe selection"
+                ],
+                "owner": "relay-b3dc99"
+              },
+              "decode": {
+                "status": "unknown",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): no codex routes program records live payloads to decode"
+                ],
+                "owner": "relay-b3dc99"
+              },
+              "nativeReply": {
+                "status": "passed",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "native reply: contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): delivery context UserPromptSubmit passed: 10000 characters (10000 UTF-8 bytes) intact in 6 of 6 model requests",
+                  "native reply: contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): delivery prompt blocked passed: guard saw the prompt; it reached 0 model requests"
+                ]
+              },
+              "liveDelivery": {
+                "status": "passed",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): delivery context UserPromptSubmit passed: 10000 characters (10000 UTF-8 bytes) intact in 6 of 6 model requests",
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): delivery prompt blocked passed: guard saw the prompt; it reached 0 model requests"
+                ]
+              },
+              "retryFlag": {
+                "status": "not-applicable",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": []
+              },
+              "outerFailure": {
+                "status": "passed",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-timeout UserPromptSubmit passed: longest 2641 ms (bound 5000 ms), 0 survivors, 0 reap incidents",
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-timeout proceeds: the guarded tool call ran",
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-kill UserPromptSubmit passed: longest 993 ms (bound 3000 ms), 0 survivors, 0 reap incidents",
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-kill proceeds: the guarded tool call ran"
+                ]
+              }
+            },
+            {
+              "event": "UserPromptSubmit",
+              "role": "notice",
+              "cases": [],
+              "contextLimit": 10000,
+              "selection": {
+                "status": "unknown",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): no codex routes program exists to observe selection"
+                ],
+                "owner": "relay-b3dc99"
+              },
+              "decode": {
+                "status": "unknown",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): no codex routes program records live payloads to decode"
+                ],
+                "owner": "relay-b3dc99"
+              },
+              "nativeReply": {
+                "status": "passed",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "native reply: contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): delivery context UserPromptSubmit passed: 10000 characters (10000 UTF-8 bytes) intact in 6 of 6 model requests"
+                ]
+              },
+              "liveDelivery": {
+                "status": "passed",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): delivery context UserPromptSubmit passed: 10000 characters (10000 UTF-8 bytes) intact in 6 of 6 model requests"
+                ]
+              },
+              "retryFlag": {
+                "status": "not-applicable",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": []
+              },
+              "outerFailure": {
+                "status": "passed",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-timeout UserPromptSubmit passed: longest 2641 ms (bound 5000 ms), 0 survivors, 0 reap incidents",
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-timeout proceeds: the guarded tool call ran",
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-kill UserPromptSubmit passed: longest 993 ms (bound 3000 ms), 0 survivors, 0 reap incidents",
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-kill proceeds: the guarded tool call ran"
+                ]
+              }
+            },
+            {
+              "event": "UserPromptSubmit",
+              "role": "observer",
+              "cases": [],
+              "contextLimit": null,
+              "selection": {
+                "status": "unknown",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): no codex routes program exists to observe selection"
+                ],
+                "owner": "relay-b3dc99"
+              },
+              "decode": {
+                "status": "unknown",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): no codex routes program records live payloads to decode"
+                ],
+                "owner": "relay-b3dc99"
+              },
+              "nativeReply": {
+                "status": "passed",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "native reply: contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): delivery observers received prompt"
+                ]
+              },
+              "liveDelivery": {
+                "status": "passed",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): delivery observers received prompt"
+                ]
+              },
+              "retryFlag": {
+                "status": "not-applicable",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": []
+              },
+              "outerFailure": {
+                "status": "passed",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-timeout UserPromptSubmit passed: longest 2641 ms (bound 5000 ms), 0 survivors, 0 reap incidents",
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-timeout proceeds: the guarded tool call ran",
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-kill UserPromptSubmit passed: longest 993 ms (bound 3000 ms), 0 survivors, 0 reap incidents",
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-kill proceeds: the guarded tool call ran"
+                ]
+              }
+            },
+            {
+              "event": "PreToolUse",
+              "role": "guard",
+              "cases": [],
+              "contextLimit": null,
+              "selection": {
+                "status": "unknown",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): no codex routes program exists to observe selection"
+                ],
+                "owner": "relay-b3dc99"
+              },
+              "decode": {
+                "status": "unknown",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): no codex routes program records live payloads to decode"
+                ],
+                "owner": "relay-b3dc99"
+              },
+              "nativeReply": {
+                "status": "passed",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "native reply: contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): delivery tool allowed passed: allowme-242b053858b9.txt exists in the work directory",
+                  "native reply: contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): delivery tool denied passed: the denied command did not run; the deny reason reached 3 model requests"
+                ]
+              },
+              "liveDelivery": {
+                "status": "passed",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): delivery tool allowed passed: allowme-242b053858b9.txt exists in the work directory",
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): delivery tool denied passed: the denied command did not run; the deny reason reached 3 model requests"
+                ]
+              },
+              "retryFlag": {
+                "status": "not-applicable",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": []
+              },
+              "outerFailure": {
+                "status": "passed",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-timeout PreToolUse passed: longest 2650 ms (bound 5000 ms), 0 survivors, 0 reap incidents",
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-timeout proceeds: the guarded tool call ran",
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-kill PreToolUse passed: longest 901 ms (bound 3000 ms), 0 survivors, 0 reap incidents",
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-kill proceeds: the guarded tool call ran"
+                ]
+              }
+            },
+            {
+              "event": "PreToolUse",
+              "role": "observer",
+              "cases": [],
+              "contextLimit": null,
+              "selection": {
+                "status": "unknown",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): no codex routes program exists to observe selection"
+                ],
+                "owner": "relay-b3dc99"
+              },
+              "decode": {
+                "status": "unknown",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): no codex routes program records live payloads to decode"
+                ],
+                "owner": "relay-b3dc99"
+              },
+              "nativeReply": {
+                "status": "passed",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "native reply: contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): delivery observers received before-tool"
+                ]
+              },
+              "liveDelivery": {
+                "status": "passed",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): delivery observers received before-tool"
+                ]
+              },
+              "retryFlag": {
+                "status": "not-applicable",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": []
+              },
+              "outerFailure": {
+                "status": "passed",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-timeout PreToolUse passed: longest 2650 ms (bound 5000 ms), 0 survivors, 0 reap incidents",
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-timeout proceeds: the guarded tool call ran",
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-kill PreToolUse passed: longest 901 ms (bound 3000 ms), 0 survivors, 0 reap incidents",
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-kill proceeds: the guarded tool call ran"
+                ]
+              }
+            },
+            {
+              "event": "PermissionRequest",
+              "role": "observer",
+              "cases": [],
+              "contextLimit": null,
+              "selection": {
+                "status": "unknown",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): no codex routes program exists to observe selection"
+                ],
+                "owner": "relay-b3dc99"
+              },
+              "decode": {
+                "status": "unknown",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): no codex routes program records live payloads to decode"
+                ],
+                "owner": "relay-b3dc99"
+              },
+              "nativeReply": {
+                "status": "passed",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "native reply: contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): delivery observers received needs-approval"
+                ]
+              },
+              "liveDelivery": {
+                "status": "passed",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): delivery observers received needs-approval"
+                ]
+              },
+              "retryFlag": {
+                "status": "not-applicable",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": []
+              },
+              "outerFailure": {
+                "status": "passed",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-timeout PermissionRequest passed: longest 2388 ms (bound 5000 ms), 0 survivors, 0 reap incidents",
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-timeout proceeds: the guarded tool call ran",
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-kill PermissionRequest passed: longest 901 ms (bound 3000 ms), 0 survivors, 0 reap incidents",
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-kill proceeds: the guarded tool call ran"
+                ]
+              }
+            },
+            {
+              "event": "Stop",
+              "role": "guard",
+              "cases": [],
+              "contextLimit": null,
+              "selection": {
+                "status": "unknown",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): no codex routes program exists to observe selection"
+                ],
+                "owner": "relay-b3dc99"
+              },
+              "decode": {
+                "status": "unknown",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): no codex routes program records live payloads to decode"
+                ],
+                "owner": "relay-b3dc99"
+              },
+              "nativeReply": {
+                "status": "passed",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "native reply: contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): stop-retry retry Stop passed: stop_hook_active [false,true,false,true] (want [false,true,false,true]); the refusal reached 4 model requests"
+                ]
+              },
+              "liveDelivery": {
+                "status": "passed",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): stop-retry retry Stop passed: stop_hook_active [false,true,false,true] (want [false,true,false,true]); the refusal reached 4 model requests"
+                ]
+              },
+              "retryFlag": {
+                "status": "passed",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): stop-retry retry Stop passed: stop_hook_active [false,true,false,true] (want [false,true,false,true]); the refusal reached 4 model requests"
+                ]
+              },
+              "outerFailure": {
+                "status": "passed",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-timeout Stop passed: longest 2684 ms (bound 5000 ms), 0 survivors, 0 reap incidents",
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-timeout proceeds: the guarded tool call ran",
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-kill Stop passed: longest 1006 ms (bound 3000 ms), 0 survivors, 0 reap incidents",
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-kill proceeds: the guarded tool call ran"
+                ]
+              }
+            },
+            {
+              "event": "Stop",
+              "role": "observer",
+              "cases": [],
+              "contextLimit": null,
+              "selection": {
+                "status": "unknown",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): no codex routes program exists to observe selection"
+                ],
+                "owner": "relay-b3dc99"
+              },
+              "decode": {
+                "status": "unknown",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): no codex routes program records live payloads to decode"
+                ],
+                "owner": "relay-b3dc99"
+              },
+              "nativeReply": {
+                "status": "passed",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "native reply: contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): delivery observers received turn-end"
+                ]
+              },
+              "liveDelivery": {
+                "status": "passed",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): delivery observers received turn-end"
+                ]
+              },
+              "retryFlag": {
+                "status": "passed",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): stop-retry retry Stop passed: stop_hook_active [false,true,false,true] (want [false,true,false,true]); the refusal reached 4 model requests"
+                ]
+              },
+              "outerFailure": {
+                "status": "passed",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-timeout Stop passed: longest 2684 ms (bound 5000 ms), 0 survivors, 0 reap incidents",
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-timeout proceeds: the guarded tool call ran",
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-kill Stop passed: longest 1006 ms (bound 3000 ms), 0 survivors, 0 reap incidents",
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-kill proceeds: the guarded tool call ran"
+                ]
+              }
+            },
+            {
+              "event": "SubagentStop",
+              "role": "guard",
+              "cases": [],
+              "contextLimit": null,
+              "selection": {
+                "status": "unknown",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): no codex routes program exists to observe selection"
+                ],
+                "owner": "relay-b3dc99"
+              },
+              "decode": {
+                "status": "unknown",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): no codex routes program records live payloads to decode"
+                ],
+                "owner": "relay-b3dc99"
+              },
+              "nativeReply": {
+                "status": "passed",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "native reply: contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): stop-retry retry SubagentStop passed: stop_hook_active [false,true] (want [false,true]); the refusal reached 1 model requests"
+                ]
+              },
+              "liveDelivery": {
+                "status": "passed",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): stop-retry retry SubagentStop passed: stop_hook_active [false,true] (want [false,true]); the refusal reached 1 model requests"
+                ]
+              },
+              "retryFlag": {
+                "status": "passed",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): stop-retry retry SubagentStop passed: stop_hook_active [false,true] (want [false,true]); the refusal reached 1 model requests"
+                ]
+              },
+              "outerFailure": {
+                "status": "passed",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-timeout SubagentStop passed: longest 2652 ms (bound 5000 ms), 0 survivors, 0 reap incidents",
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-timeout proceeds: the guarded tool call ran",
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-kill SubagentStop passed: longest 874 ms (bound 3000 ms), 0 survivors, 0 reap incidents",
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-kill proceeds: the guarded tool call ran"
+                ]
+              }
+            },
+            {
+              "event": "SubagentStop",
+              "role": "observer",
+              "cases": [],
+              "contextLimit": null,
+              "selection": {
+                "status": "unknown",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): no codex routes program exists to observe selection"
+                ],
+                "owner": "relay-b3dc99"
+              },
+              "decode": {
+                "status": "unknown",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): no codex routes program records live payloads to decode"
+                ],
+                "owner": "relay-b3dc99"
+              },
+              "nativeReply": {
+                "status": "passed",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "native reply: contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): delivery observers received child-stop"
+                ]
+              },
+              "liveDelivery": {
+                "status": "passed",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): delivery observers received child-stop"
+                ]
+              },
+              "retryFlag": {
+                "status": "passed",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): stop-retry retry SubagentStop passed: stop_hook_active [false,true] (want [false,true]); the refusal reached 1 model requests"
+                ]
+              },
+              "outerFailure": {
+                "status": "passed",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-timeout SubagentStop passed: longest 2652 ms (bound 5000 ms), 0 survivors, 0 reap incidents",
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-timeout proceeds: the guarded tool call ran",
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-kill SubagentStop passed: longest 874 ms (bound 3000 ms), 0 survivors, 0 reap incidents",
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-kill proceeds: the guarded tool call ran"
+                ]
+              }
+            },
+            {
+              "event": "SessionEnd",
+              "role": "observer",
+              "cases": [],
+              "contextLimit": null,
+              "selection": {
+                "status": "unknown",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): no codex routes program exists to observe selection"
+                ],
+                "owner": "relay-b3dc99"
+              },
+              "decode": {
+                "status": "unknown",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): no codex routes program records live payloads to decode"
+                ],
+                "owner": "relay-b3dc99"
+              },
+              "nativeReply": {
+                "status": "passed",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "native reply: contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): delivery observers received session-end"
+                ]
+              },
+              "liveDelivery": {
+                "status": "passed",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): delivery observers received session-end"
+                ]
+              },
+              "retryFlag": {
+                "status": "not-applicable",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": []
+              },
+              "outerFailure": {
+                "status": "unknown",
+                "at": "2026-12-05T11:27:17.261Z",
+                "evidence": [
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-timeout SessionEnd not exercised: no hanging subscriber",
+                  "contract probe codex-0.174.0-interactive-20261205T112540Z (relay 8fc96c7397d4, codex 0.174.0 interactive): outer-kill SessionEnd not exercised: no hanging subscriber that a kill reached"
+                ],
+                "owner": "relay-45e2e6"
+              }
+            }
+          ]
+        },
         {
           "version": "0.172.0",
           "sessionMode": "interactive",
@@ -4330,7 +5310,7 @@
           ]
         }
       ],
-      "note": "Codex selection stays unknown until a Codex routes selection program exists (relay-b3dc99). relay-e200ec (2026-12-05): the supervisor now leads its own process group. At relay 810d9703456b0627b7de84ee871734ed8f487109 the agent-driven outer-timeout and outer-kill probes passed on codex 0.174.0 interactive (host-a, loopback scripted provider): every hung subscriber on SessionStart, UserPromptSubmit, PreToolUse, PermissionRequest, Stop, SubagentStart and SubagentStop ended under a 3 s harness timeout (longest observed lifetime 2653 ms at 250 ms polling, bound 5000 ms), with no survivor and a clean relay reap; SessionEnd ran only its quick observer and was not exercised. The drift and unsupported cells here stay as observed at their own relay commits. Verdicts are attached to relay-e200ec as codex-0.174.0-outer-probes-810d970.txt."
+      "note": "Codex selection stays unknown until a Codex routes selection program exists (relay-b3dc99). relay-e200ec (2026-12-05): the supervisor now leads its own process group. At relay 810d9703456b0627b7de84ee871734ed8f487109 the agent-driven outer-timeout and outer-kill probes passed on codex 0.174.0 interactive (host-a, loopback scripted provider): every hung subscriber on SessionStart, UserPromptSubmit, PreToolUse, PermissionRequest, Stop, SubagentStart and SubagentStop ended under a 3 s harness timeout (longest observed lifetime 2653 ms at 250 ms polling, bound 5000 ms), with no survivor and a clean relay reap; SessionEnd ran only its quick observer and was not exercised. The drift and unsupported cells here stay as observed at their own relay commits. Verdicts are attached to relay-e200ec as codex-0.174.0-outer-probes-810d970.txt. relay-2205db recorded the post-fix Codex 0.174.0 interactive contract block and seven observer cleanup results at 8fc96c7397d4f70770ef3167ae762bed082aa392 (relay-2205db attachment codex-post-fix-verdicts.json, attempt 0.174.0-interactive-20261205T112540Z-b945a3)."
     },
     {
       "schema": 2,
