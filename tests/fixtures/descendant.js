@@ -2,7 +2,7 @@
 // Process-tree fixtures for containment tests. argv[2] selects the behavior; a MARKER argument
 // lets the test find every process this fixture started. Grandchildren inherit stdout/stderr, so
 // they hold the subscriber's pipes open after the subscriber itself exits.
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 
 const [mode, ...rest] = process.argv.slice(2);
@@ -48,7 +48,10 @@ switch (mode) {
     const { launchSupervisor } = await import(new URL('../../src/supervisor-launch.js', import.meta.url).href);
     const { createProcessOps } = await import(new URL('../../src/bus/proc.js', import.meta.url).href);
     const early = launchSupervisor({ deadlineMs: 20000 });
-    process.stdout.write(`${JSON.stringify(createProcessOps().handleOf(/** @type {number} */ (early.pid)))}\n`, () => process.kill(-process.pid, 'SIGKILL'));
+    // The group is read before the kill: afterwards a supervisor that shared it would only look dead.
+    const pgid = Number(execFileSync('/bin/ps', ['-o', 'pgid=', '-p', String(early.pid)], { encoding: 'utf8' }));
+    const handle = createProcessOps().handleOf(/** @type {number} */ (early.pid));
+    process.stdout.write(`${JSON.stringify({ handle, pgid })}\n`, () => process.kill(-process.pid, 'SIGKILL'));
     break;
   }
   default: process.exit(9);

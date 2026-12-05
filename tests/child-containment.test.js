@@ -148,7 +148,8 @@ test('an early supervisor outside the killed group exits on pipe loss, before it
   dispatcher.stdout.setEncoding('utf8').on('data', (chunk) => { out += chunk; });
   const signal = await new Promise((resolve) => dispatcher.once('close', (_code, sig) => resolve(sig)));
   assert.equal(signal, 'SIGKILL');
-  const handle = JSON.parse(out);
+  const { handle, pgid } = JSON.parse(out);
+  assert.equal(pgid, handle.pid, 'the supervisor leads its own group, outside the killed one');
   await until(() => ops.probe(handle).status === 'dead', { timeoutMs: 2500, what: 'early supervisor exit after the group kill' });
 });
 
