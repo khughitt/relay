@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readStore, recordCutovers, storePath, updateStore } from '../../../src/qualification/index.js';
 import { bindingsFor } from '../../../src/install/hooks.js';
-import { contractBlock, decodeFinding } from '../../../scripts/hook-qualification/contract/cells.mjs';
+import { contractBlock, decodeFinding, liveCells } from '../../../scripts/hook-qualification/contract/cells.mjs';
 import { absentIn, routesFor } from '../../../scripts/hook-qualification/contract/probe.mjs';
 import { runAttempt } from '../../../scripts/hook-qualification/contract/attempt.mjs';
 import { recoverAlarm, watchPass } from '../../../scripts/hook-qualification/contract/watch.mjs';
@@ -26,6 +26,18 @@ const scratch = (t) => { const dir = mkdtempSync(join(tmpdir(), 'relay-contract-
 const check = (name, status, detail = `${name} detail`) => ({ name, status, detail });
 const ok = [check('probe-record', 'passed'), check('relay-clean', 'passed'), check('cleanup', 'passed')];
 
+/** One outer probe's findings: each named event exercised and contained unless its entry says otherwise. */
+function outerFindings(events, extra = {}) {
+  return { behaviour: 'blocks: the guarded tool call did not run', reached: Object.keys(events), boundMs: 5000, unattributed: [], unrecorded: [],
+    events: Object.fromEntries(Object.entries(events).map(([event, entry]) => [event, { exercised: true, longestMs: 1000, unmeasured: 0, survivors: 0, incidents: 0, ...entry }])), ...extra };
+}
+/** Both outer probes of one run with the same findings; their run-wide checks are not what a cell reads. */
+function outerProbes(events, extra = {}) {
+  const probe = { passed: false, findings: { outerFailure: outerFindings(events, extra) }, checks: [...ok, check('outer timeout containment', 'failed'), check('cleanup', 'failed')] };
+  return { 'outer-timeout': probe, 'outer-kill': probe };
+}
+const outerCell = (probes, event = 'Stop') => liveCells({ harness: 'codex', label: 'x', probes, route: { event, role: 'observer' }, kind: 'turn-end' }).outerFailure;
+
 /** Probe verdicts of one print-mode run: some checks pass, some fail, one probe never finished. */
 function verdicts() {
   const kinds = Object.values(claude.KINDS).filter((kind) => !['needs-input', 'needs-approval'].includes(kind));
@@ -36,7 +48,7 @@ function verdicts() {
       check('tool allowed', 'passed'), check('tool denied', 'passed'), check('observers', 'failed', 'missing turn-error')] },
     'stop-retry': { passed: true, findings: {}, checks: [...ok, check('retry Stop', 'passed'), check('model requests', 'passed')] },
     'outer-timeout': { error: 'timed out waiting for turn done' },
-    'outer-kill': { passed: true, findings: { outerFailure: { behaviour: 'blocks: the guarded tool call did not run', reached: ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'Stop', 'StopFailure', 'SessionEnd'] } },
+    'outer-kill': { passed: true, findings: { outerFailure: outerFindings({ SessionStart: {}, UserPromptSubmit: {}, PreToolUse: {}, Stop: {}, StopFailure: {}, SessionEnd: {} }) },
       checks: [...ok, check('outer kill containment', 'passed'), check('outer kill delivered', 'passed')] },
   };
 }
@@ -72,6 +84,58 @@ test('one run writes cells of every status in one block, each judged on its own'
   assert.deepEqual(block.routes.find((route) => route.event === 'PreToolUse' && route.role === 'guard').cases, ['other']);
   assert.deepEqual([...new Set(block.routes.flatMap((route) => ['selection', 'decode', 'liveDelivery', 'retryFlag', 'outerFailure'].map((name) => route[name].status)))].sort(),
     ['drift', 'not-applicable', 'passed', 'unknown']);
+});
+
+test('an event no hanging subscriber exercised reads unknown, whatever else the run did', () => {
+  // Break caught: a Codex SessionEnd that ran only the quick observer marked drift by other events' hangs.
+  const cell = outerCell(outerProbes({ Stop: { longestMs: 29900, survivors: 1 }, SessionEnd: { exercised: false, longestMs: null } }), 'SessionEnd');
+  assert.equal(cell.status, 'unknown');
+  assert.match(cell.evidence[0], /outer-timeout SessionEnd not exercised/);
+});
+
+test('an exercised event is judged on its own lifetime, survivors and reap incidents', () => {
+  // Break caught: one event's orphan drifting a contained event, or a contained run hiding one event's orphan.
+  const probes = outerProbes({ PreToolUse: { longestMs: 29900, survivors: 1, incidents: 1 }, Stop: { longestMs: 2000 } });
+  const hung = outerCell(probes, 'PreToolUse');
+  assert.equal(hung.status, 'drift');
+  assert.match(hung.evidence[0], /outer-timeout PreToolUse drift: longest 29900 ms \(bound 5000 ms\), 1 survivor, 1 reap incident/);
+  const contained = outerCell(probes, 'Stop');
+  assert.equal(contained.status, 'passed');
+  assert.match(contained.evidence[0], /outer-timeout Stop passed: longest 2000 ms \(bound 5000 ms\), 0 survivors, 0 reap incidents/);
+  for (const entry of [{ longestMs: 5001 }, { survivors: 1 }, { incidents: 1 }]) assert.equal(outerCell(outerProbes({ Stop: entry })).status, 'drift', JSON.stringify(entry));
+  assert.equal(outerCell(outerProbes({ Stop: { longestMs: 5000 } })).status, 'passed');
+});
+
+test('each Notification route is judged from its own matcher, never the other one', () => {
+  // Break caught: a permission_prompt route passing on the idle_prompt subscriber's containment.
+  const probes = outerProbes({ 'Notification:idle_prompt': {} });
+  assert.equal(outerCell(probes, 'Notification:idle_prompt').status, 'passed');
+  assert.equal(outerCell(probes, 'Notification:permission_prompt').status, 'unknown');
+});
+
+test('an outer probe with a dirty relay or a failed probe record writes no passed cell', () => {
+  // Break caught: a run of uncommitted relay code recording containment for the committed one.
+  for (const name of ['probe-record', 'relay-clean']) {
+    const probes = outerProbes({ Stop: {} });
+    probes['outer-timeout'] = { ...probes['outer-timeout'], checks: [...ok.filter((entry) => entry.name !== name), check(name, 'failed')] };
+    assert.equal(outerCell(probes).status, 'unknown', name);
+  }
+});
+
+test('an exercised event never passes on missing or unattributed evidence', () => {
+  // Break caught: an orphan the run cannot place, or a scan that never ran, read as containment.
+  const stray = outerCell(outerProbes({ Stop: {} }, { unattributed: ['survivor pid 77'] }));
+  assert.equal(stray.status, 'drift');
+  assert.match(stray.evidence[0], /survivor pid 77/);
+  const unscanned = outerCell(outerProbes({ Stop: {} }, { unrecorded: ['survivor scan'] }));
+  assert.equal(unscanned.status, 'unknown');
+  assert.match(unscanned.evidence[0], /no survivor scan/);
+  assert.equal(outerCell(outerProbes({ Stop: { longestMs: null, unmeasured: 1 } })).status, 'unknown');
+  assert.equal(outerCell(outerProbes({ Stop: { longestMs: 29900, unmeasured: 1 } })).status, 'drift', 'a measured orphan stays drift');
+  assert.equal(outerCell(outerProbes({ Stop: {} }), 'SubagentStop').status, 'unknown', 'never dispatched');
+  const killless = outerProbes({ Stop: {} });
+  killless['outer-kill'] = { ...killless['outer-kill'], findings: { outerFailure: outerFindings({ Stop: { exercised: false } }) } };
+  assert.equal(outerCell(killless).status, 'unknown', 'one mode exercised is not a pass');
 });
 
 test('a completed attempt stores its block as an observation, reserved durably before launch', async (t) => {

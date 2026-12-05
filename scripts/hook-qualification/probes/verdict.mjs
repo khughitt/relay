@@ -33,6 +33,16 @@ export function modelRequests(dir) {
   });
 }
 
+/**
+ * Every child record left in a run's scratch relay state, by the nonce reap names: its subscriber PID, or
+ * null when it holds none.
+ * @param {string} dir
+ */
+function childPids(dir) {
+  return Object.fromEntries(list(dir).filter((file) => file.endsWith('.json')).map((file) =>
+    [file.slice(0, -'.json'.length), json(join(dir, file), null)?.child?.pid ?? null]));
+}
+
 /** @param {string} root */
 export function loadRun(root) {
   const lines = existsSync(join(root, 'native/schedule.jsonl')) ? readFileSync(join(root, 'native/schedule.jsonl'), 'utf8').split('\n').filter(Boolean) : [];
@@ -47,7 +57,57 @@ export function loadRun(root) {
     kills: json(join(root, 'kills.json'), []),
     survivors: json(join(root, 'survivors.json'), null),
     reap: json(join(root, 'reap.json'), null),
+    children: childPids(join(root, 'state/children')),
   };
+}
+
+/** The incident lines reap printed. @param {{stderr: string}|null} reap */
+const incidentLines = (reap) => reap?.stderr.split('\n').filter((line) => line.startsWith('CLEANUP_INCIDENT:')) ?? [];
+
+/**
+ * The outer-failure evidence of each dispatched event, a Notification matcher being its own:
+ * whether a hanging subscriber exercised it (in kill mode, one that a kill reached), how long its subscribers lived, and what they left behind.
+ * Subscriber records, lifetimes and survivors join by PID, reap incidents through the child record; a
+ * record whose event did not parse (none) places nothing. A survivor, incident or over-bound lifetime
+ * that joins to no event is unattributed. An evidence source the run lacks is unrecorded, as are a
+ * shorter lifetime that joins to none and a reap that neither removed nor reported a child record.
+ * @param {number} boundMs
+ * @param {ReturnType<typeof loadRun>} run @param {string} mode
+ */
+function outerEvidence(run, mode, boundMs) {
+  const eventOf = new Map(run.subs.filter((record) => record.event !== 'none').map((record) => [record.pid, record.event]));
+  const lifetime = new Map((run.lifetimes ?? []).map((/** @type {any} */ life) => [life.pid, life.lastSeen - life.firstSeen]));
+  const killed = new Set(run.kills.map((/** @type {any} */ kill) => kill.event));
+  /** @type {string[]} */
+  const unattributed = [];
+  const owners = (/** @type {{pid: number|undefined, name: string}[]} */ left) => left.flatMap(({ pid, name }) => {
+    const event = eventOf.get(Number(pid));
+    if (event === undefined) unattributed.push(name);
+    return event === undefined ? [] : [event];
+  });
+  const survivors = owners((run.survivors ?? []).map((/** @type {any} */ left) => ({ pid: left.pid, name: `survivor pid ${left.pid}` })));
+  // A line that names a child record joins through it; any other incident line belongs to no event.
+  const reported = incidentLines(run.reap).map((line) => ({ line, nonce: /^CLEANUP_INCIDENT: (\S+?)\.json /.exec(line)?.[1] }));
+  const incidents = owners(reported.map(({ line, nonce }) =>
+    nonce === undefined ? { pid: undefined, name: line } : { pid: run.children[nonce], name: `reap incident ${nonce}` }));
+  // reap removes a verified record and reports one it keeps: any other record left was past its scan limit.
+  const unread = Object.keys(run.children).some((nonce) => !reported.some((entry) => entry.nonce === nonce));
+  const events = Object.fromEntries([...new Set(eventOf.values())].map((event) => {
+    const mine = run.subs.filter((record) => record.event === event);
+    const hung = mine.filter((record) => record.mode === 'hang');
+    const lives = mine.flatMap((record) => lifetime.get(record.pid) ?? []);
+    return [event, { exercised: hung.length > 0 && (mode !== 'kill' || killed.has(event)), longestMs: lives.length ? Math.max(...lives) : null,
+      unmeasured: hung.filter((record) => !lifetime.has(record.pid)).length,
+      survivors: survivors.filter((owner) => owner === event).length, incidents: incidents.filter((owner) => owner === event).length }];
+  }));
+  const unrecorded = [...(run.lifetimes === null ? ['process lifetimes'] : []), ...(run.survivors === null ? ['survivor scan'] : []),
+    ...(run.reap === null || run.reap.status !== 0 || unread ? ['relay reap'] : [])];
+  for (const [pid, ms] of lifetime) {
+    if (eventOf.has(pid)) continue;
+    if (ms > boundMs) unattributed.push(`unrecorded subscriber pid ${pid} lived ${ms} ms`);
+    else unrecorded.push(`record for subscriber pid ${pid}`);
+  }
+  return { events, unattributed, unrecorded };
 }
 
 /** @param {string} value */
@@ -147,7 +207,7 @@ export function judgeRun(run) {
     const longest = Math.max(0, ...(run.lifetimes ?? []).map((/** @type {any} */ life) => life.lastSeen - life.firstSeen));
     const behaviour = run.work.includes(file) ? 'proceeds: the guarded tool call ran' : 'blocks: the guarded tool call did not run';
     findings.outerFailure = { mode, behaviour, longestSubscriberMs: longest, kills: run.kills.map((/** @type {any} */ kill) => kill.event),
-      reached: events.filter((/** @type {string} */ event) => reached.has(event)) };
+      reached: events.filter((/** @type {string} */ event) => reached.has(event)), boundMs: maxLifetimeMs, ...outerEvidence(run, mode, maxLifetimeMs) };
     check(`outer ${mode} events`, missing.length === 0, missing.length ? `no dispatch reached ${missing.join(', ')}` : `every route dispatched (${events.join(', ')})`);
     check(`outer ${mode} containment`, run.lifetimes !== null && longest <= maxLifetimeMs, `longest observed subscriber lifetime ${longest} ms (bound ${maxLifetimeMs} ms)`);
     if (mode === 'kill') check('outer kill delivered', run.kills.length > 0, `${run.kills.length} relay hook processes killed: ${[...new Set(run.kills.map((/** @type {any} */ kill) => kill.event))].join(', ')}`);
@@ -163,7 +223,7 @@ export function judgeRun(run) {
     check('schedule', missing.length === 0 && (kind === 'parallel' || kind === 'serial'),
       `${kind} across ${Object.values(byEvent).flat().length} dispatches${missing.length ? `; no dispatch for ${missing.join(', ')}` : ''} (${Object.entries(byEvent).map(([event, list]) => `${event} ${list.map((d) => `${d.kind} gap ${d.startGapMs} ms`).join('/')}`).join('; ')})`);
   }
-  const incidents = run.reap === null ? 0 : (run.reap.stderr.match(/^CLEANUP_INCIDENT:/gm) ?? []).length;
+  const incidents = incidentLines(run.reap).length;
   const reaped = run.reap === null ? null : run.reap.status === 0 && incidents === 0;
   findings.cleanup = { survivors: run.survivors?.length ?? null, reapIncidents: incidents };
   check('cleanup', Array.isArray(run.survivors) && run.survivors.length === 0 && reaped === true,
