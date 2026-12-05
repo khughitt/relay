@@ -580,7 +580,7 @@ The committed evidence is one schema-2 record per harness in the repository at `
 | Codex | 0.172.0, interactive (linux, b66a180a) | PermissionRequest (observer) | unknown (relay-b3dc99) | passed | passed | passed | n/a | drift (relay-e200ec) |
 | Codex | 0.172.0, interactive (linux, b66a180a) | Stop (observer) | unknown (relay-b3dc99) | passed | passed | passed | passed | drift (relay-e200ec) |
 | Codex | 0.172.0, interactive (linux, b66a180a) | SubagentStop (observer) | unknown (relay-b3dc99) | passed | passed | passed | passed | drift (relay-e200ec) |
-| Codex | 0.172.0, interactive (linux, b66a180a) | SessionEnd (observer) | unknown (relay-b3dc99) | passed | passed | passed | n/a | unknown (relay-e200ec) |
+| Codex | 0.172.0, interactive (linux, b66a180a) | SessionEnd (observer) | unknown (relay-b3dc99) | passed | passed | passed | n/a | unknown (relay-314bf1) |
 | Codex | 0.168.0, interactive (linux, 16cf7dae) | SessionStart (observer) | unknown (relay-b3dc99) | passed | passed | unknown (relay-d487c1) | n/a | unknown (relay-d487c1) |
 | Codex | 0.168.0, interactive (linux, 16cf7dae) | SubagentStart (observer) | unknown (relay-b3dc99) | passed | passed | unknown (relay-d487c1) | n/a | unknown (relay-d487c1) |
 | Codex | 0.168.0, interactive (linux, 16cf7dae) | UserPromptSubmit (observer) | unknown (relay-b3dc99) | passed | passed | unknown (relay-d487c1) | n/a | unknown (relay-d487c1) |
