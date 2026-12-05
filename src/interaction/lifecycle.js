@@ -218,7 +218,12 @@ export function applyClock(entry, now) {
 export const applySeen = (entry, now) => entry.kind === 'notice' && !entry.seen ? annotate(entry, now, 'seen', { seen: true }) : keep(entry);
 /** @param {import("../types.js").Entry} entry */
 export function nextDeadline(entry) {
-  if (entry.kind === 'hold') return entry.state === 'active' ? entry.expiresAt : null;
+  if (entry.kind === 'hold') {
+    if (entry.state !== 'active') return null;
+    if (entry.purpose === 'quiet-host') return entry.expiresAt;
+    if (entry.purpose === 'information' || !entry.acquisitionEnded) return entry.deadline;
+    return null;
+  }
   if (entry.kind === 'notice') return entry.state === 'active' ? entry.notice.body.expiresAt : null;
   if (entry.state === 'pending' || (entry.state === 'answered' && !isAddressed(entry))) return entry.question.body.expiresAt;
   if (entry.state === 'handed') return (/** @type {number} */ (entry.handedAt)) + CONFIRM_WINDOW_MS;

@@ -97,7 +97,29 @@
  * @typedef {{id:string, openedAt:number, deadline:number, expiresAt:number, exemption:HoldExemption|null, host:string, snapshot:string|null, rows:HoldRow[]}} HoldStart
  * @typedef {{revision:number, at:number, actor:AddressedActor|'service', reason:'explicit'|'expiry', operationId:string|null}} HoldClose
  * @typedef {EntryFrame & Omit<HoldStart,'expiresAt'> & {kind:'hold', purpose:'quiet-host', state:'active'|'closed', issuer:{kind:'local-user'}, expiresAt:number, initialExpiry:number, revision:number, close:HoldClose|null, extensions:{id:string, expiresAt:number, revision:number}[], coverage:HoldCoverage[]|null, gaps:string[], overflow:boolean, inventoryUnavailable:boolean, exemptLive:HoldRow['live']|null, deadlineMissed:boolean, acquiredAt:number|null}} HoldEntry
- * @typedef {QuestionEntry|NoticeEntry|HoldEntry} Entry
+ * @typedef {'shared-subsystem'|'save-for-shutdown'} StrongHoldPurpose
+ * @typedef {'information'|StrongHoldPurpose} BroadcastPurpose
+ * @typedef {{revision:number, configuration:string, observedAt:number, refs:string[], park:'all'|'empty'|null, resources:boolean, handoff:boolean, fence:'entry'|'sustained'|'lost'|null, discharged:boolean, missing:string|null}} BroadcastObservation
+ */
+/**
+ * @template T
+ * @typedef {{operationId:string, digest:string, at:number, revision:number, result:T}} BroadcastMilestone
+ */
+/**
+ * @typedef {{agentId:string, process:Handle|null, source:'issuance'|'entrant', route:string|null, attemptedAt:number|null,
+ *   received:BroadcastMilestone<{received:true}>|null,
+ *   decision:BroadcastMilestone<{accepted:boolean,reason:string|null}>|null,
+ *   parked:BroadcastMilestone<BroadcastObservation>|null, quiescent:BroadcastMilestone<BroadcastObservation>|null,
+ *   released:BroadcastMilestone<BroadcastObservation>|null, observation:BroadcastMilestone<BroadcastObservation>|null,
+ *   invalidation:BroadcastMilestone<{reason:string, observation:BroadcastObservation|null}>|null}} BroadcastRow
+ * @typedef {{revision:number, at:number, actor:AddressedActor|'service', reason:'received'|'empty'|'expiry'|'withdrawn'|'explicit', operationId:string|null}} BroadcastClose
+ * @typedef {EntryFrame & {kind:'hold', state:'active'|'closed', issuer:AddressedActor, host:string, openedAt:number, deadline:number, revision:number,
+ *   membershipRevision:number, close:BroadcastClose|null, snapshot:string|null, rows:BroadcastRow[], gaps:string[], overflow:boolean, inventoryUnavailable:boolean}} BroadcastFrame
+ * @typedef {BroadcastFrame & {purpose:'information',text:string}} InformationEntry
+ * @typedef {BroadcastFrame & {purpose:StrongHoldPurpose,scope:string,configuration:string,exemption:HoldExemption|null,acquisitionEnded:boolean,acquiredAt:number|null}} StrongHoldEntry
+ * @typedef {InformationEntry|StrongHoldEntry} BroadcastEntry
+ * @typedef {HoldEntry|BroadcastEntry} AnyHold
+ * @typedef {QuestionEntry|NoticeEntry|AnyHold} Entry
  * @typedef {Entry & {seq: number}} StoredEntry
  * @typedef {{code: string, message?: string, answer?: AnswerMessage|null, revision?: string}} Refusal
  */

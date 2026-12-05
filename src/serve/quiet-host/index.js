@@ -43,8 +43,8 @@ export function createQuietHost({ store, serial, current, commit, subscribe, pro
   };
   /** @param {string} id @param {number} now */
   async function get(id, now) {
-    const entry = await current(id, now, (e) => e?.kind === 'hold');
-    if (entry?.kind !== 'hold') throw relayError('NOT_FOUND', 'no such quiet-host request');
+    const entry = await current(id, now, (e) => e?.kind === 'hold' && e.purpose === 'quiet-host');
+    if (entry?.kind !== 'hold' || entry.purpose !== 'quiet-host') throw relayError('NOT_FOUND', 'no such quiet-host request');
     return entry;
   }
   /** @param {Hold} entry */
@@ -89,7 +89,7 @@ export function createQuietHost({ store, serial, current, commit, subscribe, pro
   const recoveredAt = clock();
   const verdicts = new Map(store.activeHolds().map((hold) => [hold.id, { verdict: verdict(hold), since: recoveredAt }]));
   subscribe((event) => {
-    if (event.type !== 'entry' || event.entry.kind !== 'hold') return;
+    if (event.type !== 'entry' || event.entry.kind !== 'hold' || event.entry.purpose !== 'quiet-host') return;
     const hold = event.entry;
     if (hold.close) { verdicts.delete(hold.id); return; }
     const state = verdict(hold);
@@ -317,7 +317,7 @@ export function createQuietHost({ store, serial, current, commit, subscribe, pro
       const registration = await serial(async (now) => {
         const latest = await get(id, now);
         const dispose = subscribe((event) => {
-          if (event.type !== 'entry' || event.entry.kind !== 'hold' || event.entry.id !== id) return;
+          if (event.type !== 'entry' || event.entry.kind !== 'hold' || event.entry.purpose !== 'quiet-host' || event.entry.id !== id) return;
           const entry = event.entry;
           delivery = delivery.then(async () => {
             if (!active) return;
@@ -374,7 +374,7 @@ export function createQuietHost({ store, serial, current, commit, subscribe, pro
       const exemption = holdExemption(input.exemption);
       const p = { deadline, expiresAt, exemption };
       const seen = await serial(() => store.get(id));
-      if (seen?.kind === 'hold') return replayOpen(seen, p);
+      if (seen?.kind === 'hold' && seen.purpose === 'quiet-host') return replayOpen(seen, p);
       if (seen) fail('ID_CONFLICT', 'request ID already used by the inbox');
       if (deadline < clock() || expiresAt < deadline || expiresAt <= clock()) fail('INVALID_INPUT', 'quiet-host deadline and expiry must be in order and in the future');
       await authorize(frame('authorize', id, 0, { operationId: id, issuer: actor, ...p, releaser: exemption?.releaser ? exemption.member : null }));
@@ -386,7 +386,7 @@ export function createQuietHost({ store, serial, current, commit, subscribe, pro
       const members = inventory(snapshot, processOps, timing, 'issuance', exemption?.member);
       return serial(async (now) => {
         const prior = store.get(id);
-        if (prior?.kind === 'hold') return replayOpen(prior, p);
+        if (prior?.kind === 'hold' && prior.purpose === 'quiet-host') return replayOpen(prior, p);
         if (prior) fail('ID_CONFLICT', 'request ID already used by the inbox');
         if (now >= expiresAt) fail('STALE_HOLD', 'authorization completed after expiry');
         const entry = makeHold({ id, host, openedAt: now, ...p,
