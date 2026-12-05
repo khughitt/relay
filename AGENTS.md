@@ -13,7 +13,20 @@ Code follows `tools/code-organization.md`.
 
 ## Setup
 
-- Follow the `tasks` skill: `tasks prime`, start before changes, CLI-only task edits, `tasks check` before commits, and completion on the task's branch before it merges.
+- Start with `tasks --json prime --summary`. Read every warning and halt, and use
+  `tasks ready` or `tasks next` for eligible work. Follow the `tasks` skill for
+  claims and lifecycle. Run `tasks start <id>` before changes, edit records through
+  the CLI, run `tasks check` before commits, and close work on its branch before it merges.
+- Check `summary.sections` for omissions. When parks or doing rows are omitted,
+  read the complete sections before scheduling parallel work or concluding there
+  is nothing to resume. Use full prime to recover omitted closeout invitations.
+  Run `summary.full` as an argument array in the same environment and capture
+  stdout to a file. Read the required sections in bounded pieces.
+- On `summary_too_large`, report the failure and replay the original invocation
+  without `--summary`, keeping the executable, directory, scope and environment.
+  Capture full stdout to a persistent file, name its path, and read the warnings,
+  halts and required sections in bounded pieces. Report capture errors and other
+  summary errors as failures.
 - Work in a task worktree under the main checkout's .worktrees directory (`work-link --ensure .worktrees`, `git worktree add`, and `git worktree lock`).
 - Run `just setup` immediately after creating a worktree. It links the .worktrees directory, installs the sole runtime npm dependency (`jsonc-parser`, used only by `relay install`) plus development-only TypeScript and Node 22 types. For a Linux checkout synced by Dropbox, use `RELAY_DROPBOX_IGNORE=1 just setup` with `attr` installed to mark `node_modules` ignored.
 - Install `git config core.hooksPath .githooks` in a new clone so hooks run through the vendored `ops` front door.
