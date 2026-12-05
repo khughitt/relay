@@ -68,7 +68,7 @@ function passingRun() {
     native: [{ mode: 'native', kind: 'Stop', event: 'Stop', body: { stop_hook_active: false } }, { mode: 'native', kind: 'Stop', event: 'Stop', body: { stop_hook_active: true } }],
     schedule: [],
     requests: [{ file: '000', text: JSON.stringify({ input: [context] }) }, { file: '002', text: 'PROBE-DENY denyme relay refused: EXECUTABLE_NOT_FOUND: guard stop-guard Stop: missing' }],
-    work: [`allowme-${M}.txt`], lifetimes: [], kills: [], survivors: [], reap: { status: 0, stdout: 'Reaped 0 agent(s).\n', stderr: '' },
+    work: [`allowme-${M}.txt`], lifetimes: [], kills: [], survivors: [], reap: { status: 0, stdout: 'Reaped 0 agent(s).\n', stderr: '' }, children: {},
   };
 }
 
@@ -109,7 +109,7 @@ function outerRun(hangs, extra = {}) {
   const events = [...hangs.map(({ event }) => event), 'SessionEnd'];
   const run = { ...passingRun(), native: [], requests: [], work: ['outer-x.txt'],
     subs: [...hangs.map(({ event, pid }) => ({ pid, mode: 'hang', kind: 'k', event, text: '{}' })), { pid: 90, mode: 'observe', kind: 'session-end', event: 'SessionEnd', text: '{}' }],
-    lifetimes: hangs.map(({ pid, ms }) => ({ pid, args: ['hang', '30'], firstSeen: 1000, lastSeen: 1000 + ms })), children: {}, ...extra };
+    lifetimes: hangs.map(({ pid, ms }) => ({ pid, args: ['hang', '30'], firstSeen: 1000, lastSeen: 1000 + ms })), ...extra };
   run.meta = { ...run.meta, expect: { outer: { mode: 'timeout', file: 'outer-x.txt', events, maxLifetimeMs: 5000 } } };
   return run;
 }
@@ -158,6 +158,42 @@ test('outer-failure evidence that maps to no event, or is missing, is named and 
   assert.equal(found({ lifetimes: [] }).events.Stop.unmeasured, 1);
 });
 
+test('a subscriber the run cannot place by record never lets another event pass', async () => {
+  // Break caught: an over-bound process with no usable record dropped, leaving every recorded event contained.
+  const { judgeRun } = await load('verdict.mjs');
+  const found = (mutate) => { const run = outerRun([{ event: 'Stop', pid: 12, ms: 2000 }]); mutate(run); return judgeRun(run).findings.outerFailure; };
+  const extra = (ms) => (run) => run.lifetimes.push({ pid: 66, args: ['hang', '30'], firstSeen: 0, lastSeen: ms });
+  assert.deepEqual(found(extra(29900)).unattributed, ['unrecorded subscriber pid 66 lived 29900 ms']);
+  assert.deepEqual(found(extra(900)).unrecorded, ['record for subscriber pid 66']);
+  const unparsed = found((run) => {
+    run.subs.push({ pid: 66, mode: 'hang', kind: 'none', event: 'none', text: '' });
+    extra(29900)(run);
+    Object.assign(run, { survivors: [{ pid: 66, argv: [] }], reap: incident('n9'), children: { n9: 66 } });
+  });
+  assert.equal(unparsed.events.none, undefined);
+  assert.deepEqual(unparsed.unattributed, ['survivor pid 66', 'reap incident n9', 'unrecorded subscriber pid 66 lived 29900 ms']);
+});
+
+test('a child record reap neither removed nor reported means the reap evidence is missing', async () => {
+  // Break caught: relay reap stops at its scan limit, exits 0 and prints nothing about the records it never read.
+  const { judgeRun } = await load('verdict.mjs');
+  const found = (extra) => judgeRun(outerRun([{ event: 'Stop', pid: 12, ms: 2000 }], extra)).findings.outerFailure;
+  assert.deepEqual(found({ children: { n3: 12 } }).unrecorded, ['relay reap']);
+  assert.deepEqual(found({ children: { n3: null } }).unrecorded, ['relay reap']);
+  assert.deepEqual(found({ children: { n1: 12 }, reap: incident('n1') }).unrecorded, []);
+});
+
+test('outer-failure findings take the bound from the run and a kill only from its own matcher', async () => {
+  // Break caught: a fixed 5000 ms bound loosening kill mode, or an idle_prompt kill counted for permission_prompt.
+  const { judgeRun } = await load('verdict.mjs');
+  const run = outerRun([{ event: 'Notification:idle_prompt', pid: 11, ms: 900 }, { event: 'Notification:permission_prompt', pid: 12, ms: 900 }],
+    { kills: [{ at: 1, pid: 5, event: 'Notification:idle_prompt' }] });
+  Object.assign(run.meta.expect.outer, { mode: 'kill', maxLifetimeMs: 3000 });
+  const found = judgeRun(run).findings.outerFailure;
+  assert.equal(found.boundMs, 3000);
+  assert.deepEqual([found.events['Notification:idle_prompt'].exercised, found.events['Notification:permission_prompt'].exercised], [true, false]);
+});
+
 test('every outer-failure subscriber that hangs outlives the harness timeout and relay\'s kill, in both harnesses', async () => {
   // Break caught: a hang shorter than a kill point would count an event as exercised when nothing had to contain it.
   for (const harness of ['claude', 'codex']) {
@@ -193,7 +229,7 @@ test('loadRun parses record names and keeps only model requests that carry tools
     [{ mode: 'observe', kind: 'child-stop', event: 'SubagentStop', pid: 42 }, { mode: 'observe', kind: 'needs-input', event: 'Notification:idle_prompt', pid: 43 }]);
   assert.deepEqual(loaded.requests.map((request) => request.file), ['000-responses.json']);
   assert.equal(loaded.survivors, null);
-  assert.deepEqual(loaded.children, { n1: 42 });
+  assert.deepEqual(loaded.children, { n1: 42, n2: null });
 });
 
 test('probe settings are the installer bindings, with optional harness timeouts and native groups', async () => {

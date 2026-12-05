@@ -299,8 +299,8 @@ The outer-failure result is the behaviour observed, not relay's fallback. A fail
 A contract run judges each route's `outerFailure` cell from that route's own event (each Claude Code Notification matcher is its own), not from the run-wide containment and `cleanup` checks, which still decide the probe's verdict:
 
 - An event is **exercised** by an outer probe when one of its hanging subscribers ran, and for `outer-kill` when a kill also reached the event. An event that neither probe dispatched, or that only a non-hanging subscriber saw (Codex `SessionEnd`, whose observer returns at once), is `unknown`: nothing had to be contained.
-- An exercised event is `drift` when one of its subscribers outlived the bound, survived the session or left a `relay reap` incident. Subscriber records, process lifetimes and survivors join by PID, and a reap incident joins through its child record in the run's scratch state. A survivor or incident that joins to no subscriber record makes every exercised event `drift`.
-- Otherwise the event is `unknown` when evidence is missing (the survivor scan, `relay reap` or the lifetimes did not record, or a hanging subscriber has no lifetime), and `passed` only when both probes exercised and contained it.
+- An exercised event is `drift` when one of its subscribers outlived the bound, survived the session or left a `relay reap` incident. Subscriber records, process lifetimes and survivors join by PID, and a reap incident joins through its child record in the run's scratch state. A survivor, incident or over-bound lifetime that joins to no event (no subscriber record, or one whose input did not parse) makes every exercised event `drift`.
+- Otherwise the event is `unknown` when evidence is missing (the survivor scan, `relay reap` or the lifetimes did not record, `relay reap` left a child record it neither removed nor reported, a hanging subscriber has no lifetime, or a lifetime within the bound has no subscriber record), and `passed` only when both probes exercised and contained it.
 
 The verdict records these figures under `findings.outerFailure.events`, and each cell's evidence cites them.
 

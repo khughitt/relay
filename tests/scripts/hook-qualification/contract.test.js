@@ -113,6 +113,15 @@ test('each Notification route is judged from its own matcher, never the other on
   assert.equal(outerCell(probes, 'Notification:permission_prompt').status, 'unknown');
 });
 
+test('an outer probe with a dirty relay or a failed probe record writes no passed cell', () => {
+  // Break caught: a run of uncommitted relay code recording containment for the committed one.
+  for (const name of ['probe-record', 'relay-clean']) {
+    const probes = outerProbes({ Stop: {} });
+    probes['outer-timeout'] = { ...probes['outer-timeout'], checks: [...ok.filter((entry) => entry.name !== name), check(name, 'failed')] };
+    assert.equal(outerCell(probes).status, 'unknown', name);
+  }
+});
+
 test('an exercised event never passes on missing or unattributed evidence', () => {
   // Break caught: an orphan the run cannot place, or a scan that never ran, read as containment.
   const stray = outerCell(outerProbes({ Stop: {} }, { unattributed: ['survivor pid 77'] }));

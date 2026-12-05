@@ -34,14 +34,13 @@ export function modelRequests(dir) {
 }
 
 /**
- * The subscriber PID of each child record left in a run's scratch relay state, by the nonce reap names.
+ * Every child record left in a run's scratch relay state, by the nonce reap names: its subscriber PID, or
+ * null when it holds none.
  * @param {string} dir
  */
 function childPids(dir) {
-  return Object.fromEntries(list(dir).filter((file) => file.endsWith('.json')).flatMap((file) => {
-    const pid = json(join(dir, file), null)?.child?.pid;
-    return pid === undefined ? [] : [[file.slice(0, -'.json'.length), pid]];
-  }));
+  return Object.fromEntries(list(dir).filter((file) => file.endsWith('.json')).map((file) =>
+    [file.slice(0, -'.json'.length), json(join(dir, file), null)?.child?.pid ?? null]));
 }
 
 /** @param {string} root */
@@ -68,13 +67,15 @@ const incidentLines = (reap) => reap?.stderr.split('\n').filter((line) => line.s
 /**
  * The outer-failure evidence of each dispatched event, a Notification matcher being its own:
  * whether a hanging subscriber exercised it (in kill mode, one that a kill reached), how long its subscribers lived, and what they left behind.
- * Subscriber records, lifetimes and survivors join by PID, reap incidents through the child record. A
- * survivor or incident that joins to no subscriber record is unattributed; an evidence source the run
- * lacks is unrecorded.
+ * Subscriber records, lifetimes and survivors join by PID, reap incidents through the child record; a
+ * record whose event did not parse (none) places nothing. A survivor, incident or over-bound lifetime
+ * that joins to no event is unattributed. An evidence source the run lacks is unrecorded, as are a
+ * shorter lifetime that joins to none and a reap that neither removed nor reported a child record.
+ * @param {number} boundMs
  * @param {ReturnType<typeof loadRun>} run @param {string} mode
  */
-function outerEvidence(run, mode) {
-  const eventOf = new Map(run.subs.map((record) => [record.pid, record.event]));
+function outerEvidence(run, mode, boundMs) {
+  const eventOf = new Map(run.subs.filter((record) => record.event !== 'none').map((record) => [record.pid, record.event]));
   const lifetime = new Map((run.lifetimes ?? []).map((/** @type {any} */ life) => [life.pid, life.lastSeen - life.firstSeen]));
   const killed = new Set(run.kills.map((/** @type {any} */ kill) => kill.event));
   /** @type {string[]} */
@@ -86,10 +87,11 @@ function outerEvidence(run, mode) {
   });
   const survivors = owners((run.survivors ?? []).map((/** @type {any} */ left) => ({ pid: left.pid, name: `survivor pid ${left.pid}` })));
   // A line that names a child record joins through it; any other incident line belongs to no event.
-  const incidents = owners(incidentLines(run.reap).map((line) => {
-    const nonce = /^CLEANUP_INCIDENT: (\S+?)\.json /.exec(line)?.[1];
-    return nonce === undefined ? { pid: undefined, name: line } : { pid: run.children[nonce], name: `reap incident ${nonce}` };
-  }));
+  const reported = incidentLines(run.reap).map((line) => ({ line, nonce: /^CLEANUP_INCIDENT: (\S+?)\.json /.exec(line)?.[1] }));
+  const incidents = owners(reported.map(({ line, nonce }) =>
+    nonce === undefined ? { pid: undefined, name: line } : { pid: run.children[nonce], name: `reap incident ${nonce}` }));
+  // reap removes a verified record and reports one it keeps: any other record left was past its scan limit.
+  const unread = Object.keys(run.children).some((nonce) => !reported.some((entry) => entry.nonce === nonce));
   const events = Object.fromEntries([...new Set(eventOf.values())].map((event) => {
     const mine = run.subs.filter((record) => record.event === event);
     const hung = mine.filter((record) => record.mode === 'hang');
@@ -99,7 +101,12 @@ function outerEvidence(run, mode) {
       survivors: survivors.filter((owner) => owner === event).length, incidents: incidents.filter((owner) => owner === event).length }];
   }));
   const unrecorded = [...(run.lifetimes === null ? ['process lifetimes'] : []), ...(run.survivors === null ? ['survivor scan'] : []),
-    ...(run.reap === null || run.reap.status !== 0 ? ['relay reap'] : [])];
+    ...(run.reap === null || run.reap.status !== 0 || unread ? ['relay reap'] : [])];
+  for (const [pid, ms] of lifetime) {
+    if (eventOf.has(pid)) continue;
+    if (ms > boundMs) unattributed.push(`unrecorded subscriber pid ${pid} lived ${ms} ms`);
+    else unrecorded.push(`record for subscriber pid ${pid}`);
+  }
   return { events, unattributed, unrecorded };
 }
 
@@ -200,7 +207,7 @@ export function judgeRun(run) {
     const longest = Math.max(0, ...(run.lifetimes ?? []).map((/** @type {any} */ life) => life.lastSeen - life.firstSeen));
     const behaviour = run.work.includes(file) ? 'proceeds: the guarded tool call ran' : 'blocks: the guarded tool call did not run';
     findings.outerFailure = { mode, behaviour, longestSubscriberMs: longest, kills: run.kills.map((/** @type {any} */ kill) => kill.event),
-      reached: events.filter((/** @type {string} */ event) => reached.has(event)), boundMs: maxLifetimeMs, ...outerEvidence(run, mode) };
+      reached: events.filter((/** @type {string} */ event) => reached.has(event)), boundMs: maxLifetimeMs, ...outerEvidence(run, mode, maxLifetimeMs) };
     check(`outer ${mode} events`, missing.length === 0, missing.length ? `no dispatch reached ${missing.join(', ')}` : `every route dispatched (${events.join(', ')})`);
     check(`outer ${mode} containment`, run.lifetimes !== null && longest <= maxLifetimeMs, `longest observed subscriber lifetime ${longest} ms (bound ${maxLifetimeMs} ms)`);
     if (mode === 'kill') check('outer kill delivered', run.kills.length > 0, `${run.kills.length} relay hook processes killed: ${[...new Set(run.kills.map((/** @type {any} */ kill) => kill.event))].join(', ')}`);
