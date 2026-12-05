@@ -22,7 +22,8 @@
 // alarms scan exactly these plus the store's cutover targets (and, on recovery, the files the alarm named).
 // An alarm naming a file outside this host's home (one other hosts read too) clears only on that scan.
 // The first is the Claude Code settings file whose hook table the installer's bindings are planned over for
-// the selection run. Each `--manifest-set` names the benchmark's timed inputs.
+// the Claude Code selection run; Codex plans over the first declared Codex hooks file (or an empty hooks
+// table when `watch` has none). Each `--manifest-set` names the benchmark's timed inputs.
 // `--promote-to HARNESS=FILE` (repeatable) names the shared observations file a harness's store is promoted
 // into after each completed attempt and on every pass; `promote` does it once. Promotion refuses unless the
 // `probing-hosts.json` beside FILE declares this host, and a failure raises a repeating alarm.

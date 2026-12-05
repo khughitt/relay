@@ -16,6 +16,7 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { bindingCases, caseOf, routeOf } from './hook-settings.mjs';
 import { buildTimedInput } from './run.mjs';
+import { recordedVersion } from './selection.mjs';
 
 function requireThat(/** @type {unknown} */ ok, /** @type {string} */ message) { if (!ok) throw new Error(message); }
 
@@ -90,12 +91,13 @@ function livePayloads(runDir, event) {
  * @param {{runDir: string, manifest: any, timed: any, version: string, mode: string, normalizeHookEvent: Function}} options
  */
 export function compareLive({ runDir, manifest, timed, version, mode, normalizeHookEvent }) {
-  const route = routeOf(manifest.event);
   const probe = JSON.parse(readFileSync(join(runDir, 'probe.json'), 'utf8'));
-  const recorded = readFileSync(join(runDir, 'claude-version.txt'), 'utf8').trim().split(/\s+/)[0];
+  const harness = manifest.harness ?? probe.harness ?? 'claude-code';
+  const route = routeOf(manifest.event, harness);
+  const recorded = recordedVersion(runDir, harness);
   const entries = JSON.parse(readFileSync(join(runDir, 'expected-entries.json'), 'utf8'))[route.event];
   requireThat(Array.isArray(entries) && entries.length > 0, `${runDir}: expected entries lack ${route.event}`);
-  const cases = bindingCases(route, entries);
+  const cases = bindingCases(route, entries, harness);
   const work = join(runDir, 'work');
   const byCase = new Map(cases.map((item) => [item.name, /** @type {any[]} */ ([])]));
   for (const payload of livePayloads(runDir, route.event)) {

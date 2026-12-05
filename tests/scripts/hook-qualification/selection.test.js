@@ -563,3 +563,90 @@ test('the routes program asks for a Bash command that needs approval, not a read
   const bash = PROGRAMS.routes.replies.find((reply) => reply.tool === 'Bash');
   assert.match(bash.input.command, /^touch selection-probe-[a-z]+\.txt$/);
 });
+
+const CODEX_ROUTES = ['SessionStart', 'SubagentStart', 'UserPromptSubmit', 'PreToolUse', 'PermissionRequest', 'Stop', 'SubagentStop', 'SessionEnd'];
+const codexRelayHook = (route, outerMs = 600000) =>
+  `'/usr/bin/node' '/opt/relay/v0.11.0/node_modules/relay/bin/relay.js' hook --harness codex --outer-ms ${outerMs} --subscribers '/cfg/relay/subscribers.json' ${route}`;
+
+function codexSettings() {
+  return { hooks: {
+    SessionStart: [{ hooks: [{ type: 'command', timeout: 600, command: codexRelayHook('SessionStart') }] }],
+    SubagentStart: [{ hooks: [{ type: 'command', timeout: 600, command: codexRelayHook('SubagentStart') }] }],
+    UserPromptSubmit: [{ hooks: [{ type: 'command', timeout: 600, command: codexRelayHook('UserPromptSubmit') }] }],
+    PreToolUse: [
+      { matcher: '*', hooks: [{ type: 'command', timeout: 600, command: codexRelayHook('PreToolUse') }] },
+      { matcher: 'Bash', hooks: [{ type: 'command', timeout: 5, command: '/usr/local/bin/codex-bash-only' }] },
+    ],
+    PermissionRequest: [{ hooks: [{ type: 'command', timeout: 600, command: codexRelayHook('PermissionRequest') }] }],
+    Stop: [{ hooks: [{ type: 'command', timeout: 600, command: codexRelayHook('Stop') }] }],
+    SubagentStop: [{ hooks: [{ type: 'command', timeout: 600, command: codexRelayHook('SubagentStop') }] }],
+    SessionEnd: [{ hooks: [{ type: 'command', timeout: 3, command: codexRelayHook('SessionEnd', 3000) }] }],
+  } };
+}
+
+function codexLivePayloads(cwd) {
+  const common = { session_id: 'codex-thread-1', transcript_path: '/home/u/.codex/sessions/rollout.jsonl', cwd };
+  return {
+    start: { ...common, hook_event_name: 'SessionStart', source: 'startup', model: 'mock-model' },
+    prompt: { ...common, hook_event_name: 'UserPromptSubmit', prompt: 'selection routes: run the command' },
+    bash: { ...common, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 'call_1', tool_input: { command: 'touch selection-probe-routes.txt' } },
+    permission: { ...common, hook_event_name: 'PermissionRequest', tool_name: 'Bash', tool_input: { command: 'touch selection-probe-routes.txt' } },
+    stop: { ...common, hook_event_name: 'Stop', stop_hook_active: false },
+    spawnTool: { ...common, hook_event_name: 'PreToolUse', tool_name: 'spawn_agent', tool_use_id: 'call_2', tool_input: { message: 'CHILD-TASK' } },
+    subagentStart: { ...common, hook_event_name: 'SubagentStart', agent_id: 'worker-1', agent_type: 'default' },
+    subagentStop: { ...common, hook_event_name: 'SubagentStop', agent_id: 'worker-1', agent_type: 'default', stop_hook_active: false },
+    end: { session_id: 'codex-thread-1', cwd, hook_event_name: 'SessionEnd' },
+  };
+}
+
+function codexRouteRun(t, { side = 'candidate', version = '0.174.0', cases = null, ignoreMatchers = false } = {}) {
+  const dir = scratch(t), source = join(dir, 'hooks.json'), runDir = join(dir, `${side}-codex`);
+  writeFileSync(source, JSON.stringify(codexSettings()));
+  const prepared = invoke(dir, ['prepare', '--harness', 'codex', '--settings', source, '--output', runDir, '--side', side]);
+  assert.equal(prepared.status, 0, prepared.stderr);
+  writeJson(join(runDir, 'probe.json'), { harness: 'codex', side, sleep: 0, mode: 'interactive', program: 'routes' });
+  writeFileSync(join(runDir, 'codex-version.txt'), `codex-cli ${version}\n`);
+  const live = codexLivePayloads(join(runDir, 'work'));
+  for (const name of cases ?? Object.keys(live)) fireHooks(join(runDir, 'home/.codex/hooks.json'), live[name], { ignoreMatchers });
+  return runDir;
+}
+
+test('codex selection prepares hooks.json and passes all eight installer routes with matching and non-matching PreToolUse cases', (t) => {
+  // Break caught: Codex SessionEnd lacks reason and codex --version prefixes codex-cli; PreToolUse matchers must prove both matching and non-matching tool names.
+  const run = codexRouteRun(t);
+  assert.deepEqual(Object.keys(readJson(join(run, 'home/.codex/hooks.json'))), ['hooks']);
+  for (const route of CODEX_ROUTES) {
+    const result = invoke(dirname(run), ['verdict', '--harness', 'codex', '--route', route, '--version', '0.174.0', '--mode', 'interactive', run]);
+    assert.equal(result.status, 0, `${route}: ${result.stderr || result.stdout}`);
+    assert.match(result.stdout, /ALL PASS/);
+  }
+  const pre = invoke(dirname(run), ['verdict', '--route', 'PreToolUse', '--version', '0.174.0', '--mode', 'interactive', run]).stdout;
+  assert.match(pre, /tool_name=Bash expected \[0,1\] fired \{"0":1,"1":1\} case Bash PASS/);
+  assert.match(pre, /tool_name=spawn_agent expected \[0\] fired \{"0":1,"1":0\} case other PASS/);
+});
+
+test('codex selection fails drift when a matcher entry fires on a non-matching tool, and leaves unshown cases unestablished', (t) => {
+  // Break caught: firing the Bash-only hook on spawn_agent must fail selection, and omitting spawn_agent must leave case other unshown.
+  const drifted = codexRouteRun(t, { ignoreMatchers: true });
+  const bad = invoke(dirname(drifted), ['verdict', '--harness', 'codex', '--route', 'PreToolUse', '--version', '0.174.0', '--mode', 'interactive', drifted]);
+  assert.equal(bad.status, 1);
+  assert.match(bad.stdout, /tool_name=spawn_agent expected \[0\] fired \{"0":1,"1":1\} case other FAIL/);
+
+  const partial = codexRouteRun(t, { cases: ['start', 'prompt', 'bash', 'permission', 'stop', 'end'] });
+  const unshown = invoke(dirname(partial), ['verdict', '--harness', 'codex', '--route', 'PreToolUse', '--version', '0.174.0', '--mode', 'interactive', partial]);
+  assert.equal(unshown.status, 1);
+  assert.match(unshown.stdout, /case Bash: 1 invocations PASS/);
+  assert.match(unshown.stdout, /case other: not shown FAIL/);
+  assert.equal(invoke(dirname(partial), ['verdict', '--harness', 'codex', '--route', 'SubagentStop', '--version', '0.174.0', '--mode', 'interactive', partial]).status, 1);
+  assert.equal(invoke(dirname(partial), ['verdict', '--harness', 'codex', '--route', 'Stop', '--version', '0.174.0', '--mode', 'interactive', partial]).status, 0);
+});
+
+test('codex selection rejects mismatched harness bindings, print mode and wrong version', (t) => {
+  const run = codexRouteRun(t);
+  assert.equal(invoke(dirname(run), ['verdict', '--harness', 'codex', '--route', 'Stop', '--version', '0.173.0', '--mode', 'interactive', run]).status, 1);
+  const print = invoke(dirname(run), ['verdict', '--harness', 'codex', '--route', 'Stop', '--version', '0.174.0', '--mode', 'print', run]);
+  assert.equal(print.status, 2);
+  const wrongHarness = invoke(dirname(run), ['verdict', '--harness', 'claude-code', '--route', 'Stop', '--version', '0.174.0', '--mode', 'interactive', run]);
+  assert.equal(wrongHarness.status, 1);
+  assert.match(wrongHarness.stdout, /harness codex \(expected claude-code\) FAIL/);
+});

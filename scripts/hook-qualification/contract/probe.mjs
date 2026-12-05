@@ -17,8 +17,6 @@ import { HARNESS_ERROR, readVersion } from './host.mjs';
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../../..');
 /** The live probes each mode runs, in order. */
 export const LIVE = Object.freeze(['delivery', 'stop-retry', 'outer-timeout', 'outer-kill']);
-/** The Codex routes program that would observe selection and payloads does not exist yet. */
-const CODEX_SELECTION_OWNER = 'relay-b3dc99';
 const PROBE_MODULES = { 'claude-code': '../probes/claude.mjs', codex: '../probes/codex.mjs' };
 // Claude Code -p reports a tool it does not offer, such as AskUserQuestion, as unknown.
 const UNKNOWN_ASK = /(?:Unknown tool|No such tool available):?\s*"?AskUserQuestion/i;
@@ -54,38 +52,44 @@ function askUnknown(runDir) {
 }
 
 /**
- * Selection and decode findings for Claude Code: run the routes program and the default program (whose
- * startup and resumed turns show SessionStart's two cases) on the installer's settings, judge every route on
- * the run that elicits it, and compare each route's live payloads with its timed input.
- * @param {{runDir: string, mode: string, version: string, binary: string, label: string, bindings: {event: string}[], settings: string|null, manifestSets: string[], workload: string, checkout: string}} options
+ * Selection and decode findings for a probed harness: plan the installer's bindings over the host's hook
+ * table, run the harness's selection programs (`routes` and `default` for Claude Code; `routes` for Codex),
+ * judge every route on the run that elicits it, and compare each route's live payloads with its timed input
+ * whenever `--manifest-set` names a manifest for that harness.
+ * @param {{harness: string, runDir: string, mode: string, version: string, binary: string, label: string, bindings: {event: string}[],
+ *   settings: string|null, manifestSets: string[], workload: string, checkout: string, run?: typeof runSelection}} options
  */
-async function claudeSelection({ runDir, mode, version, binary, label, bindings, settings, manifestSets, workload, checkout }) {
+export async function harnessSelection({ harness, runDir, mode, version, binary, label, bindings, settings, manifestSets, workload, checkout, run = runSelection }) {
   const { planHooks } = await import(pathToFileURL(join(checkout, 'src/install/hooks.js')).href);
   const installer = join(runDir, 'installer');
   mkdirSync(installer, { recursive: true, mode: 0o700 });
   // The installer's own bindings over the host's hook table, as `relay install` would write them here.
   const host = settings !== null && existsSync(settings) ? { hooks: JSON.parse(readFileSync(settings, 'utf8')).hooks ?? {} } : { hooks: {} };
-  const settingsFile = join(installer, 'settings.json');
-  writeFileSync(settingsFile, planHooks({ text: JSON.stringify(host, null, 2), harness: 'claude-code', relayBin: join(checkout, 'bin/relay.js'),
+  const settingsFile = join(installer, harness === 'codex' ? 'hooks.json' : 'settings.json');
+  writeFileSync(settingsFile, planHooks({ text: JSON.stringify(host, null, 2), harness, relayBin: join(checkout, 'bin/relay.js'),
     subscribersPath: join(installer, 'subscribers.json'), nodeBin: process.execPath, bindings }), { mode: 0o600 });
   /** @type {Record<string, string|{error: string}>} */
   const runs = {};
-  for (const program of ['routes', 'default']) {
+  const programs = harness === 'codex' ? ['routes'] : ['routes', 'default'];
+  for (const program of programs) {
     const output = join(runDir, `selection-${program}`);
-    try { await runSelection({ settings: settingsFile, output, side: 'candidate', mode, program: program === 'default' ? null : program, claude: binary }); runs[program] = output; }
-    catch (error) { runs[program] = { error: error instanceof Error ? error.message : String(error) }; }
+    try {
+      await run({ harness, settings: settingsFile, output, side: 'candidate', mode, program: program === 'default' ? null : program,
+        ...(harness === 'codex' ? { codex: binary } : { claude: binary }) });
+      runs[program] = output;
+    } catch (error) { runs[program] = { error: error instanceof Error ? error.message : String(error) }; }
   }
-  const runFor = (/** @type {string} */ event) => runs[event === 'SessionStart' ? 'default' : 'routes'];
+  const runFor = (/** @type {string} */ event) => runs[harness === 'claude-code' && event === 'SessionStart' ? 'default' : 'routes'];
   const excused = (/** @type {string} */ event) => {
-    const run = runFor(event);
-    return event === 'PreToolUse' && mode === 'print' && typeof run === 'string' && askUnknown(run) ? ['AskUserQuestion'] : [];
+    const out = runFor(event);
+    return harness === 'claude-code' && event === 'PreToolUse' && mode === 'print' && typeof out === 'string' && askUnknown(out) ? ['AskUserQuestion'] : [];
   };
   /** @type {Map<string, any>} */
   const judged = new Map(), decoded = new Map();
   for (const { event } of bindings) {
-    const run = runFor(event);
-    if (typeof run !== 'string') { judged.set(event, run); continue; }
-    try { judged.set(event, judgeRoute([run], { route: event, version, mode, notApplicable: excused(event) }).reports[0]); }
+    const out = runFor(event);
+    if (typeof out !== 'string') { judged.set(event, out); continue; }
+    try { judged.set(event, judgeRoute([out], { harness, route: event, version, mode, notApplicable: excused(event) }).reports[0]); }
     catch (error) { judged.set(event, { error: error instanceof Error ? error.message : String(error) }); }
   }
   const { normalizeHookEvent } = await import(pathToFileURL(join(checkout, 'src/adapters/hook-event.js')).href);
@@ -94,14 +98,14 @@ async function claudeSelection({ runDir, mode, version, binary, label, bindings,
     const at = argument.indexOf('='), file = resolve(at < 0 ? argument : argument.slice(0, at));
     const set = JSON.parse(readFileSync(file, 'utf8'));
     for (const manifest of set.manifests ?? [set]) {
-      if (manifest.harness !== 'claude-code' || decoded.has(manifest.event) || !bindings.some((binding) => binding.event === manifest.event)) continue;
-      const run = runFor(manifest.event);
-      if (typeof run !== 'string') { decoded.set(manifest.event, run); continue; }
+      if (manifest.harness !== harness || decoded.has(manifest.event) || !bindings.some((binding) => binding.event === manifest.event)) continue;
+      const out = runFor(manifest.event);
+      if (typeof out !== 'string') { decoded.set(manifest.event, out); continue; }
       try {
         const fixture = at < 0 ? resolve(dirname(file), manifest.fixture) : resolve(argument.slice(at + 1));
         const built = buildTimedInput(manifest, { fixture, payloadBytes });
         const timed = decodedOf(normalizeHookEvent(manifest.harness, manifest.event, built.input, { invokingCwd: built.cwd }));
-        decoded.set(manifest.event, compareLive({ runDir: run, manifest, timed, version, mode, normalizeHookEvent }));
+        decoded.set(manifest.event, compareLive({ runDir: out, manifest, timed, version, mode, normalizeHookEvent }));
       } catch (error) { decoded.set(manifest.event, { error: error instanceof Error ? error.message : String(error) }); }
     }
   }
@@ -132,12 +136,7 @@ export async function probeRun({ harness, mode, version, runDir, binary, setting
   const module = await import(PROBE_MODULES[/** @type {keyof typeof PROBE_MODULES} */ (harness)]);
   const { bindingsFor } = await import(pathToFileURL(join(checkout, 'src/install/hooks.js')).href);
   const bindings = bindingsFor(harness);
-  const findings = harness === 'claude-code'
-    ? await claudeSelection({ runDir, mode, version, binary, label, bindings, settings, manifestSets, workload, checkout })
-    : {
-      selection: () => ({ finding: { status: /** @type {const} */ ('unknown'), evidence: [`${label}: no ${harness} routes program exists to observe selection`], owner: CODEX_SELECTION_OWNER }, cases: [] }),
-      decode: () => ({ status: /** @type {const} */ ('unknown'), evidence: [`${label}: no ${harness} routes program records live payloads to decode`], owner: CODEX_SELECTION_OWNER }),
-    };
+  const findings = await harnessSelection({ harness, runDir, mode, version, binary, label, bindings, settings, manifestSets, workload, checkout });
   /** @type {Record<string, any>} */
   const probes = {};
   for (const name of LIVE) {
@@ -145,8 +144,9 @@ export async function probeRun({ harness, mode, version, runDir, binary, setting
     catch (error) { probes[name] = { error: error instanceof Error ? error.message : String(error) }; }
   }
   read('at the end');
+  const selectionNote = harness === 'codex' ? 'routes selection program' : 'routes and default selection programs';
   return contractBlock({ harness, version, mode, platform: process.platform, relayCommit: identity.commit, at: now().toISOString(),
-    note: `${label}: routes and default selection programs, decode --live over ${manifestSets.length} manifest sets, live probes ${LIVE.join(', ')}`,
+    note: `${label}: ${selectionNote}, decode --live over ${manifestSets.length} manifest sets, live probes ${LIVE.join(', ')}`,
     routes: routesFor(harness, module, bindings), label, probes, selection: findings.selection, decode: findings.decode,
     notApplicable: (event) => absentIn(harness, mode, event) });
 }

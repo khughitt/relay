@@ -1,9 +1,9 @@
 // @ts-check
-// Claude Code native hook selection probe and offline verdicts for latency-support evidence.
-//   node selection.mjs prepare --settings FILE --output NEW_RUN_DIR --side baseline|candidate [--sleep SEC]
-//   node selection.mjs run --settings FILE --output NEW_RUN_DIR --side baseline|candidate --mode interactive|print [--program routes] [--sleep SEC] [--claude PATH]
+// Claude Code and Codex native hook selection probe and offline verdicts for latency-support evidence.
+//   node selection.mjs prepare --settings FILE --output NEW_RUN_DIR --side baseline|candidate [--harness claude-code|codex] [--sleep SEC]
+//   node selection.mjs run --settings FILE --output NEW_RUN_DIR --side baseline|candidate --mode interactive|print [--harness claude-code|codex] [--program routes] [--sleep SEC] [--claude PATH] [--codex PATH]
 //   node selection.mjs verdict [--sleep SEC] RUN_DIR...
-//   node selection.mjs verdict --route ROUTE --version V --mode interactive|print [--sleep SEC] RUN_DIR...
+//   node selection.mjs verdict --route ROUTE --version V --mode interactive|print [--harness claude-code|codex] [--sleep SEC] RUN_DIR...
 //   node selection.mjs map MANIFEST_SET BASELINE_RUN CANDIDATE_RUN ROUTE
 // The recorder subcommand is invoked by the harness, not by operators. Without --route, verdict judges the
 // SessionStart startup/resume and Stop runs of the default program; with it, one relay route per matcher case.
@@ -21,7 +21,26 @@ const readJson = (file) => JSON.parse(readFileSync(file, 'utf8'));
 const writeJson = (file, value) => writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
 function requireThat(ok, message) { if (!ok) throw new Error(message); }
 
-export function prepareSelection({ settings, output, side, sleep = 0 }) {
+const SELECTION_HARNESSES = ['claude-code', 'codex'];
+
+/**
+ * The dotted harness version recorded in a selection run directory: `claude-version.txt` for Claude Code
+ * and `codex-version.txt` (`codex-cli X.Y.Z`) for Codex.
+ * @param {string} runDir @param {string} [harness]
+ */
+export function recordedVersion(runDir, harness = 'claude-code') {
+  requireThat(SELECTION_HARNESSES.includes(harness), `unsupported selection harness ${harness}`);
+  if (harness === 'codex') {
+    const raw = readFileSync(join(runDir, 'codex-version.txt'), 'utf8');
+    const match = /(\d+(?:\.\d+)+)/.exec(raw);
+    requireThat(match, `${runDir}: codex-version.txt holds no version`);
+    return match[1];
+  }
+  return readFileSync(join(runDir, 'claude-version.txt'), 'utf8').trim().split(/\s+/)[0];
+}
+
+export function prepareSelection({ settings, output, side, sleep = 0, harness = 'claude-code' }) {
+  requireThat(SELECTION_HARNESSES.includes(harness), '--harness must be claude-code or codex');
   requireThat(['baseline', 'candidate'].includes(side), '--side must be baseline or candidate');
   requireThat(Number.isFinite(sleep) && sleep >= 0, '--sleep must be a nonnegative number');
   const sourceBytes = readFileSync(settings);
@@ -29,7 +48,9 @@ export function prepareSelection({ settings, output, side, sleep = 0 }) {
   requireThat(source.hooks && typeof source.hooks === 'object' && !Array.isArray(source.hooks), 'settings need a hooks table');
   const runDir = resolve(output);
   mkdirSync(runDir, { mode: 0o700 });
-  for (const dir of ['home/.claude', 'work', 'requests', 'payloads']) mkdirSync(join(runDir, dir), { recursive: true, mode: 0o700 });
+  const configDir = harness === 'codex' ? 'home/.codex' : 'home/.claude';
+  const configFile = harness === 'codex' ? 'home/.codex/hooks.json' : 'home/.claude/settings.json';
+  for (const dir of [configDir, 'work', 'requests', 'payloads']) mkdirSync(join(runDir, dir), { recursive: true, mode: 0o700 });
   const hooks = structuredClone(source.hooks), expected = {}, script = fileURLToPath(import.meta.url);
   for (const [event, groups] of Object.entries(hooks)) {
     requireThat(Array.isArray(groups), `${event}: hook groups must be an array`);
@@ -46,9 +67,9 @@ export function prepareSelection({ settings, output, side, sleep = 0 }) {
       }
     }
   }
-  writeJson(join(runDir, 'home/.claude/settings.json'), { hooks });
+  writeJson(join(runDir, configFile), { hooks });
   writeJson(join(runDir, 'expected-entries.json'), expected);
-  writeJson(join(runDir, 'probe.json'), { side, sleep });
+  writeJson(join(runDir, 'probe.json'), { ...(harness === 'claude-code' ? {} : { harness }), side, sleep });
   writeFileSync(join(runDir, 'source.sha256'), `${sha(sourceBytes)}  ${settings}\n`, { mode: 0o600 });
   return { runDir, events: Object.fromEntries(Object.entries(expected).map(([event, entries]) => [event, entries.length])) };
 }
@@ -226,7 +247,8 @@ const same = (left, right) => JSON.stringify([...left].sort()) === JSON.stringif
 export function mapSelection({ manifest, baselineRun, candidateRun, event }) {
   const set = readJson(manifest), route = (set.manifests ?? [set]).find((item) => item.event === event);
   requireThat(route, `${manifest}: no ${event} manifest`);
-  const native = routeOf(event);
+  const harness = route.harness ?? 'claude-code';
+  const native = routeOf(event, harness);
   // A declared addition runs inside the candidate relay's own entry, so it adds no settings entry.
   const candidateOnly = candidateAddition(route);
   const entries = (run) => (readJson(join(run, 'expected-entries.json'))[native.event] ?? []).map((item) => ({
@@ -243,7 +265,7 @@ export function mapSelection({ manifest, baselineRun, candidateRun, event }) {
     .filter((name) => typeof name === 'string' && !name.includes(':') && !branchNames.has(name));
   const unique = (list) => new Set(list.map((entry) => entry.command)).size === list.length;
   // Every matcher case the binding has: each must select exactly the entries the timed branches account for.
-  const cases = bindingCases(native, [...baselineAll, ...candidateAll]).map((item) => {
+  const cases = bindingCases(native, [...baselineAll, ...candidateAll], harness).map((item) => {
     const baseline = baselineAll.filter((entry) => entrySelects(entry, item)), candidate = candidateAll.filter((entry) => entrySelects(entry, item));
     const baselineGood = same(baseline.map((entry) => entry.name), Object.keys(mapping)) && missingReplacements.length === 0 && unique(baseline);
     const retainedGood = retained.every((name) => {
@@ -268,10 +290,10 @@ const PAYLOAD_NAME = /^([A-Za-z][A-Za-z0-9:_]*)-(\d+)-(\d+)(?:-(\d+))?\.json$/;
  * so an entry fired for another matcher's invocation fails; every case of the route must be shown, except
  * a case the caller names as one the mode cannot show (`notApplicable`), which is reported as such when
  * unshown. Each report lists the cases it showed.
- * @param {string[]} runDirs @param {{route: string, version: string, mode: string, sleep?: number, notApplicable?: string[]}} options
+ * @param {string[]} runDirs @param {{route: string, version: string, mode: string, sleep?: number, notApplicable?: string[], harness?: string}} options
  */
-export function judgeRoute(runDirs, { route: routeKey, version, mode, sleep = 0, notApplicable = [] }) {
-  const route = routeOf(routeKey);
+export function judgeRoute(runDirs, { route: routeKey, version, mode, sleep = 0, notApplicable = [], harness }) {
+  requireThat(harness === undefined || SELECTION_HARNESSES.includes(harness), '--harness must be claude-code or codex');
   requireThat(typeof version === 'string' && version.length > 0, 'a route verdict needs --version');
   requireThat(['interactive', 'print'].includes(mode), 'a route verdict needs --mode interactive or print');
   const reports = [];
@@ -279,12 +301,19 @@ export function judgeRoute(runDirs, { route: routeKey, version, mode, sleep = 0,
   for (const runDir of runDirs) {
     const checks = [], fail = (/** @type {string} */ text) => { checks.push(`${text} FAIL`); ok = false; };
     const probe = readJson(join(runDir, 'probe.json'));
-    const recorded = readFileSync(join(runDir, 'claude-version.txt'), 'utf8').trim().split(/\s+/)[0];
+    const runHarness = probe.harness ?? 'claude-code';
+    requireThat(SELECTION_HARNESSES.includes(runHarness), `${runDir}: unsupported probe harness ${runHarness}`);
+    if (harness === 'codex' || (harness === undefined && runHarness === 'codex')) {
+      requireThat(mode === 'interactive', 'codex selection runs in interactive mode only');
+    }
+    if (harness !== undefined && runHarness !== harness) fail(`harness ${runHarness} (expected ${harness})`);
+    const route = routeOf(routeKey, runHarness);
+    const recorded = recordedVersion(runDir, runHarness);
     if (recorded !== version) fail(`harness version ${recorded} (expected ${version})`);
     if (probe.mode !== mode) fail(`session mode ${probe.mode ?? 'unrecorded'} (expected ${mode})`);
     const entries = readJson(join(runDir, 'expected-entries.json'))[route.event];
     requireThat(Array.isArray(entries) && entries.length > 0, `${runDir}: expected entries lack ${route.event}`);
-    const cases = bindingCases(route, entries);
+    const cases = bindingCases(route, entries, runHarness);
     const records = logs(runDir);
     for (const record of records) if (!record.valid) fail(`invalid recorder record at ordinal ${record.ordinal}`);
     const starts = records.filter((r) => r.valid && r.event === route.event && r.what === 'start');
@@ -397,11 +426,21 @@ export const PROGRAMS = {
 
 /**
  * Prepare a selection run from a settings file and drive the harness through it: the default program (one
- * startup turn and one resumed turn) or a named program, in one session mode. probe.json records the side,
- * sleep, mode and program.
- * @param {{settings: string, output: string, side: string, mode: string, program?: string|null, sleep?: number, claude?: string}} options
+ * startup turn and one resumed turn, Claude Code only) or a named program, in one session mode. probe.json
+ * records the side, sleep, mode and program (and harness for Codex).
+ * @param {{settings: string, output: string, side: string, mode: string, harness?: string, program?: string|null, sleep?: number, claude?: string, codex?: string}} options
  */
-export async function runSelection({ settings, output, side, mode, program: name = null, sleep = 0, claude }) {
+export async function runSelection({ settings, output, side, mode, harness = 'claude-code', program: name = null, sleep = 0, claude, codex }) {
+  requireThat(SELECTION_HARNESSES.includes(harness), '--harness must be claude-code or codex');
+  if (harness === 'codex') {
+    requireThat(mode === 'interactive', 'codex selection runs in interactive mode only');
+    requireThat(name === 'routes', 'codex selection requires --program routes');
+    const result = prepareSelection({ settings: resolve(settings), output, side, sleep, harness: 'codex' });
+    writeJson(join(result.runDir, 'probe.json'), { harness: 'codex', side, sleep, mode, program: 'routes' });
+    const { runCodexTurns } = await import('./live.mjs');
+    await runCodexTurns({ runDir: result.runDir, codex, label: side, sleep });
+    return result;
+  }
   requireThat(['interactive', 'print'].includes(mode), 'run needs --mode interactive or print');
   requireThat(name === null || Object.hasOwn(PROGRAMS, name), `unknown --program; choose from ${Object.keys(PROGRAMS).join(', ')}`);
   const result = prepareSelection({ settings: resolve(settings), output, side, sleep });
@@ -419,22 +458,22 @@ async function main() {
   if (command === 'record') { recordSelection(argv); return 0; }
   if (command === 'prepare' || command === 'run') {
     const { values } = parseArgs({ args: argv, options: { settings: { type: 'string' }, output: { type: 'string' }, side: { type: 'string' }, sleep: { type: 'string' },
-      ...(command === 'run' ? { mode: { type: 'string' }, claude: { type: 'string' }, program: { type: 'string' } } : {}) } });
+      harness: { type: 'string' }, ...(command === 'run' ? { mode: { type: 'string' }, claude: { type: 'string' }, codex: { type: 'string' }, program: { type: 'string' } } : {}) } });
     requireThat(values.settings && values.output && values.side, `${command} needs --settings, --output and --side`);
-    const sleep = Number(values.sleep ?? 0);
+    const sleep = Number(values.sleep ?? 0), harness = values.harness ?? 'claude-code';
     const result = command === 'run'
-      ? await runSelection({ settings: values.settings, output: values.output, side: values.side, mode: values.mode, program: values.program ?? null, sleep, claude: values.claude })
-      : prepareSelection({ settings: resolve(values.settings), output: values.output, side: values.side, sleep });
+      ? await runSelection({ settings: values.settings, output: values.output, side: values.side, mode: values.mode, harness, program: values.program ?? null, sleep, claude: values.claude, codex: values.codex })
+      : prepareSelection({ settings: resolve(values.settings), output: values.output, side: values.side, sleep, harness });
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
     return 0;
   }
   if (command === 'verdict') {
     const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: {
-      sleep: { type: 'string' }, route: { type: 'string' }, version: { type: 'string' }, mode: { type: 'string' } } });
+      sleep: { type: 'string' }, route: { type: 'string' }, version: { type: 'string' }, mode: { type: 'string' }, harness: { type: 'string' } } });
     requireThat(positionals.length > 0, 'verdict needs RUN_DIR...');
     const runDirs = positionals.map((dir) => resolve(dir)), sleep = Number(values.sleep ?? 0);
     if (values.route !== undefined) {
-      const report = judgeRoute(runDirs, { route: values.route, version: values.version ?? '', mode: values.mode ?? '', sleep });
+      const report = judgeRoute(runDirs, { route: values.route, version: values.version ?? '', mode: values.mode ?? '', sleep, harness: values.harness });
       for (const run of report.reports) {
         process.stdout.write(`${basename(run.runDir)} (${values.route}, ${run.version} ${run.mode}) | ${run.checks.join(' | ')}\n`);
         process.stdout.write(`  payloads ${JSON.stringify(run.payloads)}\n`);
@@ -442,7 +481,7 @@ async function main() {
       process.stdout.write(`${report.ok ? 'ALL PASS' : 'SOME FAIL'}\n`);
       return report.ok ? 0 : 1;
     }
-    requireThat(values.version === undefined && values.mode === undefined, '--version and --mode need --route');
+    requireThat(values.version === undefined && values.mode === undefined && values.harness === undefined, '--version, --mode and --harness need --route');
     const report = judgeSelection(runDirs, { sleep });
     for (const run of report.reports) {
       process.stdout.write(`${basename(run.runDir)} | ${run.checks.join(' | ')}\n`);

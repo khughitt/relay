@@ -33,6 +33,40 @@ function firstIsClaudeSettings(file) {
   const other = ['codex', 'agy'].find((harness) => wiresHarness(hooks, harness));
   if (other) usage(`the first --settings FILE must be the Claude Code settings file the selection run plans over; ${file} wires relay hooks for ${other}, not claude-code`);
 }
+
+/**
+ * Which declared --settings file the selection run for `harness` plans over: for Claude Code the first
+ * file; for Codex the first readable file wiring relay Codex hooks, else the first readable file wiring
+ * no other harness (for example a native-only or empty Codex hooks.json), else null.
+ * @param {string} harness @param {string[]} settings @param {{read?: (file: string) => string}} [options]
+ * @returns {string|null}
+ */
+export function selectHarnessSettings(harness, settings, { read = (file) => readFileSync(file, 'utf8') } = {}) {
+  if (harness === 'claude-code') return settings[0] ?? null;
+  if (harness !== 'codex') return null;
+  /** @type {string|null} */
+  let fallback = null;
+  for (const file of settings) {
+    let hooks;
+    try { hooks = JSON.parse(read(file)).hooks; } catch { continue; }
+    if (wiresHarness(hooks, 'codex')) return file;
+    if (fallback === null && !['claude-code', 'agy'].some((other) => wiresHarness(hooks, other))) fallback = file;
+  }
+  return fallback;
+}
+
+/** @param {string[]} settings */
+function requireCodexSettings(settings) {
+  if (selectHarnessSettings('codex', settings) !== null) return;
+  const details = settings.map((file) => {
+    let hooks;
+    try { hooks = JSON.parse(readFileSync(file, 'utf8')).hooks; }
+    catch (error) { return `${file} cannot be read: ${error instanceof Error ? error.message : String(error)}`; }
+    const other = ['claude-code', 'agy'].find((harness) => wiresHarness(hooks, harness));
+    return other ? `${file} wires relay hooks for ${other}, not codex` : `${file} is unusable`;
+  });
+  usage(`run --harness codex needs a readable Codex hooks file in --settings (${details.join('; ')})`);
+}
 const ROOT = join(HERE, '../..');
 /** The entry the reserved run's own `probe` process is started through. */
 const SELF = join(HERE, 'contract.mjs');
@@ -72,9 +106,10 @@ function realHost(env, { wrapped, settings, manifestSets, workload, promoteTo = 
     hostname: hostname(), outsideHome: (file) => outsideHome(file, env.HOME), promoteTo,
     command: ({ harness, mode, version, binary, runDir }) => {
       const bwrap = wrapped ? which('bwrap', env.PATH) ?? usage('bwrap is not on PATH') : null;
+      const selected = selectHarnessSettings(harness, settings);
       return [...(bwrap ? [bwrap, '--dev-bind', '/', '/', '--unshare-net', '--die-with-parent'] : []), process.execPath, SELF, 'probe',
         '--harness', harness, '--mode', mode, '--version', version, '--run-dir', runDir, '--harness-bin', binary, '--workload', workload,
-        ...(harness === 'claude-code' ? ['--settings', settings[0]] : []),
+        ...(selected !== null ? ['--settings', selected] : []),
         ...manifestSets.flatMap((set) => ['--manifest-set', set])];
     },
     childEnv: (runDir) => ({ PATH: env.PATH ?? '/usr/bin:/bin', HOME: join(runDir, 'home'), LANG: 'C.UTF-8', RELAY_STATE_DIR: join(runDir, 'relay-state') }),
@@ -114,6 +149,7 @@ export async function main(argv) {
     const probed = PROBED[/** @type {keyof typeof PROBED} */ (harness)] ?? usage(`the probe runs ${Object.keys(PROBED).join(' and ')}, not ${harness}`);
     if (!probed.modes.includes(mode)) usage(`${harness} is probed in ${probed.modes.join(' and ')} mode, not ${mode}`);
     if (Boolean(values['reset-attempts']) !== Boolean(values.authority)) usage('--reset-attempts needs --authority "<who approved, when, where>" (fresh authority beyond the standing grant), and --authority goes only with it');
+    if (harness === 'codex') requireCodexSettings(settings);
     const visible = interfaces();
     if (visible.length !== 1 || visible[0] !== 'lo') usage(`refusing to run: interfaces ${visible.join(', ')} are visible; start run under bwrap --dev-bind / / --unshare-net --die-with-parent`);
     const binary = values['harness-bin'] ?? which(probed.command, env.PATH) ?? usage(`${probed.command} is not on PATH; pass --harness-bin`);

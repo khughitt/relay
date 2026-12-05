@@ -318,3 +318,104 @@ export async function runClaudeTurns({ runDir, mode, claude, label, replies, sle
     await stub.stop();
   }
 }
+
+/**
+ * Run the Codex interactive routes selection session against a private CODEX_HOME whose hooks.json was
+ * prepared by selection.mjs: startup (SessionStart), a prompt calling an escalated exec_command (UserPromptSubmit,
+ * PreToolUse Bash, PermissionRequest, Stop), a second prompt calling spawn_agent (PreToolUse spawn_agent,
+ * SubagentStart, SubagentStop, Stop), and /quit (SessionEnd).
+ * @param {{runDir: string, codex?: string, label: string, sleep?: number, timeoutMs?: number}} options
+ */
+export async function runCodexTurns({ runDir, codex, label, sleep = 0, timeoutMs = 120000 }) {
+  requireThat(typeof label === 'string' && label.length > 0, 'runCodexTurns needs a caller-supplied label');
+  const [{ assistantMessage, completed, functionCall, responseCreated, startScriptedProvider }, { probeEnvironment }] = await Promise.all([
+    import('../codex-question/provider.mjs'),
+    import('../codex-question/private-server.mjs'),
+  ]);
+  const root = resolve(runDir), work = join(root, 'work'), requests = join(root, 'requests');
+  mkdirSync(work, { recursive: true, mode: 0o700 });
+  mkdirSync(requests, { recursive: true, mode: 0o700 });
+  const executable = harnessPath(codex, 'codex');
+  let n = 0;
+  /** @param {any} r */
+  const route = (r) => {
+    n++;
+    const say = (/** @type {string} */ text) => [responseCreated(`r${n}`), assistantMessage(`m${n}`, text), completed(`r${n}`)];
+    const call = (/** @type {string} */ id, /** @type {string} */ name, /** @type {any} */ args) => {
+      const found = r.toolNames.find((/** @type {any} */ t) => t.name === name);
+      return found ? [responseCreated(`r${n}`), functionCall(id, name, args, found.namespace ?? undefined), completed(`r${n}`)] : say(`no ${name} tool`);
+    };
+    const answered = (/** @type {string} */ id) => r.functionCallOutputs.some((/** @type {any} */ o) => o.callId === id);
+    const last = r.userTexts.filter((/** @type {string} */ t) => !t.startsWith('<hook_prompt')).at(-1) ?? '';
+    if (r.userTexts.some((/** @type {string} */ t) => t.includes('CHILD-TASK'))) return say('child task done');
+    if (last.includes('selection routes: spawn a child')) {
+      if (!answered('spawn-routes')) return call('spawn-routes', 'spawn_agent', { message: 'CHILD-TASK: reply and stop' });
+      return say('selection routes spawn done');
+    }
+    if (last.includes('selection routes: run the command')) {
+      if (!answered('allow-routes')) return call('allow-routes', 'exec_command', {
+        cmd: 'touch selection-probe-routes.txt', sandbox_permissions: 'require_escalated', justification: 'selection probe',
+      });
+      return say('selection routes turn done');
+    }
+    return say('selection routes reply');
+  };
+  const provider = await startScriptedProvider({ script: Array.from({ length: 400 }, () => route), onBody: (index, body) => {
+    writeFileSync(join(requests, `${String(index).padStart(3, '0')}-responses.json`), JSON.stringify(body), { mode: 0o600 });
+  } });
+  const owner = ownedProcesses({ timeoutMs });
+  owner.onAbort(() => { void provider.close().catch(() => {}); });
+  try {
+    const env = { ...probeEnvironment(root), TERM: 'xterm-256color', LANG: 'C.UTF-8' };
+    for (const dir of [env.HOME, env.CODEX_HOME, env.XDG_RUNTIME_DIR, env.XDG_CONFIG_HOME, env.XDG_STATE_HOME, env.XDG_CACHE_HOME]) {
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+    }
+    writeFileSync(join(env.CODEX_HOME, 'config.toml'), [
+      'model = "mock-model"', 'model_provider = "relay_scripted"', 'approval_policy = "on-request"', 'sandbox_mode = "workspace-write"',
+      'cli_auth_credentials_store = "file"',
+      `[projects.${JSON.stringify(work)}]`, 'trust_level = "trusted"',
+      '[model_providers.relay_scripted]', 'name = "relay scripted"', `base_url = ${JSON.stringify(provider.baseUrl)}`, 'wire_api = "responses"',
+      'request_max_retries = 0', 'stream_max_retries = 0', 'supports_websockets = false', 'requires_openai_auth = false',
+      '[tui]', 'screen_reader_detection_done = true', 'show_tooltips = false', '',
+    ].join('\n'), { mode: 0o600 });
+    const driver = (/** @type {string} */ message) => writeFileSync(join(root, 'driver.log'), `${new Date().toISOString()} ${message}\n`, { flag: 'a', mode: 0o600 });
+    const version = await owner.run(executable, ['--version'], { cwd: work, env, timeout: 10000 });
+    requireThat(version.code === 0, `codex --version failed: ${version.stderr}`);
+    writeFileSync(join(root, 'codex-version.txt'), version.stdout, { mode: 0o600 });
+    const terminal = privateTmux({ root, label, owner, log: driver });
+    try {
+      const command = ['env', '-i', ...Object.entries(env).map(([key, value]) => `${key}=${value}`), executable,
+        '--dangerously-bypass-hook-trust', '--no-alt-screen'].map(shellQuote).join(' ');
+      await terminal.start(command, work);
+      const has = (/** @type {string} */ text) => async () => (await terminal.pane()).includes(text);
+      const seen = (/** @type {string} */ event, /** @type {Record<string, unknown>} */ fields = {}) => payloadSeen(root, event, fields);
+      await terminal.waitFor('prompt ready', has('for shortcuts'), 60000);
+      await terminal.waitFor('SessionStart payload', seen('SessionStart'), 30000);
+      await terminal.snapshot('start');
+      await terminal.submit('selection routes: run the command');
+      await terminal.waitFor('approval prompt', has('Would you like to run'), 90000);
+      await terminal.waitFor('PermissionRequest payload', seen('PermissionRequest'), 60000);
+      await terminal.snapshot('approval');
+      await terminal.keys('Enter');
+      await terminal.waitFor('turn done', has('selection routes turn done'), 120000);
+      await terminal.waitFor('Stop payload', seen('Stop'), 60000);
+      await terminal.snapshot('turn');
+      await terminal.submit('selection routes: spawn a child');
+      await terminal.waitFor('parent turn after spawn', has('selection routes spawn done'), 120000);
+      await terminal.snapshot('child');
+      await terminal.waitFor('SubagentStart payload', seen('SubagentStart'), 60000);
+      await terminal.waitFor('SubagentStop payload', seen('SubagentStop'), 60000);
+      await terminal.waitFor('prompt ready', has('for shortcuts'), 120000);
+      await delay(Math.round(sleep * 1000) + 2000);
+      await terminal.submit('/quit');
+      await terminal.waitFor('session exit', async () => !(await terminal.alive()), 90000);
+    } finally {
+      terminal.close();
+    }
+    driver('done');
+    return { runDir: root, mode: 'interactive', label, codex: executable, version: readFileSync(join(root, 'codex-version.txt'), 'utf8').trim() };
+  } finally {
+    owner.close();
+    await provider.close();
+  }
+}

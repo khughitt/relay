@@ -199,3 +199,76 @@ process.stdin.on('data', (chunk) => {
     assert.equal(result.status, 0, `${route}: ${result.stdout}`);
   }
 });
+
+test('selection run --harness codex --program routes drives one interactive Codex session and passes every installer route', { skip: tmux ? false : 'tmux is not installed' }, async (t) => {
+  // Break caught: Codex interactive routes selection must drive CODEX_HOME/hooks.json through all eight
+  // installer events, including both matching and non-matching PreToolUse tool names.
+  const dir = scratch(t);
+  const fixture = pathToFileURL(join(root, 'tests/fixtures/hook-harness.mjs')).href;
+  const fake = join(dir, 'fake-codex-tui.mjs');
+  writeFileSync(fake, `#!/usr/bin/env node
+import { join } from 'node:path';
+import { fireHooks } from ${JSON.stringify(fixture)};
+if (process.argv.includes('--version')) { console.log('codex-cli 0.174.0'); process.exit(0); }
+const settings = join(process.env.CODEX_HOME, 'hooks.json');
+const fire = (payload) => fireHooks(settings, { session_id: 'codex-tui', transcript_path: '/t/rollout.jsonl', cwd: process.cwd(), ...payload });
+const say = (text) => process.stdout.write(text + '\\r\\n');
+let state = 'prompt', line = '';
+fire({ hook_event_name: 'SessionStart', source: 'startup', model: 'mock-model' });
+say('? for shortcuts');
+process.stdin.setRawMode(true);
+process.stdin.on('data', (chunk) => {
+  for (const ch of chunk.toString('utf8')) {
+    if (ch !== '\\r') { line += ch; continue; }
+    const text = line; line = '';
+    if (state === 'approval') {
+      state = 'prompt';
+      fire({ hook_event_name: 'Stop', stop_hook_active: false });
+      say('selection routes turn done');
+      say('? for shortcuts');
+      continue;
+    }
+    if (text === '/quit') { fire({ hook_event_name: 'SessionEnd' }); process.exit(0); }
+    fire({ hook_event_name: 'UserPromptSubmit', prompt: text });
+    if (text.endsWith('run the command')) {
+      fire({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 'call_1', tool_input: { command: 'touch selection-probe-routes.txt' } });
+      fire({ hook_event_name: 'PermissionRequest', tool_name: 'Bash', tool_input: { command: 'touch selection-probe-routes.txt' } });
+      say('Would you like to run');
+      state = 'approval';
+    } else if (text.endsWith('spawn a child')) {
+      fire({ hook_event_name: 'PreToolUse', tool_name: 'spawn_agent', tool_use_id: 'call_2', tool_input: { message: 'CHILD-TASK' } });
+      fire({ hook_event_name: 'SubagentStart', agent_id: 'worker-1', agent_type: 'default' });
+      fire({ hook_event_name: 'SubagentStop', agent_id: 'worker-1', agent_type: 'default', stop_hook_active: false });
+      fire({ hook_event_name: 'Stop', stop_hook_active: false });
+      say('selection routes spawn done');
+      say('? for shortcuts');
+    }
+  }
+});
+`, { mode: 0o755 });
+  const { planHooks, bindingsFor } = await import(pathToFileURL(join(root, 'src/install/hooks.js')).href);
+  const base = { hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', timeout: 5, command: '/usr/local/bin/codex-bash-only' }] }] } };
+  const planned = planHooks({ text: JSON.stringify(base, null, 2), harness: 'codex', relayBin: join(root, 'bin/relay.js'),
+    subscribersPath: join(dir, 'subscribers.json'), nodeBin: process.execPath, bindings: bindingsFor('codex') });
+  const settings = join(dir, 'hooks.json');
+  writeFileSync(settings, planned);
+  const runDir = join(dir, 'codex-run'), env = childEnv(dir);
+  const run = spawnSync(process.execPath, [selection, 'run', '--harness', 'codex', '--settings', settings, '--output', runDir, '--side', 'candidate',
+    '--mode', 'interactive', '--program', 'routes', '--codex', fake], { encoding: 'utf8', env, timeout: 90000 });
+  assert.equal(run.status, 0, `${run.stderr || run.stdout}\n${readFileSync(join(runDir, 'driver.log'), 'utf8')}`);
+  assert.deepEqual(JSON.parse(readFileSync(join(runDir, 'probe.json'), 'utf8')),
+    { harness: 'codex', side: 'candidate', sleep: 0, mode: 'interactive', program: 'routes' });
+  assert.equal(readFileSync(join(runDir, 'codex-version.txt'), 'utf8').trim(), 'codex-cli 0.174.0');
+  for (const route of ['SessionStart', 'SubagentStart', 'UserPromptSubmit', 'PreToolUse', 'PermissionRequest', 'Stop', 'SubagentStop', 'SessionEnd']) {
+    const result = spawnSync(process.execPath, [selection, 'verdict', '--harness', 'codex', '--route', route, '--version', '0.174.0', '--mode', 'interactive', runDir], { encoding: 'utf8', env });
+    assert.equal(result.status, 0, `${route}: ${result.stderr || result.stdout}`);
+  }
+  const printMode = spawnSync(process.execPath, [selection, 'run', '--harness', 'codex', '--settings', settings, '--output', join(dir, 'bad-mode'),
+    '--side', 'candidate', '--mode', 'print', '--program', 'routes', '--codex', fake], { encoding: 'utf8', env });
+  assert.equal(printMode.status, 2);
+  assert.match(printMode.stderr, /interactive mode only/);
+  const noProgram = spawnSync(process.execPath, [selection, 'run', '--harness', 'codex', '--settings', settings, '--output', join(dir, 'bad-prog'),
+    '--side', 'candidate', '--mode', 'interactive', '--codex', fake], { encoding: 'utf8', env });
+  assert.equal(noProgram.status, 2);
+  assert.match(noProgram.stderr, /requires --program routes/);
+});

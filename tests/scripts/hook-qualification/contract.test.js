@@ -8,12 +8,16 @@ import { fileURLToPath } from 'node:url';
 import { readStore, recordCutovers, storePath, updateStore } from '../../../src/qualification/index.js';
 import { bindingsFor } from '../../../src/install/hooks.js';
 import { contractBlock, decodeFinding, liveCells } from '../../../scripts/hook-qualification/contract/cells.mjs';
-import { absentIn, routesFor } from '../../../scripts/hook-qualification/contract/probe.mjs';
+import { absentIn, harnessSelection, routesFor } from '../../../scripts/hook-qualification/contract/probe.mjs';
+import { selectHarnessSettings } from '../../../scripts/hook-qualification/contract/command.mjs';
 import { runAttempt } from '../../../scripts/hook-qualification/contract/attempt.mjs';
 import { recoverAlarm, watchPass } from '../../../scripts/hook-qualification/contract/watch.mjs';
 import { pruneRuns, survivorsOf } from '../../../scripts/hook-qualification/contract/supervisor.mjs';
 import { desktopNotifier, wiresRoute } from '../../../scripts/hook-qualification/contract/alarms.mjs';
 import * as claude from '../../../scripts/hook-qualification/probes/claude.mjs';
+import * as codex from '../../../scripts/hook-qualification/probes/codex.mjs';
+import { prepareSelection } from '../../../scripts/hook-qualification/selection.mjs';
+import { fireHooks } from '../../fixtures/hook-harness.mjs';
 import { fixtureHost } from '../../fixtures/contract-host.js';
 import { createProcessOps } from '../../../src/bus/proc.js';
 import { detectHarnesses, harnessErrorHolds, HARNESS_ERROR } from '../../../scripts/hook-qualification/contract/host.mjs';
@@ -571,4 +575,104 @@ test('decode drifts only on a case the benchmark timed; a shown case it never ti
   assert.match(untimed.evidence[0], /AskUserQuestion: not timed by the benchmark/);
   assert.equal(run([{ case: 'other', ok: false, problems: [absent], timed: true }]).status, 'drift', 'a timed case that lacks a field still drifts');
   assert.equal(run([{ case: 'other', ok: true, problems: [], timed: true }]).status, 'passed');
+});
+
+test('selectHarnessSettings picks the Codex hooks table from a mixed --settings list without displacing Claude Code', (t) => {
+  const dir = scratch(t);
+  const claudeFile = join(dir, 'claude.json'), codexFile = join(dir, 'codex.json'), nativeCodex = join(dir, 'native-codex.json');
+  writeFileSync(claudeFile, JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: relayHook('Stop') }] }] } }));
+  writeFileSync(codexFile, JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: relayHook('Stop').replace('--harness claude-code', '--harness codex') }] }] } }));
+  writeFileSync(nativeCodex, JSON.stringify({ hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: '/usr/local/bin/turn-pause' }] }] } }));
+  assert.equal(selectHarnessSettings('claude-code', [claudeFile, codexFile]), claudeFile);
+  assert.equal(selectHarnessSettings('codex', [claudeFile, codexFile]), codexFile);
+  assert.equal(selectHarnessSettings('codex', [claudeFile, nativeCodex]), nativeCodex);
+  assert.equal(selectHarnessSettings('codex', [claudeFile]), null, 'a Claude-only settings list supplies no Codex hooks table');
+});
+
+test('harnessSelection wires Codex installer bindings into passed, drift and unknown selection cells while keeping decode tied to its own manifests', async (t) => {
+  // Break caught: Codex contract runs must produce exact-version selection cells (passed on matching cases,
+  // drift on an unexpected handler, unknown on an unshown case) and leave decode unknown without Codex manifests.
+  const workload = join(root, 'scripts/hook-qualification/workload.json');
+  const bindings = bindingsFor('codex');
+  const runCodexFixture = async (name, { fireEvents = null, ignoreMatchers = false, manifestSets = [] } = {}) => {
+    const dir = join(scratch(t), name), hostHooks = join(dir, 'hooks.json'), runDir = join(dir, 'run');
+    mkdirSync(runDir, { recursive: true });
+    writeFileSync(hostHooks, JSON.stringify({ hooks: {
+      PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', timeout: 5, command: '/usr/local/bin/codex-bash-only' }] }],
+    } }));
+    const findings = await harnessSelection({
+      harness: 'codex', runDir, mode: 'interactive', version: '0.174.0', binary: '/usr/bin/codex', label: `codex-fixture-${name}`,
+      bindings, settings: hostHooks, manifestSets, workload, checkout: root,
+      run: async ({ settings, output, side, mode, harness }) => {
+        const prepared = prepareSelection({ settings, output, side, harness });
+        writeFileSync(join(prepared.runDir, 'probe.json'), JSON.stringify({ harness: 'codex', side, sleep: 0, mode, program: 'routes' }));
+        writeFileSync(join(prepared.runDir, 'codex-version.txt'), 'codex-cli 0.174.0\n');
+        const cwd = join(prepared.runDir, 'work');
+        const common = { session_id: 'codex-thread-1', transcript_path: '/home/u/.codex/sessions/rollout.jsonl', cwd };
+        const payloads = {
+          SessionStart: { ...common, hook_event_name: 'SessionStart', source: 'startup', model: 'mock-model' },
+          UserPromptSubmit: { ...common, hook_event_name: 'UserPromptSubmit', prompt: 'selection routes: run the command' },
+          Bash: { ...common, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 'call_1', tool_input: { command: 'touch selection-probe-routes.txt' } },
+          PermissionRequest: { ...common, hook_event_name: 'PermissionRequest', tool_name: 'Bash', tool_input: { command: 'touch selection-probe-routes.txt' } },
+          Stop: { ...common, hook_event_name: 'Stop', stop_hook_active: false },
+          spawn_agent: { ...common, hook_event_name: 'PreToolUse', tool_name: 'spawn_agent', tool_use_id: 'call_2', tool_input: { message: 'CHILD-TASK' } },
+          SubagentStart: { ...common, hook_event_name: 'SubagentStart', agent_id: 'worker-1', agent_type: 'default' },
+          SubagentStop: { ...common, hook_event_name: 'SubagentStop', agent_id: 'worker-1', agent_type: 'default', stop_hook_active: false },
+          SessionEnd: { session_id: 'codex-thread-1', cwd, hook_event_name: 'SessionEnd' },
+        };
+        for (const key of fireEvents ?? Object.keys(payloads)) {
+          fireHooks(join(prepared.runDir, 'home/.codex/hooks.json'), payloads[key], { ignoreMatchers });
+        }
+        return prepared;
+      },
+    });
+    const probes = {
+      delivery: { passed: true, findings: { SessionStartContext: { size: 10000, outcome: 'intact' }, UserPromptSubmitContext: { size: 10000, outcome: 'intact' },
+        observed: { seen: Object.values(codex.KINDS), missing: [] } }, checks: [...ok, check('context SessionStart', 'passed'), check('context UserPromptSubmit', 'passed'),
+        check('prompt blocked', 'passed'), check('tool allowed', 'passed'), check('tool denied', 'passed'), check('observers', 'passed')] },
+      'stop-retry': { passed: true, findings: {}, checks: [...ok, check('retry Stop', 'passed'), check('retry SubagentStop', 'passed'), check('model requests', 'passed')] },
+      'outer-timeout': { error: 'skipped in fixture' },
+      'outer-kill': { error: 'skipped in fixture' },
+    };
+    return contractBlock({ harness: 'codex', version: '0.174.0', mode: 'interactive', platform: process.platform, relayCommit: 'c'.repeat(40),
+      at: '2026-12-05T10:00:00.000Z', note: 'codex selection fixture', routes: routesFor('codex', codex, bindings),
+      label: `codex-fixture-${name}`, probes, selection: findings.selection, decode: findings.decode, notApplicable: () => null });
+  };
+
+  const passed = await runCodexFixture('passed');
+  for (const route of passed.routes) {
+    assert.equal(route.selection.status, 'passed', `${route.event}/${route.role}: ${route.selection.evidence.join('; ')}`);
+    assert.equal(route.decode.status, 'unknown', 'without Codex timed manifests, decode stays unknown');
+    assert.match(route.decode.evidence[0], /no timed input for /);
+  }
+  assert.deepEqual(passed.routes.find((route) => route.event === 'PreToolUse' && route.role === 'guard').cases, ['Bash', 'other']);
+  assert.deepEqual(passed.routes.find((route) => route.event === 'SessionEnd').cases, ['all']);
+
+  const drifted = await runCodexFixture('drifted', { ignoreMatchers: true });
+  assert.equal(cell(drifted, 'PreToolUse', 'guard', 'selection').status, 'drift');
+  assert.equal(cell(drifted, 'Stop', 'guard', 'selection').status, 'passed');
+
+  const unshown = await runCodexFixture('unshown', { fireEvents: ['SessionStart', 'UserPromptSubmit', 'Bash', 'PermissionRequest', 'Stop', 'SessionEnd'] });
+  assert.equal(cell(unshown, 'PreToolUse', 'guard', 'selection').status, 'unknown');
+  assert.deepEqual(unshown.routes.find((route) => route.event === 'PreToolUse' && route.role === 'guard').cases, ['Bash']);
+  assert.equal(cell(unshown, 'SubagentStop', 'guard', 'selection').status, 'unknown');
+  assert.equal(cell(unshown, 'Stop', 'guard', 'selection').status, 'passed');
+
+  const manifestDir = join(scratch(t), 'codex-manifest');
+  mkdirSync(join(manifestDir, 'fixture', 'cwd'), { recursive: true });
+  const manifestFile = join(manifestDir, 'codex-stop.json');
+  writeFileSync(manifestFile, JSON.stringify({ schema: 1, host: 'host-a', manifests: [{
+    harness: 'codex', event: 'Stop', fixture: 'fixture',
+    payload: { session_id: 'codex-thread-1', hook_event_name: 'Stop', stop_hook_active: false },
+  }] }));
+  const withManifest = await runCodexFixture('with-manifest', { manifestSets: [manifestFile] });
+  assert.equal(cell(withManifest, 'Stop', 'guard', 'decode').status, 'passed');
+  assert.equal(cell(withManifest, 'PreToolUse', 'guard', 'decode').status, 'unknown', 'routes without a Codex manifest remain unknown');
+
+  const cliDir = scratch(t), claudeOnly = join(cliDir, 'claude.json');
+  writeFileSync(claudeOnly, JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: relayHook('Stop') }] }] } }));
+  const wrongSettings = spawnSync(process.execPath, [CONTRACT, 'run', '--harness', 'codex', '--mode', 'interactive', '--reason', 'x', '--settings', claudeOnly],
+    { encoding: 'utf8', env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: cliDir, RELAY_STATE_DIR: join(cliDir, 'state') } });
+  assert.equal(wrongSettings.status, 2);
+  assert.match(wrongSettings.stderr, /codex hooks file.*wires relay hooks for claude-code, not codex/i);
 });

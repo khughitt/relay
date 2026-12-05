@@ -47,16 +47,28 @@ export const MATCHER_FIELDS = Object.freeze({
 });
 
 /**
+ * Known matcher fields per harness: Codex `SessionEnd` carries no `reason` matcher field, so non-wildcard
+ * matchers on Codex `SessionEnd` are refused and wildcard entries use case `all`.
+ * @type {Readonly<Record<string, Readonly<Record<string, string>>>>}
+ */
+export const HARNESS_MATCHER_FIELDS = Object.freeze({
+  'claude-code': MATCHER_FIELDS,
+  codex: Object.freeze({ SessionStart: 'source', PreToolUse: 'tool_name', PostToolUse: 'tool_name' }),
+});
+
+/**
  * Split a relay route key (`Notification:idle_prompt`) into the native event and the matcher value it
  * binds, or null for a plain route that binds every invocation of its event.
- * @param {string} route
+ * @param {string} route @param {string} [harness]
  */
-export function routeOf(route) {
+export function routeOf(route, harness = 'claude-code') {
+  if (!Object.hasOwn(HARNESS_MATCHER_FIELDS, harness)) throw new Error(`${harness}: unsupported hook settings harness`);
+  const fields = HARNESS_MATCHER_FIELDS[harness];
   const [event, ...rest] = String(route).split(':');
   const matcher = rest.length ? rest.join(':') : null;
   if (!/^[A-Z][A-Za-z]*$/.test(event) || (matcher !== null && !/^[A-Za-z0-9_]+$/.test(matcher))) throw new Error(`${route}: unsupported route key`);
-  if (matcher !== null && !MATCHER_FIELDS[event]) throw new Error(`${route}: ${event} has no known matcher field`);
-  return { route: String(route), event, matcher, field: MATCHER_FIELDS[event] ?? null };
+  if (matcher !== null && !fields[event]) throw new Error(`${route}: ${event} has no known matcher field`);
+  return { route: String(route), event, matcher, field: fields[event] ?? null };
 }
 
 const wildcard = (/** @type {unknown} */ matcher) => matcher === undefined || matcher === null || matcher === '' || matcher === '*';
@@ -108,19 +120,20 @@ export function caseOf(route, cases, payload) {
   return cases.find((item) => !item.other && item.value === value) ?? cases.find((item) => item.other) ?? null;
 }
 
-/** Whether a settings entry (`{command}`) is the relay `hook` command bound to this route key. @param {{command: string}} entry @param {string} routeKey */
-export function isRouteBinding(entry, routeKey) {
-  return parseRelayHookCommand(commandWords(entry.command))?.event === routeKey;
+/** Whether a settings entry (`{command}`) is the relay `hook` command bound to this route key. @param {{command: string}} entry @param {string} routeKey @param {string|null} [harness] */
+export function isRouteBinding(entry, routeKey, harness = null) {
+  const command = parseRelayHookCommand(commandWords(entry.command));
+  return command?.event === routeKey && (harness === null || command.harness === harness);
 }
 
 /**
  * The matcher cases of the route's own binding: the cases of routeCases in which the route's relay entry
  * is selected. A case the binding never runs in is not the binding's, whatever else the event's groups
  * select. Refuses entries holding no binding for the route.
- * @param {{route: string, event: string, matcher: string|null, field: string|null}} route @param {{matcher?: unknown, command: string}[]} entries
+ * @param {{route: string, event: string, matcher: string|null, field: string|null}} route @param {{matcher?: unknown, command: string}[]} entries @param {string|null} [harness]
  */
-export function bindingCases(route, entries) {
-  const bindings = entries.filter((entry) => isRouteBinding(entry, route.route));
+export function bindingCases(route, entries, harness = null) {
+  const bindings = entries.filter((entry) => isRouteBinding(entry, route.route, harness));
   if (!bindings.length) throw new Error(`${route.route}: no relay hook command for this route among the ${route.event} entries`);
   return routeCases(route, entries).filter((item) => bindings.some((entry) => entrySelects(entry, item)));
 }
@@ -144,10 +157,10 @@ export function sameHooksTable(a, b) {
  * Find the deployed relay binding for one route in a frozen settings hooks table: the one relay `hook`
  * command, under the route's native event, whose last argument is the route key. A route naming a
  * matcher must sit in a group whose matcher selects it.
- * @param {any} hooks @param {string} routeKey
+ * @param {any} hooks @param {string} routeKey @param {string} [harness]
  */
-export function deployedRelayBinding(hooks, routeKey) {
-  const route = routeOf(routeKey);
+export function deployedRelayBinding(hooks, routeKey, harness = 'claude-code') {
+  const route = routeOf(routeKey, harness);
   /** @type {any[]} */
   const groups = hooks?.[route.event] ?? [];
   const candidates = groups.flatMap((group) => (group.hooks ?? []).flatMap((/** @type {any} */ hook) => {
