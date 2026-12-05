@@ -61,6 +61,9 @@ function newRow(agentId, process, source) {
 export function createBroadcast({ store, serial, current, commit, clock, processOps }, { admission, host, readRegistry, verify }) {
   /** @type {WeakMap<Row,number>} */
   const verifiedMembership = new WeakMap();
+  /** @type {Map<string,{membership:number,ticket:number,revision:number,digest:string|null,unknownAt:number|null}>} */
+  const coverageOrder = new Map();
+  let coverageTicket = 0;
   /** @param {StrongHold} entry @param {Frame['call']} call */
   const frameFor = (entry, call) => (/** @type {const} */ ({ schema:1, call, id:entry.id, revision:entry.revision,
     host:entry.host, purpose:entry.purpose, scope:entry.scope, configuration:entry.configuration,
@@ -99,6 +102,28 @@ export function createBroadcast({ store, serial, current, commit, clock, process
       return candidate ? !candidate.released : other.state === 'active' || other.inventoryUnavailable || other.overflow
         || other.rows.some(candidate => candidate.agentId === member.agentId && candidate.process === null);
     })?.id ?? null;
+  }
+
+  /** @param {StrongHold} entry @param {Broadcast} basis @param {Frame|null} request
+   * @param {Record<string,any>|null} reply @param {number} ticket @param {number} now */
+  function currentCoverage(entry,basis,request,reply,ticket,now) {
+    if (entry !== basis || !request) return null;
+    const saved = coverageOrder.get(entry.id);
+    const prior = saved?.membership === entry.membershipRevision ? saved : null;
+    if (prior && ticket < prior.ticket) return null;
+    const evidence = holdFields(reply,'request coverage') && isDeepStrictEqual(reply.request,request)
+      && validStrongCoverage(reply.coverage) && reply.coverage.observedAt >= entry.openedAt
+      && fresh(reply.coverage.observedAt,now) ? reply.coverage : null;
+    const digest = evidence ? broadcastDigest(evidence) : null;
+    if (!evidence || prior && (evidence.revision < prior.revision
+      || evidence.revision === prior.revision && digest !== prior.digest
+      || prior.unknownAt !== null && (evidence.revision <= prior.revision || evidence.observedAt < prior.unknownAt))) {
+      coverageOrder.set(entry.id,{membership:entry.membershipRevision,ticket,revision:prior?.revision ?? 0,
+        digest:prior?.digest ?? null,unknownAt:now});
+      return null;
+    }
+    coverageOrder.set(entry.id,{membership:entry.membershipRevision,ticket,revision:evidence.revision,digest,unknownAt:null});
+    return evidence;
   }
 
   /** @param {StrongHold} entry @param {number} now @param {ReturnType<typeof inventory>} members @param {boolean} coverageCurrent */
@@ -198,7 +223,7 @@ export function createBroadcast({ store, serial, current, commit, clock, process
       const members = inventory(snapshot, processOps, { clock: monotonicMs, deadline: monotonicMs() + 1000 }, 'issuance',
         purpose === 'information' ? null : proposal.exemption?.member);
       const rows = members.rows.filter(row => row.live !== 'gone')
-        .map(row => newRow(row.agentId,row.live === 'unknown' ? null : row.process,'issuance'));
+        .map(row => newRow(row.agentId,row.process,'issuance'));
       if (purpose !== 'information' && (rows.length > STRONG_HOLD_LIMITS.rows || members.overflow)) {
         throw relayError('HOLD_CAPACITY', 'writer-hold cohort exceeds bounded capacity');
       }
@@ -256,22 +281,25 @@ export function createBroadcast({ store, serial, current, commit, clock, process
     }),
     /** @param {Record<string,any>} input */
     async status(input) {
-      const actor = actorOf(input.actor), id = idOf(input.id), snapshot = await read();
+      const actor = actorOf(input.actor), id = idOf(input.id);
+      let snapshot = await read();
       requireActor(actor, snapshot);
       const basis = await serial(now => get(id,now));
       const aggregate = issuerOrRecovery(basis, actor);
       if (!aggregate) return recipientView(basis, 'kind' in actor ? undefined : basis.rows.find(row => matches(row,actor)));
       const request = basis.purpose === 'information' || basis.close ? null : frameFor(basis,'coverage');
+      const ticket = ++coverageTicket;
       const coverage = request ? await verify(request) : null;
+      if (request) {
+        snapshot = await read();
+        requireActor(actor,snapshot);
+      }
       return serial(async (now) => {
         const entry = await get(id, now);
         const members = inventory(snapshot, processOps, { clock:monotonicMs, deadline:monotonicMs()+1000 },
           'entrant', entry.purpose === 'information' ? null : entry.exemption?.member);
         if (entry.purpose !== 'information') {
-          const evidence = entry === basis && coverage !== null && holdFields(coverage,'request coverage')
-            && isDeepStrictEqual(coverage.request,request) && validStrongCoverage(coverage.coverage)
-            && coverage.coverage.observedAt >= entry.openedAt && fresh(coverage.coverage.observedAt,now)
-            ? coverage.coverage : null;
+          const evidence = currentCoverage(entry,basis,request,coverage,ticket,now);
           const coverageCurrent = evidence?.complete === true;
           const status = strongStatus(entry,now,members,coverageCurrent);
           const acquired = entry.acquiredAt === null && (status.verdict === 'all-held' || status.verdict === 'ready-for-shutdown');
@@ -296,6 +324,7 @@ export function createBroadcast({ store, serial, current, commit, clock, process
         const entry = await get(id, now);
         const result = closeBroadcast(entry, actor, input.revision, operationId, now);
         await commit(result);
+        coverageOrder.delete(id);
         return { id, close: result.entry.close };
       });
     },

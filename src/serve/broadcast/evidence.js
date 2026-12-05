@@ -50,6 +50,11 @@ export function applyObservation({hold,row,previous,actor,operationId,now,reques
     || value.observedAt < (hold.close?.at ?? hold.openedAt) || value.discharged !== Boolean(hold.close)) {
     return unknown('HQ evidence is missing, stale or does not match this hold');
   }
+  const invalidated = row.invalidation;
+  if (!hold.close && invalidated && (value.observedAt < invalidated.at
+    || invalidated !== previous.invalidation && value.observedAt === invalidated.at)) {
+    return { row, outcome:'stale', observation:null };
+  }
   const digest = broadcastDigest({request,observation:value});
   if (last && value.revision < last.result.revision) return { row, outcome:'stale', observation:null };
   if (last && value.revision === last.result.revision) {

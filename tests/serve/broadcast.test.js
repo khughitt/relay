@@ -19,7 +19,7 @@ const proposal = (purpose, extra = {}) => ({
   ...extra,
 });
 
-async function setup(t, { admission = true, verify = authorizer } = {}) {
+async function setup(t, { admission = true, verify = authorizer, uncertain = new Set() } = {}) {
   const { stateDir } = await tempState(t);
   const socketPath = join(stateDir, 'serve.sock');
   const { sender, recipient } = addressedQuestion();
@@ -27,12 +27,12 @@ async function setup(t, { admission = true, verify = authorizer } = {}) {
   const members = [sender, recipient, worker];
   const agents = addressedRegistry(...members);
   agents[worker.agentId].scope = 'worker';
-  const ops = { ...createProcessOps(), probe: handle => ({ status: members.some(member => member.process === handle
+  const ops = { ...createProcessOps(), probe: handle => ({ status: uncertain.has(handle.pid) ? 'unknown' : members.some(member => member.process === handle
     || (member.process.pid === handle.pid && member.process.start === handle.start)) ? 'alive' : 'dead' }) };
   let now = NOW;
   const open = (broadcastAdmission = admission) => openInbox({ stateDir, clock: () => now, expectAnswers: () => null, processOps: ops,
     addressedAdmission: true, broadcastAdmission, readAgents: async () => agents,
-    quietHost: { host: HANDLE.host, readRegistry: async () => ({ generation: 'fixture', revision: 1, agents }), verify } });
+    quietHost: { host: HANDLE.host, readRegistry: async () => ({ generation: 'fixture', revision: 1, agents: { ...agents } }), verify } });
   const { inbox } = await open();
   const server = await serveSocket({ inbox, socketPath, processOps: ops, log: () => {} });
   const conn = await connectSocket(socketPath);
@@ -125,7 +125,7 @@ function observed(request, now, patch = {}) {
     refs:['fixture:tasks-park','fixture:hq-fence'], park:'all', resources:true, handoff:true,
     fence:'sustained', discharged:false, missing:null, ...patch } };
 }
-const coverage = (request, now) => ({ request, coverage:{ observedAt:now, complete:true, refs:['fixture:admission'], gaps:[] } });
+const coverage = (request, now, revision=1) => ({ request, coverage:{ revision, observedAt:now, complete:true, refs:['fixture:admission'], gaps:[] } });
 const checkRow = (conn, id, actor, revision = 1, recipient = null, operationId = randomUUID()) =>
   conn.request('broadcast.check', { id, actor, revision, recipient, operationId });
 const statusOf = (conn, id) => conn.request('broadcast.status', { id, actor:localUser });
@@ -358,4 +358,112 @@ test('a strong discharge reports an independently applicable quiet hold until it
   assert.ok(overlapping.rows.every(row=>row.remainingHoldId===quiet.id));
   advance(101);
   assert.ok((await statusOf(conn,open.id)).rows.every(row=>row.remainingHoldId===null));
+});
+
+test('issuance retains an exact handle while its liveness is temporarily unknown', async t => {
+  const uncertain = new Set([9876]);
+  const {conn,worker} = await setup(t,{uncertain});
+  const open = proposal('shared-subsystem');
+  assert.equal((await conn.request('broadcast.open',open)).ok,true);
+  const issued = await statusOf(conn,open.id);
+  assert.deepEqual(issued.rows.find(row=>row.agentId===worker.agentId).process,worker.process);
+  uncertain.clear();
+  assert.equal((await conn.request('broadcast.read',{id:open.id,actor:worker})).ok,true);
+  await acceptRow(conn,open.id,worker);
+});
+
+test('an older positive cannot restore current evidence after a newer failed check', {timeout:5000}, async t => {
+  let planned, nextFailure = false;
+  const service = await setup(t,{verify:async request=>{
+    if (request.call==='authorize') return authorizer(request);
+    if (request.call==='coverage') return coverage(request,service.now());
+    if (planned) {
+      const previous = planned;
+      planned = null;
+      previous.started.resolve(request);
+      return previous.reply.promise;
+    }
+    if (nextFailure) return null;
+    return observed(request,service.now());
+  }});
+  const {conn,inbox,sender,recipient,worker,advance}=service;
+  const open=proposal('shared-subsystem');
+  await conn.request('broadcast.open',open);
+  for (const actor of [sender,recipient,worker]) {
+    await acceptRow(conn,open.id,actor);
+    await checkRow(conn,open.id,actor);
+  }
+  assert.equal((await statusOf(conn,open.id)).verdict,'all-held');
+  const lagged={started:Promise.withResolvers(),reply:Promise.withResolvers()};
+  planned=lagged;
+  advance(10);
+  const sampled=service.now();
+  const pending=inbox.broadcast.check({id:open.id,actor:worker,revision:1,operationId:randomUUID(),recipient:null});
+  const frame=await lagged.started.promise;
+  try {
+    advance(10);
+    nextFailure=true;
+    assert.equal((await checkRow(conn,open.id,worker)).outcome,'unknown');
+  } finally {
+    lagged.reply.resolve(observed(frame,sampled,{revision:2}));
+  }
+  assert.equal((await pending).outcome,'stale');
+  assert.equal((await statusOf(conn,open.id)).verdict,'incomplete');
+});
+
+test('a delayed scope result cannot hide an arrival or supersede a later incomplete check', {timeout:6000}, async t => {
+  let heldCoverage, incomplete = false;
+  const service = await setup(t,{verify:async request=>{
+    if (request.call==='authorize') return authorizer(request);
+    if (request.call==='observe') return observed(request,service.now());
+    if (heldCoverage) {
+      const current=heldCoverage;
+      heldCoverage=null;
+      current.started.resolve(request);
+      return current.reply.promise;
+    }
+    return incomplete ? {request,coverage:{revision:3,observedAt:service.now(),complete:false,refs:[],gaps:['new guard gap']}}
+      : coverage(request,service.now());
+  }});
+  const {conn,inbox,agents,worker,sender,recipient}=service;
+  delete agents[worker.agentId];
+  const open=proposal('shared-subsystem');
+  await conn.request('broadcast.open',open);
+  for (const actor of [sender,recipient]) {
+    await acceptRow(conn,open.id,actor);
+    await checkRow(conn,open.id,actor);
+  }
+  assert.equal((await statusOf(conn,open.id)).verdict,'all-held');
+  for (const interruption of ['arrival','later-incomplete']) {
+    const delayed={started:Promise.withResolvers(),reply:Promise.withResolvers()};
+    heldCoverage=delayed;
+    const pending=inbox.broadcast.status({id:open.id,actor:localUser});
+    const request=await delayed.started.promise;
+    try {
+      if (interruption==='arrival') agents[worker.agentId]=addressedRegistry(worker)[worker.agentId];
+      else {
+        incomplete=true;
+        assert.equal((await statusOf(conn,open.id)).verdict,'incomplete');
+      }
+    } finally {
+      delayed.reply.resolve(coverage(request,service.now(),2));
+    }
+    const result=await pending;
+    assert.equal(result.verdict,'incomplete');
+    if (interruption==='arrival') assert.deepEqual(result.lateJoiners,[worker]);
+    delete agents[worker.agentId];
+  }
+});
+
+test('contradictory discharge leaves the row outstanding and the inbox responsive', async t => {
+  const {conn,worker}=await setup(t,{verify:async request=>request.call==='authorize'?authorizer(request)
+    : observed(request,NOW,{discharged:true,fence:null,missing:'guard is still present'})});
+  const open=proposal('shared-subsystem');
+  await conn.request('broadcast.open',open);
+  await conn.request('broadcast.close',{id:open.id,actor:localUser,revision:1,operationId:randomUUID()});
+  const reply=await checkRow(conn,open.id,localUser,2,worker);
+  assert.equal(reply.ok,true,JSON.stringify(reply.error));
+  assert.equal(reply.outcome,'unknown');
+  assert.equal((await statusOf(conn,open.id)).rows.find(row=>row.agentId===worker.agentId).released,null);
+  assert.equal((await conn.request('notify',{message:noticeMessage()})).ok,true);
 });

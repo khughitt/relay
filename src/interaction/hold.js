@@ -71,7 +71,7 @@ export function validCoverage(value) {
 }
 /** @param {unknown} value */
 export function validStrongCoverage(value) {
-  return holdFields(value,'observedAt complete refs gaps') && holdTime(value.observedAt)
+  return holdFields(value,'revision observedAt complete refs gaps') && holdTime(value.revision) && value.revision > 0 && holdTime(value.observedAt)
     && typeof value.complete === 'boolean' && Array.isArray(value.refs) && value.refs.length <= 4
     && value.refs.every(holdText) && Array.isArray(value.gaps) && value.gaps.length <= 4 && value.gaps.every(holdText)
     && (value.complete ? value.refs.length > 0 && value.gaps.length === 0 : value.gaps.length > 0);
@@ -199,7 +199,7 @@ export function validBroadcastObservation(value) {
   const positive = value.park !== null || value.resources || value.handoff || value.fence === 'entry'
     || value.fence === 'sustained' || value.discharged;
   return (positive ? value.refs.length > 0 : value.missing !== null)
-    && (!value.discharged || value.fence === null);
+    && (!value.discharged || value.fence === null && value.missing === null);
 }
 
 /** @param {unknown} slot @param {typeof MILESTONES[number]} milestone */

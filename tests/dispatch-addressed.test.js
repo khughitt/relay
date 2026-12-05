@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { Writable } from 'node:stream';
+import { main } from '../bin/relay.js';
 import net from "node:net";
 import { openInbox } from "../src/serve/inbox.js";
 import { serveSocket } from "../src/serve/socket.js";
@@ -276,10 +278,22 @@ test('mixed Stop delivers notice, hold and question, then names an issuer-lost h
   const afterLoss = JSON.parse((await stop()).stdout);
   assert.equal(afterLoss.decision,'block');
   const [,discovered] = /([a-f0-9-]{36}) \(shared-subsystem\) from claude-code:s1/.exec(afterLoss.reason);
-  const view = await inbox.broadcast.read({id:discovered,actor:recipient});
+  assert.match(afterLoss.reason,/relay broadcast read ID/);
+  async function recipientCli(args) {
+    let stdout = '', stderr = '';
+    const sink = append => new Writable({write:(chunk,_encoding,done)=>{append(chunk.toString());done();}});
+    const code = await main(args,{env:deps.env,whoami:async()=>({status:'resolved',harness:'claude-code',agent:agents[recipient.agentId]}),
+      stdout:sink(chunk=>{stdout+=chunk;}),stderr:sink(chunk=>{stderr+=chunk;})});
+    assert.equal(code,0,stderr);
+    return JSON.parse(stdout);
+  }
+  const view = await recipientCli(['broadcast','read',discovered]);
   assert.deepEqual(view.issuer,{kind:'agent',...sender});
   assert.equal(view.row.received,null);
-  assert.deepEqual(await inbox.broadcast.received({id:discovered,actor:recipient,revision:view.revision,operationId:randomUUID()}),{received:true});
+  const receipt = await recipientCli(['broadcast','received',discovered,'--revision',String(view.revision)]);
+  assert.equal(receipt.received,true);
+  assert.match(receipt.operationId,/^[a-f0-9-]{36}$/);
+  assert.equal((await recipientCli(['broadcast','accept',discovered,'--revision',String(view.revision),'--receipt-id',receipt.operationId])).accepted,true);
   const released = await inbox.broadcast.close({id:discovered,actor:user,revision:view.revision,operationId:randomUUID()});
   assert.equal(released.close.reason,'explicit');
 });

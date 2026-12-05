@@ -56,7 +56,8 @@ export async function cliBroadcast(action, args, f, { mode, out }, env, whoami, 
   const op = /** @type {keyof import('../types.js').BroadcastResponses} */ (`broadcast.${verb}`);
   return withSocket(servePaths(paths(env).stateDir).socketPath, async conn => {
     const {ok,reqId,...result} = unwrapReply(await conn.request(op,fields));
-    await out(`${JSON.stringify(result,null,mode === 'pretty' ? 2 : 0)}\n`);
+    const response = action === 'received' ? { ...result, operationId:fields.operationId } : result;
+    await out(`${JSON.stringify(response,null,mode === 'pretty' ? 2 : 0)}\n`);
     return 0;
   });
 }

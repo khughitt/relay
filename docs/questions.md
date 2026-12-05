@@ -416,7 +416,8 @@ from list/watch and do not expose or mutate them by ID.
 null reason or `decline` with a short reason. Check accepts a null recipient for
 a self check or a full registered binding to identify the stored row. The
 caller cannot supply a verifier verdict. Identical receipt or decision replay
-returns its saved result. Close seals new acquisition and replays the same close
+returns its saved result. The CLI prints the receipt operation ID so it can be
+passed to `accept` or `decline` as `--receipt-id`. Close seals new acquisition and replays the same close
 when submitted with the original lifecycle revision and operation ID.
 
 The CLI reads the open proposal from `relay broadcast open ID --file PATH`.
@@ -466,8 +467,8 @@ receipt, decision, park, first quiescence and release separately and records
 the requester with each retained HQ result.
 
 For current aggregate status, `coverage` binds scope, configuration and
-membership revision and returns a `coverage` object with `observedAt`,
-`complete`, `refs` and `gaps`. A positive coverage reply needs evidence
+membership revision and returns a `coverage` object with monotonic `revision`,
+`observedAt`, `complete`, `refs` and `gaps`. A positive coverage reply needs evidence
 references and no gaps. The report accounts for the captured issuance cohort,
 registered entrants, any unregistered arrivals, and external writers. An
 entry fence alone cannot count as a park or as currently held. Strong evidence
