@@ -743,6 +743,7 @@ options = [
   { names = ["--awaiting-user"], value = "none" },
   { names = ["--expect-task-revision"], value = "string" },
   { names = ["--expect-task-children-revision"], value = "string" },
+  { names = ["--expect-task-parent-revision"], value = "string" },
 ]
 
 [[cli.tasks.commands]]
@@ -950,6 +951,17 @@ options = [
 ]
 
 [[cli.tasks.commands]]
+path = ["recent"]
+summary = "Show recent task activity, newest first"
+options = [
+  { shared = "since", role = "bound", value = "age", default = "14d", repeatable = false, exception = "A lookback age relative to the time of the scan" },
+  { shared = "limit", value = "int", default = "10" },
+  { shared = "project", role = "select", value = "string", repeatable = false },
+  { shared = "all_projects", value = "none" },
+  { names = ["--group"], value = "string" },
+]
+
+[[cli.tasks.commands]]
 path = ["prime"]
 summary = "Session context for agents"
 options = [
@@ -1002,12 +1014,13 @@ options = [
 
 [[cli.tasks.commands]]
 path = ["tags"]
-summary = "Tag frequencies (open tasks unless --status), per project"
+summary = "Tag usage by project or effective definitions for one project"
 options = [
   { shared = "status", role = "filter", value = "enum", values = ["idea", "todo", "doing", "blocked", "shelved", "done", "dropped", "moved"], repeatable = true },
   { shared = "project", role = "select", value = "string", repeatable = false },
   { shared = "all_projects", value = "none" },
   { names = ["--group"], value = "string" },
+  { names = ["--definitions"], value = "none" },
 ]
 
 [[cli.tasks.commands]]
@@ -3957,6 +3970,70 @@ args = [{ name = "id", value = "string", required = true }]
 options = [{ names = ["--reason"], value = "enum", values = ["user", "asker"] }]
 
 [[cli.relay.commands]]
+path = ["broadcast"]
+summary = "Send and reconcile local broadcasts"
+output = "none"
+
+[[cli.relay.commands]]
+path = ["broadcast", "open"]
+summary = "Issue a broadcast from a proposal file"
+output = "json"
+args = [{ name = "id", value = "string", required = true }]
+options = [{ names = ["--file"], value = "path", required = true }]
+
+[[cli.relay.commands]]
+path = ["broadcast", "lookup"]
+summary = "Find broadcasts awaiting receipt by this session"
+output = "json"
+
+[[cli.relay.commands]]
+path = ["broadcast", "read"]
+summary = "Read a broadcast addressed to this session"
+output = "json"
+args = [{ name = "id", value = "string", required = true }]
+
+[[cli.relay.commands]]
+path = ["broadcast", "received"]
+summary = "Acknowledge receipt of a broadcast"
+output = "json"
+args = [{ name = "id", value = "string", required = true }]
+options = [{ names = ["--revision"], value = "int", required = true }, { names = ["--operation-id"], value = "string" }]
+
+[[cli.relay.commands]]
+path = ["broadcast", "accept"]
+summary = "Accept a writer hold after receipt"
+output = "json"
+args = [{ name = "id", value = "string", required = true }]
+options = [{ names = ["--revision"], value = "int", required = true }, { names = ["--operation-id"], value = "string" }, { names = ["--receipt-id"], value = "string", required = true }]
+
+[[cli.relay.commands]]
+path = ["broadcast", "decline"]
+summary = "Decline a writer hold after receipt"
+output = "json"
+args = [{ name = "id", value = "string", required = true }]
+options = [{ names = ["--revision"], value = "int", required = true }, { names = ["--operation-id"], value = "string" }, { names = ["--receipt-id"], value = "string", required = true }, { names = ["--reason"], value = "string", required = true }]
+
+[[cli.relay.commands]]
+path = ["broadcast", "status"]
+summary = "Inspect broadcast progress and coverage"
+output = "json"
+args = [{ name = "id", value = "string", required = true }]
+
+[[cli.relay.commands]]
+path = ["broadcast", "check"]
+summary = "Ask HQ to verify a writer hold row"
+output = "json"
+args = [{ name = "id", value = "string", required = true }]
+options = [{ names = ["--revision"], value = "int", required = true }, { names = ["--operation-id"], value = "string" }, { names = ["--recipient"], value = "path" }]
+
+[[cli.relay.commands]]
+path = ["broadcast", "close"]
+summary = "Withdraw a notice or request release of a writer hold"
+output = "json"
+args = [{ name = "id", value = "string", required = true }]
+options = [{ names = ["--revision"], value = "int", required = true }, { names = ["--operation-id"], value = "string" }]
+
+[[cli.relay.commands]]
 path = ["quiet-host"]
 summary = "Manage quiet-host holds"
 output = "none"
@@ -4091,6 +4168,7 @@ args = [{ name = "verb", value = "enum", values = ["status", "withdraw", "take"]
 path = ["addressed", "stop"]
 summary = "Present queued addressed questions at an eligible Claude Code Stop"
 protocol = "relay guard: stdout is the reply"
+options = [{ names = ["--include-broadcasts"], value = "none" }]
 
 [[cli.relay.commands]]
 path = ["peer"]

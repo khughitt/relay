@@ -408,8 +408,10 @@ relay keeps Node `>=22`. Only the agy path dynamically imports `node:sqlite`; Co
 It selects exactly `harnesses: ["claude-code"]`, `kinds: ["turn-end"]` and
 `nativeEvents: ["Stop"]`, with `role: "guard"` and
 `argv: ["relay", "addressed", "stop"]`. Place it after every matching mandatory
-guard. The same search-path and executable rules apply. A qualified
-configuration pins all of these fields.
+guard. A separate mixed-delivery candidate appends `"--include-broadcasts"`
+to that argv. It uses the same optional guard behavior and requires its own
+qualification for the pinned configuration. The search-path and executable
+rules apply to both invocations.
 
 ### Budget
 

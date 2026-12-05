@@ -99,6 +99,7 @@
  * @typedef {EntryFrame & Omit<HoldStart,'expiresAt'> & {kind:'hold', purpose:'quiet-host', state:'active'|'closed', issuer:{kind:'local-user'}, expiresAt:number, initialExpiry:number, revision:number, close:HoldClose|null, extensions:{id:string, expiresAt:number, revision:number}[], coverage:HoldCoverage[]|null, gaps:string[], overflow:boolean, inventoryUnavailable:boolean, exemptLive:HoldRow['live']|null, deadlineMissed:boolean, acquiredAt:number|null}} HoldEntry
  * @typedef {'shared-subsystem'|'save-for-shutdown'} StrongHoldPurpose
  * @typedef {'information'|StrongHoldPurpose} BroadcastPurpose
+ * @typedef {{id:string,purpose:BroadcastPurpose,issuer:{kind:'local-user'}|({kind:'agent'} & PeerMember)}} BroadcastPrompt
  * @typedef {{revision:number, configuration:string, observedAt:number, refs:string[], park:'all'|'empty'|null, resources:boolean, handoff:boolean, fence:'entry'|'sustained'|'lost'|null, discharged:boolean, missing:string|null}} BroadcastObservation
  */
 /**
@@ -174,14 +175,15 @@ export {};
 /**
  * The private socket is JSON on the wire; callers get an operation's response shape.
  * @typedef {PublicQuestionEntry & {answer: AnswerMessage}} AnsweredEntry
- * @typedef {{'agent.submit': AddressedStatus, 'agent.get': AddressedStatus, 'agent.status': AddressedStatus, 'agent.receive': AddressedStatus, 'agent.answer': AddressedStatus, 'agent.withdraw': AddressedStatus, 'agent.take': AddressedStatus, 'agent.list': {seq:number, entries:AddressedEntry[]}, 'agent.watch': {seq:number}, 'agent.attempt': {requests:AddressedPrompt[]}}} AddressedResponses
+ * @typedef {{'agent.submit': AddressedStatus, 'agent.get': AddressedStatus, 'agent.status': AddressedStatus, 'agent.receive': AddressedStatus, 'agent.answer': AddressedStatus, 'agent.withdraw': AddressedStatus, 'agent.take': AddressedStatus, 'agent.list': {seq:number, entries:AddressedEntry[]}, 'agent.watch': {seq:number}, 'agent.attempt': {requests:AddressedPrompt[],broadcasts?:unknown}}} AddressedResponses
  * @typedef {ReturnType<typeof import('./serve/quiet-host/index.js').createQuietHost>} QuietHost
  * @typedef {import('./serve/quiet-host/wait.js').WaitReply} QuietWaitReply
  * @typedef {{'quiet-host.open':Awaited<ReturnType<QuietHost['open']>>, 'quiet-host.extend':Awaited<ReturnType<QuietHost['extend']>>, 'quiet-host.close':Awaited<ReturnType<QuietHost['close']>>,
  * 'quiet-host.lookup':Awaited<ReturnType<QuietHost['lookup']>>, 'quiet-host.status':Awaited<ReturnType<QuietHost['status']>>, 'quiet-host.watch':{seq:number},
  * 'quiet-host.received':Awaited<ReturnType<QuietHost['memberEvent']>>, 'quiet-host.check':Awaited<ReturnType<QuietHost['memberEvent']>>,
  * 'quiet-host.wait':QuietWaitReply, 'quiet-host.detach':Awaited<ReturnType<QuietHost['detach']>>}} QuietHostResponses
- * @typedef {AddressedResponses & QuietHostResponses & {ask: {entry: PublicQuestionEntry, passthrough?: false}|{passthrough: true, entry?: never}, handed: {entry: AnsweredEntry}, take: {entry: AnsweredEntry}, confirm: {entry: PublicQuestionEntry}, answer: {entry: PublicQuestionEntry}, defer: {entry: PublicQuestionEntry}, withdraw: {entry: PublicQuestionEntry}, notify: {entry: NoticeEntry}, seen: {entry: NoticeEntry}, list: {seq: number, entries: PublicStoredEntry[]}, get: {entry: PublicStoredEntry}, 'presence.get': {presence: {mode: string, updatedAt: number}}, 'presence.set': {presence: {mode: string, updatedAt: number}}, watch: {seq: number}}} SocketResponses
+ * @typedef {Record<'broadcast.open'|'broadcast.lookup'|'broadcast.read'|'broadcast.received'|'broadcast.decide'|'broadcast.status'|'broadcast.check'|'broadcast.close',Record<string,unknown>>} BroadcastResponses
+ * @typedef {AddressedResponses & QuietHostResponses & BroadcastResponses & {ask: {entry: PublicQuestionEntry, passthrough?: false}|{passthrough: true, entry?: never}, handed: {entry: AnsweredEntry}, take: {entry: AnsweredEntry}, confirm: {entry: PublicQuestionEntry}, answer: {entry: PublicQuestionEntry}, defer: {entry: PublicQuestionEntry}, withdraw: {entry: PublicQuestionEntry}, notify: {entry: NoticeEntry}, seen: {entry: NoticeEntry}, list: {seq: number, entries: PublicStoredEntry[]}, get: {entry: PublicStoredEntry}, 'presence.get': {presence: {mode: string, updatedAt: number}}, 'presence.set': {presence: {mode: string, updatedAt: number}}, watch: {seq: number}}} SocketResponses
  * @typedef {{ok: false, error: Refusal & {message: string}, entry?: PublicEntry|null, passthrough?: never}} SocketFailure
  * @typedef {{type: 'state', entry: PublicQuestionEntry}|{type:'entry',entry:PublicEntry}|{type:'presence',presence:{mode:string,updatedAt:number}}|{type:'agent.entry',entry:AddressedEntry}|{type:'quiet-host.status',status:QuietHostResponses['quiet-host.status']}|({type:'quiet-host.closed'} & QuietWaitReply)} SocketPush
  */

@@ -3,6 +3,7 @@ import { relayError, readJson } from '../interaction/support.js';
 import * as fs from 'node:fs/promises';
 import { join } from 'node:path';
 import { inboxVisible as publicEntry } from './public-entry.js';
+import { createBroadcast } from './broadcast/index.js';
 import { createQuietHost } from './quiet-host/index.js';
 import { createAddressed } from './addressed.js';
 import { boundedQuestion } from '../routes/index.js';
@@ -140,7 +141,8 @@ export async function openInbox({ stateDir, clock = Date.now, io = fs, expectAns
   const get = (id) => { const entry = store.get(id); return publicEntry(entry) ? entry : null; };
   const inbox = {
     addressed,
-    broadcastAdmission,
+    broadcast: quietHostOptions ? createBroadcast({ store, serial, current, commit, clock, processOps },
+      { ...quietHostOptions, admission: broadcastAdmission }) : null,
     quietHost: quietHostOptions ? createQuietHost({ store, serial, current, commit, processOps, clock, subscribe: (fn) => { listeners.add(fn); return () => listeners.delete(fn); } }, quietHostOptions) : null,
     /** @param {import('../types.js').QuestionMessage} message @param {{handback:boolean,waiter:import('../types.js').Handle|null}} route */
     ask:async(message,route)=>{if(message.body.native?.harness==='codex')throw relayError('UNSUPPORTED_ROUTE','Codex ownership is internal');return askWithRoute(message,route);},

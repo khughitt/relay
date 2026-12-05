@@ -390,3 +390,56 @@ For `relay ask`, an `undeliverable` entry (including one replayed on waiter reat
 | `SERVE_RUNNING`, `SERVE_UNAVAILABLE`, `STORE_FAILED` | Existing live `relay serve`, unavailable `$STATE/serve.sock`, or failed durable write requiring restart. |
 | `INVALID_CONFIG`, `INVALID_ENTRY`, `HARNESS_UNAVAILABLE`, `UNSUPPORTED_ROUTE`, `UNEXPECTED_STATE` | Invalid serve configuration, corrupt durable entry, failed harness probe, or unsupported route/state. |
 | `FORBIDDEN`, `UNSUPPORTED_MEDIA`, `TOO_LARGE`, `INTERNAL`, `UNAVAILABLE` | HTTP guard rejection (`403`), non-JSON mutation (`415`), body > 64 KiB (`413`), internal fault (`500`), or shutdown (`503`). |
+
+## Broadcast socket contract
+
+All broadcast operations use the trusted same-UID local socket. As with
+addressed questions, actor checks bind the named session and full process
+handle against the registry. The CLI accepts local-user authority only outside
+a native session with no detached native hint. Worker sessions use their own
+registered binding. The ordinary inbox and phone endpoints omit these entries
+from list/watch and do not expose or mutate them by ID.
+
+| Operation | Fields besides `actor` | Authorized actor |
+| --- | --- | --- |
+| `broadcast.open` | `id`, `proposal` | Bound issuer or local user |
+| `broadcast.lookup` | none | Bound recipient, pending receipts only |
+| `broadcast.read` | `id` | Exact recipient |
+| `broadcast.received` | `id`, `revision`, `operationId` | Exact recipient |
+| `broadcast.decide` | `id`, `revision`, `operationId`, `receiptId`, `decision`, `reason` | Exact recipient with that receipt |
+| `broadcast.status` | `id` | Recipient for own row, issuer or local recovery for cohort |
+| `broadcast.check` | `id`, `revision`, `operationId`, `recipient` | Recipient for own row, issuer or local recovery for a named row |
+| `broadcast.close` | `id`, `revision`, `operationId` | Issuer or local recovery |
+
+`id`, `operationId` and `receiptId` are UUIDs. A decision is `accept` with a
+null reason or `decline` with a short reason. Check accepts a null recipient for
+a self check or a full registered binding to identify the stored row. The
+caller cannot supply a verifier verdict. Identical receipt or decision replay
+returns its saved result. Close seals new acquisition and replays the same close
+when submitted with the original lifecycle revision and operation ID.
+
+The CLI reads the open proposal from `relay broadcast open ID --file PATH`.
+Every proposal includes `purpose` and a future epoch-millisecond `deadline`.
+For `information` add `text` (up to 256 UTF-8 bytes, no control characters).
+For `shared-subsystem` or `save-for-shutdown` add `scope`, `externalGaps`
+and `exemption`. An exemption names a member, reason and releaser flag and
+requires HQ authorization. Shutdown requires a null exemption. An agent
+issuer without an authorized exemption is part of the ordinary cohort.
+
+Information stops presenting to a row when that row receives it. It closes
+on all issuance receipts, explicit withdrawal or expiry. The empty cohort
+closes with no demonstrated delivery. Status distinguishes issuance members,
+missing receipts and later registry arrivals. An information notice creates no
+fence and requires no verifier. Strong acquisition expiry preserves outstanding
+fences. A strong close requests discharge and authorizes no task resumption.
+
+The existing `agent.attempt` reply stays `{ requests: [{id,sender}] }` without
+opt-in. `includeBroadcasts: true` adds `broadcasts: [{id,purpose,issuer}]` as a
+sibling. The issuer is tagged `{kind:"local-user"}` or
+`{kind:"agent",agentId,process}`. Attribution survives issuer loss. The two lists
+share four entries, the existing 8192-byte ceiling, one deadline and one Stop
+continuation. Receipt comes from the bound action after reading the ID. The
+subscriber keeps text out of the hook reply and uses a separate decision for
+a writer hold. `relay addressed stop --include-broadcasts` opts in. This is a
+separate candidate configuration requiring its own applicable route evidence
+before installation.

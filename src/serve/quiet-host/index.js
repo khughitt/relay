@@ -13,7 +13,7 @@ import { boundMember, inventory, liveness, matches } from './membership.js';
 /** @typedef {import('../../types.js').AddressedActor} Actor */
 /** @typedef {import('./verifier.js').Request} Request */
 /** @typedef {{host:string, verify:import('./verifier.js').Verify, readRegistry:(timing:import('../../types.js').Deadline)=>Promise<import('../../types.js').Snapshot|null>}} QuietHostOptions */
-/** @typedef {{store:Pick<Awaited<ReturnType<typeof import('../../interaction/store.js').loadStore>>['store'],'get'|'activeHolds'>,
+/** @typedef {{store:Pick<Awaited<ReturnType<typeof import('../../interaction/store.js').loadStore>>['store'],'get'|'activeHolds'|'blockingHolds'>,
  * serial:<T>(fn:(now:number)=>T|Promise<T>)=>Promise<T>,
  * current:(id:string,now:number,visible:(entry:import('../../types.js').Entry|null)=>boolean)=>Promise<import('../../types.js').Entry|null>,
  * commit:(result:import('../../types.js').Result)=>Promise<{entry:import('../../types.js').Entry,error:import('../../types.js').Refusal|null}>,
@@ -115,9 +115,18 @@ export function createQuietHost({ store, serial, current, commit, subscribe, pro
   function overlap(hold, row) {
     if (!row.process) return null;
     const member = { agentId: row.agentId, process: row.process };
-    return store.activeHolds().find((other) => other.id !== hold.id && other.expiresAt > clock()
-      && other.rows.some((candidate) => matches(candidate, member) && candidate.live !== 'gone'
-        && !exempted(other, member, candidate)))?.id ?? null;
+    return store.blockingHolds().find((other) => {
+      if (other.id === hold.id || other.host !== hold.host) return false;
+      if (other.purpose === 'quiet-host') {
+        return other.expiresAt > clock() && other.rows.some((candidate) => matches(candidate, member)
+          && candidate.live !== 'gone' && !exempted(other, member, candidate));
+      }
+      if (isDeepStrictEqual(other.exemption?.member, member)) return false;
+      const exact = other.rows.find((candidate) => candidate.agentId === member.agentId
+        && isDeepStrictEqual(candidate.process, member.process));
+      return exact ? exact.released === null : other.overflow || other.inventoryUnavailable
+        || other.rows.some((candidate) => candidate.agentId === member.agentId && candidate.process === null);
+    })?.id ?? null;
   }
   /** @param {Hold} hold @param {Actor} actor */
   function view(hold, actor) {

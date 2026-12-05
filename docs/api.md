@@ -539,3 +539,11 @@ Interaction error codes (`relay serve`, `relay ask`, `relay inbox`, `relay prese
 | `SERVE_RUNNING`, `SERVE_UNAVAILABLE`, `STORE_FAILED` | Existing live service, unavailable socket, or failed durable write requiring restart. |
 | `INVALID_CONFIG`, `INVALID_ENTRY`, `HARNESS_UNAVAILABLE`, `UNSUPPORTED_ROUTE`, `UNEXPECTED_STATE` | Invalid configuration (including a `serve.sock` path over the platform limit) or durable entry, failed harness version probe, or unsupported route/state. |
 | `FORBIDDEN`, `UNSUPPORTED_MEDIA`, `TOO_LARGE`, `INTERNAL`, `UNAVAILABLE` | HTTP guard, media/body limit, internal failure, or shutdown. |
+
+## Local broadcasts
+
+The [broadcast socket contract](questions.md#broadcast-socket-contract)
+defines the private local CLI and socket operations for informational notices,
+shared-subsystem holds and save-for-shutdown. They use the same inbox sequence
+and durable store as addressed questions. The mixed Stop lookup is opt-in
+and retains the ordinary question response shape for addressed-only clients.

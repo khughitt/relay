@@ -142,6 +142,10 @@ export function closeHold(entry, close, now) {
  */
 /**
  * @overload
+ * @param {Broadcast} entry @param {number} now @returns {import('../types.js').Result<Broadcast>}
+ */
+/**
+ * @overload
  * @param {AnyHold} entry @param {number} now @returns {import('../types.js').Result<AnyHold>}
  */
 /** @param {AnyHold} entry @param {number} now @returns {import('../types.js').Result<AnyHold>} */
