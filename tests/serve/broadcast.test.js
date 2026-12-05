@@ -7,7 +7,7 @@ import { monotonicMs } from '../../src/identity/addressed.js';
 import { openInbox } from '../../src/serve/inbox.js';
 import { serveSocket } from '../../src/serve/socket.js';
 import { connectSocket } from '../../src/serve/client.js';
-import { addressedQuestion, addressedRegistry, HANDLE, OTHER_HANDLE, NOW } from '../fixtures/interaction.js';
+import { addressedQuestion, addressedRegistry, HANDLE, OTHER_HANDLE, NOW, noticeMessage } from '../fixtures/interaction.js';
 import { tempState } from '../fixtures/relay-state.js';
 
 const localUser = { kind: 'local-user' };
@@ -29,13 +29,15 @@ async function setup(t, { admission = true, verify = authorizer } = {}) {
   agents[worker.agentId].scope = 'worker';
   const ops = { ...createProcessOps(), probe: handle => ({ status: members.some(member => member.process === handle
     || (member.process.pid === handle.pid && member.process.start === handle.start)) ? 'alive' : 'dead' }) };
-  const { inbox } = await openInbox({ stateDir, clock: () => NOW, expectAnswers: () => null, processOps: ops,
-    addressedAdmission: true, broadcastAdmission: admission, readAgents: async () => agents,
+  let now = NOW;
+  const open = (broadcastAdmission = admission) => openInbox({ stateDir, clock: () => now, expectAnswers: () => null, processOps: ops,
+    addressedAdmission: true, broadcastAdmission, readAgents: async () => agents,
     quietHost: { host: HANDLE.host, readRegistry: async () => ({ generation: 'fixture', revision: 1, agents }), verify } });
+  const { inbox } = await open();
   const server = await serveSocket({ inbox, socketPath, processOps: ops, log: () => {} });
   const conn = await connectSocket(socketPath);
   t.after(async () => { conn.close(); await server.close(); });
-  return { conn, agents, sender, recipient, worker, inbox };
+  return { conn, agents, sender, recipient, worker, inbox, advance: ms => { now += ms; }, now: () => now, reopen: async () => (await open(false)).inbox };
 }
 
 test('admission covers all broadcast purposes independently of the verifier', async t => {
@@ -107,7 +109,7 @@ test('only the worker, the issuer and local recovery can request its stored veri
   assert.equal((await conn.request('broadcast.check', {...check, actor: worker, recipient: null, verdict: 'held'})).ok, false);
   delete agents[worker.agentId];
   for (const actor of [sender,localUser]) {
-    const reply = await conn.request('broadcast.check', {...check, actor, recipient: worker});
+    const reply = await conn.request('broadcast.check', {...check, actor, recipient: worker, operationId:randomUUID()});
     assert.equal(reply.ok, true);
     assert.equal(reply.outcome, 'unknown');
   }
@@ -116,4 +118,244 @@ test('only the worker, the issuer and local recovery can request its stored veri
     assert.deepEqual(request.recipient, worker);
     assert.deepEqual([request.id,request.revision,request.purpose,request.scope], [open.id,1,'shared-subsystem','records']);
   }
+});
+
+function observed(request, now, patch = {}) {
+  return { request, observation: { revision:1, configuration:config, observedAt:now,
+    refs:['fixture:tasks-park','fixture:hq-fence'], park:'all', resources:true, handoff:true,
+    fence:'sustained', discharged:false, missing:null, ...patch } };
+}
+const coverage = (request, now) => ({ request, coverage:{ observedAt:now, complete:true, refs:['fixture:admission'], gaps:[] } });
+const checkRow = (conn, id, actor, revision = 1, recipient = null, operationId = randomUUID()) =>
+  conn.request('broadcast.check', { id, actor, revision, recipient, operationId });
+const statusOf = (conn, id) => conn.request('broadcast.status', { id, actor:localUser });
+
+async function acceptRow(conn,id,actor) {
+  const receiptId = randomUUID();
+  const received = await conn.request('broadcast.received', { id, actor, revision:1, operationId:receiptId });
+  assert.equal(received.ok, true, JSON.stringify(received.error));
+  const decision = await conn.request('broadcast.decide', { id, actor, revision:1, receiptId,
+    operationId:randomUUID(), decision:'accept', reason:null });
+  assert.equal(decision.ok, true, JSON.stringify(decision.error));
+}
+
+test('entry-only fence is incomplete, all-held needs current evidence, and restart revalidates', async t => {
+  let entryOnly = true, version = 1;
+  const service = await setup(t, { verify: async request => request.call === 'authorize' ? authorizer(request)
+    : request.call === 'coverage' ? coverage(request,NOW) : observed(request,NOW,entryOnly
+      ? {park:null,resources:false,handoff:false,fence:'entry',missing:'closeout pending'} : {revision:version}) });
+  const {conn,sender,recipient,worker,reopen} = service, open = proposal('shared-subsystem');
+  assert.equal((await conn.request('broadcast.open',open)).ok,true);
+  const id = open.id;
+  const first = await checkRow(conn,id,worker);
+  assert.equal(first.outcome,'entry-fenced');
+  assert.equal((await statusOf(conn,id)).verdict,'incomplete');
+  entryOnly = false;
+  version++;
+  for (const actor of [sender,recipient,worker]) {
+    await acceptRow(conn,id,actor);
+    assert.equal((await checkRow(conn,id,actor)).outcome,'quiescent');
+  }
+  const held = await statusOf(conn,id);
+  assert.equal(held.verdict,'all-held');
+  assert.equal(held.membershipRevision,1);
+  assert.ok(held.rows.every(row => row.received && row.decision && row.parked && row.quiescent));
+  const restarted = await reopen();
+  const recovered = await restarted.broadcast.status({id,actor:localUser});
+  assert.equal(recovered.verdict,'incomplete');
+  assert.ok(recovered.rows.every(row => row.quiescent));
+  await assert.rejects(restarted.broadcast.open(proposal('information')), { code:'ADMISSION_DISABLED' });
+  version++;
+  for (const actor of [sender,recipient,worker]) {
+    assert.equal((await restarted.broadcast.check({id,actor,revision:1,recipient:null,operationId:randomUUID()})).outcome,'quiescent');
+  }
+  assert.equal((await restarted.broadcast.status({id,actor:localUser})).verdict,'all-held');
+});
+
+test('newer observations survive a delayed failure and a late positive cannot revive a close', { timeout:5000 }, async t => {
+  let slow;
+  let version = 1;
+  const service = await setup(t, { verify: async req => {
+    if (req.call === 'authorize') return authorizer(req);
+    if (req.call === 'coverage') return coverage(req,NOW);
+    if (slow) {
+      const outstanding = slow; slow = null;
+      outstanding.started.resolve(req);
+      return outstanding.reply.promise;
+    }
+    return observed(req,NOW, {revision:version++});
+  } });
+  const {conn,worker,sender,recipient,inbox} = service, open = proposal('shared-subsystem');
+  assert.equal((await conn.request('broadcast.open',open)).ok,true);
+  for (const actor of [worker,sender,recipient]) await acceptRow(conn,open.id,actor);
+  try {
+    const before = {started:Promise.withResolvers(),reply:Promise.withResolvers()};
+    slow = before;
+    const pending = inbox.broadcast.check({id:open.id,actor:worker,revision:1,operationId:randomUUID(),recipient:null});
+    await before.started.promise;
+    assert.equal((await conn.request('notify',{message:noticeMessage()})).ok,true);
+    for (const actor of [worker,sender,recipient]) assert.equal((await checkRow(conn,open.id,actor)).outcome,'quiescent');
+    before.reply.resolve(null);
+    assert.equal((await pending).outcome,'stale');
+    assert.equal((await statusOf(conn,open.id)).verdict,'all-held');
+
+    const racing = {started:Promise.withResolvers(),reply:Promise.withResolvers()};
+    slow = racing;
+    const check = inbox.broadcast.check({id:open.id,actor:worker,revision:1,operationId:randomUUID(),recipient:null});
+    const stale = assert.rejects(check,{code:'STALE_HOLD'});
+    const frame = await racing.started.promise;
+    const closed = await conn.request('broadcast.close',{id:open.id,actor:localUser,revision:1,operationId:randomUUID()});
+    assert.equal(closed.close.revision,2);
+    racing.reply.resolve(observed(frame,NOW,{revision:version++}));
+    await stale;
+    assert.equal((await statusOf(conn,open.id)).verdict,'release-requested');
+  } finally {
+    slow?.reply.resolve(null);
+  }
+});
+
+test('expiry and late admission keep fences outstanding and close discharges never-acknowledged rows', async t => {
+  let version = 1;
+  const service = await setup(t, {verify:async request=>request.call==='authorize'?authorizer(request)
+    : request.call==='coverage'?coverage(request,service.now()) : observed(request,service.now(),
+      request.permitted==='discharge' ? {revision:version++,park:null,resources:false,handoff:false,fence:null,discharged:true}
+        : {revision:version++})});
+  const {conn,worker,sender,recipient,agents,advance,reopen} = service, open = proposal('save-for-shutdown');
+  delete agents[worker.agentId];
+  assert.equal((await conn.request('broadcast.open',open)).ok,true);
+  await acceptRow(conn,open.id,recipient);
+  advance(10_001);
+  agents[worker.agentId] = addressedRegistry(worker)[worker.agentId];
+  agents[worker.agentId].scope = 'worker';
+  const entered = await conn.request('broadcast.enter',{id:open.id,actor:worker,revision:1,scope:'records'});
+  assert.equal(entered.registered,true);
+  assert.equal(entered.acquisitionEnded,true);
+  assert.equal((await checkRow(conn,open.id,recipient)).outcome,'acquisition-expired');
+  assert.equal((await statusOf(conn,open.id)).verdict,'incomplete');
+  const closed = await conn.request('broadcast.close',{id:open.id,actor:localUser,revision:1,operationId:randomUUID()});
+  assert.equal(closed.close.revision,2);
+  const restarted = await reopen();
+  for (const member of [recipient,worker,sender]) {
+    const operationId = randomUUID(), input = {id:open.id,actor:localUser,recipient:member,revision:2,operationId};
+    const reply = await restarted.broadcast.check(input);
+    assert.equal(reply.outcome,'released');
+    assert.deepEqual(await restarted.broadcast.check(input),reply);
+  }
+  const released = await restarted.broadcast.status({id:open.id,actor:localUser});
+  assert.equal(released.verdict,'released');
+  const late = released.rows.find(row=>row.agentId===worker.agentId);
+  assert.equal(late.source,'entrant');
+  assert.equal(late.received,null);
+  assert.equal(late.parked,null);
+  assert.ok(late.released);
+});
+
+test('shutdown requires resumable handoff, and oversized or stale evidence cannot promote it', async t => {
+  let revision = 1, stage = 'park';
+  const service = await setup(t, {verify:async request=>{
+    if (request.call==='authorize') return authorizer(request);
+    if (request.call==='coverage') return coverage(request,service.now());
+    if (stage==='park') return observed(request,service.now(),{revision,resources:false,handoff:false,fence:'entry',missing:'child still running'});
+    if (stage==='unsaved') return observed(request,service.now(),{revision,handoff:false});
+    const refs = stage==='oversized' ? Array(4).fill('"'.repeat(256)) : ['fixture:tasks-park','fixture:hq-fence'];
+    return observed(request,service.now(),{revision,refs});
+  }});
+  const {conn,sender,recipient,worker,advance}=service, open=proposal('save-for-shutdown');
+  assert.equal((await conn.request('broadcast.open',open)).ok,true);
+  const actors=[sender,recipient,worker];
+  for (const actor of actors) {
+    await acceptRow(conn,open.id,actor);
+    assert.equal((await checkRow(conn,open.id,actor)).outcome,'parked');
+  }
+  const parked = await statusOf(conn,open.id);
+  assert.equal(parked.verdict,'incomplete');
+  assert.ok(parked.rows.every(row=>row.parked && !row.quiescent));
+  stage='unsaved'; revision++;
+  for (const actor of actors) assert.equal((await checkRow(conn,open.id,actor)).outcome,'parked');
+  assert.equal((await statusOf(conn,open.id)).verdict,'incomplete');
+  stage='oversized'; revision++;
+  assert.equal((await checkRow(conn,open.id,worker)).outcome,'unknown');
+  assert.equal((await statusOf(conn,open.id)).verdict,'incomplete');
+  stage='saved'; revision++;
+  for (const actor of actors) assert.equal((await checkRow(conn,open.id,actor)).outcome,'quiescent');
+  assert.equal((await statusOf(conn,open.id)).verdict,'ready-for-shutdown');
+  stage='oversized'; revision++;
+  assert.equal((await checkRow(conn,open.id,worker)).outcome,'unknown');
+  assert.equal((await statusOf(conn,open.id)).verdict,'incomplete');
+  revision -= 2; stage='saved';
+  assert.equal((await checkRow(conn,open.id,worker)).outcome,'stale');
+  assert.equal((await statusOf(conn,open.id)).verdict,'incomplete');
+  advance(31_000);
+  assert.equal((await statusOf(conn,open.id)).verdict,'incomplete');
+});
+
+test('external writers and unregistered entrants prevent complete coverage', async t => {
+  const service = await setup(t,{verify:async request=>request.call==='authorize'?authorizer(request)
+    : request.call==='coverage'?coverage(request,NOW):observed(request,NOW)});
+  const {conn,agents,sender,recipient,worker}=service;
+  delete agents[worker.agentId];
+  const gaps = proposal('shared-subsystem');
+  gaps.proposal.externalGaps=['another host'];
+  const all = proposal('shared-subsystem');
+  for (const open of [gaps,all]) {
+    assert.equal((await conn.request('broadcast.open',open)).ok,true);
+    for (const actor of [sender,recipient]) {
+      await acceptRow(conn,open.id,actor);
+      assert.equal((await checkRow(conn,open.id,actor)).outcome,'quiescent');
+    }
+  }
+  assert.equal((await statusOf(conn,gaps.id)).verdict,'incomplete');
+  assert.equal((await statusOf(conn,all.id)).verdict,'all-held');
+  agents[worker.agentId]=addressedRegistry(worker)[worker.agentId];
+  const pending=await statusOf(conn,all.id);
+  assert.equal(pending.verdict,'incomplete');
+  assert.deepEqual(pending.lateJoiners,[worker]);
+  const entered=await conn.request('broadcast.enter',{id:all.id,actor:worker,revision:1,scope:'records'});
+  assert.equal(entered.membershipRevision,2);
+  const registered=await statusOf(conn,all.id);
+  assert.equal(registered.verdict,'incomplete');
+  assert.deepEqual(registered.lateJoiners,[]);
+  assert.equal(registered.rows.find(row=>row.agentId===worker.agentId).source,'entrant');
+});
+
+test('a real hung strong verifier times out while ordinary questions remain responsive', {timeout:5000}, async t => {
+  const {writeFile}=await import('node:fs/promises');
+  const {holdVerifier}=await import('../../src/serve/quiet-host/verifier.js');
+  const p=await tempState(t), file=join(p.stateDir,'verifier');
+  await writeFile(file,'#!/bin/sh\nexec /bin/sleep 20\n',{mode:0o700});
+  const real=holdVerifier(file,{PATH:'/usr/bin:/bin',HOME:p.stateDir,USER:'fixture'});
+  const started=Promise.withResolvers();
+  const {conn,inbox,worker}=await setup(t,{verify:async request=>{
+    if (request.call==='authorize') return authorizer(request);
+    started.resolve();
+    return real(request);
+  }});
+  const open=proposal('shared-subsystem');
+  assert.equal((await conn.request('broadcast.open',open)).ok,true);
+  const pending=inbox.broadcast.check({id:open.id,actor:worker,revision:1,operationId:randomUUID(),recipient:null});
+  await started.promise;
+  const q=addressedQuestion({createdAt:NOW,body:{expiresAt:NOW+60_000}}).q;
+  const human={...q,to:{kind:'user'}};
+  assert.equal((await conn.request('ask',{message:human,handback:false,waiter:null})).ok,true);
+  assert.equal((await pending).outcome,'unknown');
+});
+
+test('a strong discharge reports an independently applicable quiet hold until it expires', async t => {
+  const service = await setup(t,{verify:async request=>{
+    if (request.purpose==='quiet-host') return request.call==='authorize'?{authorized:true}:null;
+    if (request.call==='authorize') return authorizer(request);
+    if (request.call==='coverage') return coverage(request,service.now());
+    return observed(request,service.now(),{park:null,resources:false,handoff:false,fence:null,discharged:true});
+  }});
+  const {conn,inbox,sender,recipient,worker,advance}=service;
+  const quiet=await inbox.quietHost.open({id:randomUUID(),actor:localUser,deadline:NOW+95,expiresAt:NOW+100,exemption:null});
+  const open=proposal('shared-subsystem');
+  assert.equal((await conn.request('broadcast.open',open)).ok,true);
+  assert.equal((await conn.request('broadcast.close',{id:open.id,actor:localUser,revision:1,operationId:randomUUID()})).ok,true);
+  for (const member of [sender,recipient,worker]) assert.equal((await checkRow(conn,open.id,localUser,2,member)).outcome,'released');
+  const overlapping=await statusOf(conn,open.id);
+  assert.equal(overlapping.verdict,'released');
+  assert.ok(overlapping.rows.every(row=>row.remainingHoldId===quiet.id));
+  advance(101);
+  assert.ok((await statusOf(conn,open.id)).rows.every(row=>row.remainingHoldId===null));
 });

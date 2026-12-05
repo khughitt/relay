@@ -107,12 +107,19 @@
  * @typedef {{operationId:string, digest:string, at:number, revision:number, result:T}} BroadcastMilestone
  */
 /**
+ * @typedef {'unknown'|'incomplete'|'entry-fenced'|'parked'|'quiescent'|'released'} BroadcastOutcome
+ */
+/**
+ * @template T
+ * @typedef {BroadcastMilestone<T> & {requestedBy:AddressedActor,outcome:BroadcastOutcome}} VerifiedMilestone
+ */
+/**
  * @typedef {{agentId:string, process:Handle|null, source:'issuance'|'entrant', route:string|null, attemptedAt:number|null,
  *   received:BroadcastMilestone<{received:true}>|null,
  *   decision:BroadcastMilestone<{accepted:boolean,reason:string|null}>|null,
- *   parked:BroadcastMilestone<BroadcastObservation>|null, quiescent:BroadcastMilestone<BroadcastObservation>|null,
- *   released:BroadcastMilestone<BroadcastObservation>|null, observation:BroadcastMilestone<BroadcastObservation>|null,
- *   invalidation:BroadcastMilestone<{reason:string, observation:BroadcastObservation|null}>|null}} BroadcastRow
+ *   parked:VerifiedMilestone<BroadcastObservation>|null, quiescent:VerifiedMilestone<BroadcastObservation>|null,
+ *   released:VerifiedMilestone<BroadcastObservation>|null, observation:VerifiedMilestone<BroadcastObservation>|null,
+ *   invalidation:VerifiedMilestone<{reason:string, observation:BroadcastObservation|null}>|null}} BroadcastRow
  * @typedef {{revision:number, at:number, actor:AddressedActor|'service', reason:'received'|'empty'|'expiry'|'withdrawn'|'explicit', operationId:string|null}} BroadcastClose
  * @typedef {EntryFrame & {kind:'hold', state:'active'|'closed', issuer:AddressedActor, host:string, openedAt:number, deadline:number, revision:number,
  *   membershipRevision:number, close:BroadcastClose|null, snapshot:string|null, rows:BroadcastRow[], gaps:string[], overflow:boolean, inventoryUnavailable:boolean}} BroadcastFrame
@@ -182,7 +189,7 @@ export {};
  * 'quiet-host.lookup':Awaited<ReturnType<QuietHost['lookup']>>, 'quiet-host.status':Awaited<ReturnType<QuietHost['status']>>, 'quiet-host.watch':{seq:number},
  * 'quiet-host.received':Awaited<ReturnType<QuietHost['memberEvent']>>, 'quiet-host.check':Awaited<ReturnType<QuietHost['memberEvent']>>,
  * 'quiet-host.wait':QuietWaitReply, 'quiet-host.detach':Awaited<ReturnType<QuietHost['detach']>>}} QuietHostResponses
- * @typedef {Record<'broadcast.open'|'broadcast.lookup'|'broadcast.read'|'broadcast.received'|'broadcast.decide'|'broadcast.status'|'broadcast.check'|'broadcast.close',Record<string,unknown>>} BroadcastResponses
+ * @typedef {Record<'broadcast.open'|'broadcast.lookup'|'broadcast.read'|'broadcast.received'|'broadcast.decide'|'broadcast.status'|'broadcast.check'|'broadcast.close'|'broadcast.enter',Record<string,unknown>>} BroadcastResponses
  * @typedef {AddressedResponses & QuietHostResponses & BroadcastResponses & {ask: {entry: PublicQuestionEntry, passthrough?: false}|{passthrough: true, entry?: never}, handed: {entry: AnsweredEntry}, take: {entry: AnsweredEntry}, confirm: {entry: PublicQuestionEntry}, answer: {entry: PublicQuestionEntry}, defer: {entry: PublicQuestionEntry}, withdraw: {entry: PublicQuestionEntry}, notify: {entry: NoticeEntry}, seen: {entry: NoticeEntry}, list: {seq: number, entries: PublicStoredEntry[]}, get: {entry: PublicStoredEntry}, 'presence.get': {presence: {mode: string, updatedAt: number}}, 'presence.set': {presence: {mode: string, updatedAt: number}}, watch: {seq: number}}} SocketResponses
  * @typedef {{ok: false, error: Refusal & {message: string}, entry?: PublicEntry|null, passthrough?: never}} SocketFailure
  * @typedef {{type: 'state', entry: PublicQuestionEntry}|{type:'entry',entry:PublicEntry}|{type:'presence',presence:{mode:string,updatedAt:number}}|{type:'agent.entry',entry:AddressedEntry}|{type:'quiet-host.status',status:QuietHostResponses['quiet-host.status']}|({type:'quiet-host.closed'} & QuietWaitReply)} SocketPush

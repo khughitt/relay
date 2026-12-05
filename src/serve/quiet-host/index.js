@@ -124,7 +124,7 @@ export function createQuietHost({ store, serial, current, commit, subscribe, pro
       if (isDeepStrictEqual(other.exemption?.member, member)) return false;
       const exact = other.rows.find((candidate) => candidate.agentId === member.agentId
         && isDeepStrictEqual(candidate.process, member.process));
-      return exact ? exact.released === null : other.overflow || other.inventoryUnavailable
+      return exact ? exact.released === null : other.state === 'active' || other.overflow || other.inventoryUnavailable
         || other.rows.some((candidate) => candidate.agentId === member.agentId && candidate.process === null);
     })?.id ?? null;
   }

@@ -5,11 +5,14 @@ import { relayError } from '../../protocol.js';
 import { monotonicMs } from '../../identity/addressed.js';
 import { isUuid } from '../../interaction/message.js';
 import { applyHoldClock, broadcastDigest, broadcastRowIndex, closeBroadcast, holdExemption, holdFields, holdMember,
-  HOLD_LIMITS, LOCAL_ISSUER, holdText, holdTime, isBroadcastPurpose, receiveBroadcast, requireBroadcastAcquisition,
-  STRONG_HOLD_LIMITS, updateBroadcast, validBroadcastObservation } from '../../interaction/hold.js';
+  HOLD_LIMITS, LOCAL_ISSUER, holdTerminal, holdText, holdTime, isBroadcastPurpose, receiveBroadcast, requireBroadcastAcquisition,
+  STRONG_HOLD_LIMITS, updateBroadcast, validStrongCoverage } from '../../interaction/hold.js';
+import { applyObservation, fresh, replayCheck } from './evidence.js';
 import { boundMember, inventory } from '../quiet-host/membership.js';
 
 /** @typedef {import('../../types.js').BroadcastEntry} Broadcast */
+/** @typedef {import('../../types.js').StrongHoldEntry} StrongHold */
+/** @typedef {import('../quiet-host/verifier.js').Request} Frame */
 /** @typedef {import('../../types.js').BroadcastRow} Row */
 /** @typedef {import('../../types.js').PeerMember} Member */
 /** @typedef {import('../../types.js').AddressedActor} Actor */
@@ -47,14 +50,21 @@ function recipientView(entry, row) {
   return { ...prompt(entry), revision: entry.revision, deadline: entry.deadline, close: entry.close,
     ...(entry.purpose === 'information' ? { text: entry.text } : { scope: entry.scope }), row };
 }
-/** @param {import('../../types.js').HoldRow} row @returns {Row} */
-function fromInventory({ agentId, process, source, live }) {
-  return { agentId, process: live === 'unknown' ? null : process, source, route: null, attemptedAt: null,
+/** @param {string} agentId @param {Row['process']} process @param {Row['source']} source @returns {Row} */
+function newRow(agentId, process, source) {
+  const route = agentId.startsWith('claude-code:') ? 'unqualified Stop candidate' : 'no broadcast Stop route';
+  return { agentId, process, source, route, attemptedAt: null,
     received: null, decision: null, parked: null, quiescent: null, released: null, observation: null, invalidation: null };
 }
 
 /** @param {InboxBoundary} core @param {HostOptions & {admission:boolean}} options */
 export function createBroadcast({ store, serial, current, commit, clock, processOps }, { admission, host, readRegistry, verify }) {
+  /** @type {WeakMap<Row,number>} */
+  const verifiedMembership = new WeakMap();
+  /** @param {StrongHold} entry @param {Frame['call']} call */
+  const frameFor = (entry, call) => (/** @type {const} */ ({ schema:1, call, id:entry.id, revision:entry.revision,
+    host:entry.host, purpose:entry.purpose, scope:entry.scope, configuration:entry.configuration,
+    membershipRevision:entry.membershipRevision }));
   /** @param {number} [deadline] */
   const read = async (deadline = monotonicMs() + 1000) => {
     try { return await readRegistry({ clock: monotonicMs, deadline }); }
@@ -74,6 +84,51 @@ export function createBroadcast({ store, serial, current, commit, clock, process
   }
   /** @param {Broadcast} entry */
   const save = async (entry) => /** @type {Broadcast} */ ((await commit({entry, changed:true, error:null})).entry);
+  /** @param {StrongHold} entry @param {Row} row @param {number} now */
+  function remainingHold(entry,row,now) {
+    if (!row.process) return null;
+    const member = {agentId:row.agentId,process:row.process};
+    return store.blockingHolds().find(other => {
+      if (other.id === entry.id || other.host !== entry.host || isDeepStrictEqual(other.exemption?.member,member)) return false;
+      if (other.purpose === 'quiet-host') {
+        return other.expiresAt > now && other.rows.some(candidate => candidate.live !== 'gone'
+          && candidate.agentId === member.agentId && isDeepStrictEqual(candidate.process,member.process));
+      }
+      if (other.purpose === 'shared-subsystem' && entry.purpose === 'shared-subsystem' && other.scope !== entry.scope) return false;
+      const candidate = other.rows.find(candidate => matches(candidate,member));
+      return candidate ? !candidate.released : other.state === 'active' || other.inventoryUnavailable || other.overflow
+        || other.rows.some(candidate => candidate.agentId === member.agentId && candidate.process === null);
+    })?.id ?? null;
+  }
+
+  /** @param {StrongHold} entry @param {number} now @param {ReturnType<typeof inventory>} members @param {boolean} coverageCurrent */
+  function strongStatus(entry,now,members,coverageCurrent) {
+    const live = members.rows.filter(row => row.live === 'alive');
+    const rows = entry.rows.map(row => {
+      let reason = null;
+      if (entry.close) reason = row.released ? null : 'discharge not verified';
+      else if (!row.process || !live.some(candidate => candidate.agentId === row.agentId
+        && isDeepStrictEqual(candidate.process,row.process))) reason = 'binding unavailable';
+      else if (!row.received) reason = 'receipt pending';
+      else if (!row.decision) reason = 'decision pending';
+      else if (!row.decision.result.accepted) reason = row.decision.result.reason;
+      else if (!row.parked) reason = 'request-linked park not verified';
+      else if (verifiedMembership.get(row) !== entry.membershipRevision || !row.observation
+        || !fresh(row.observation.result.observedAt,now)) reason = row.invalidation?.result.reason ?? 'current fence not verified';
+      return { ...row, reason, remainingHoldId:row.released ? remainingHold(entry,row,now) : null };
+    });
+    const lateJoiners = members.rows.filter(row => row.live !== 'gone' && !entry.rows.some(saved =>
+      saved.agentId === row.agentId && isDeepStrictEqual(saved.process,row.process))).map(({agentId,process})=>({agentId,process}));
+    const missing = rows.filter(row => row.reason !== null).map(({agentId,process,reason})=>({agentId,process,reason}));
+    const allHeld = !entry.close && (!entry.acquisitionEnded || entry.acquiredAt !== null)
+      && coverageCurrent && rows.length > 0 && missing.length === 0 && lateJoiners.length === 0
+      && !entry.inventoryUnavailable && !entry.overflow && !members.inventoryUnavailable && !members.overflow && entry.gaps.length === 0;
+    const verdict = entry.close ? (holdTerminal(entry) ? 'released' : 'release-requested')
+      : allHeld ? (entry.purpose === 'save-for-shutdown' ? 'ready-for-shutdown' : 'all-held') : 'incomplete';
+    return { ...entry, rows, missing, lateJoiners, issuanceRevision:1, observationTime:now,
+      coverageCurrent, currentInventoryUnavailable:members.inventoryUnavailable, currentInventoryOverflow:members.overflow, verdict };
+  }
+
   /** @param {Member} member @param {number} now */
   function pending(member, now) {
     return store.all().filter((entry) => entry.kind === 'hold' && entry.purpose !== 'quiet-host').filter((entry) => entry.state === 'active' && entry.deadline > now
@@ -142,7 +197,8 @@ export function createBroadcast({ store, serial, current, commit, clock, process
       }
       const members = inventory(snapshot, processOps, { clock: monotonicMs, deadline: monotonicMs() + 1000 }, 'issuance',
         purpose === 'information' ? null : proposal.exemption?.member);
-      const rows = members.rows.filter(row => row.live !== 'gone').map(fromInventory);
+      const rows = members.rows.filter(row => row.live !== 'gone')
+        .map(row => newRow(row.agentId,row.live === 'unknown' ? null : row.process,'issuance'));
       if (purpose !== 'information' && (rows.length > STRONG_HOLD_LIMITS.rows || members.overflow)) {
         throw relayError('HOLD_CAPACITY', 'writer-hold cohort exceeds bounded capacity');
       }
@@ -202,18 +258,34 @@ export function createBroadcast({ store, serial, current, commit, clock, process
     async status(input) {
       const actor = actorOf(input.actor), id = idOf(input.id), snapshot = await read();
       requireActor(actor, snapshot);
+      const basis = await serial(now => get(id,now));
+      const aggregate = issuerOrRecovery(basis, actor);
+      if (!aggregate) return recipientView(basis, 'kind' in actor ? undefined : basis.rows.find(row => matches(row,actor)));
+      const request = basis.purpose === 'information' || basis.close ? null : frameFor(basis,'coverage');
+      const coverage = request ? await verify(request) : null;
       return serial(async (now) => {
         const entry = await get(id, now);
-        if (!issuerOrRecovery(entry, actor)) {
-          return recipientView(entry, 'kind' in actor ? undefined : entry.rows.find(row => matches(row, actor)));
+        const members = inventory(snapshot, processOps, { clock:monotonicMs, deadline:monotonicMs()+1000 },
+          'entrant', entry.purpose === 'information' ? null : entry.exemption?.member);
+        if (entry.purpose !== 'information') {
+          const evidence = entry === basis && coverage !== null && holdFields(coverage,'request coverage')
+            && isDeepStrictEqual(coverage.request,request) && validStrongCoverage(coverage.coverage)
+            && coverage.coverage.observedAt >= entry.openedAt && fresh(coverage.coverage.observedAt,now)
+            ? coverage.coverage : null;
+          const coverageCurrent = evidence?.complete === true;
+          const status = strongStatus(entry,now,members,coverageCurrent);
+          const acquired = entry.acquiredAt === null && (status.verdict === 'all-held' || status.verdict === 'ready-for-shutdown');
+          if (acquired && now < entry.deadline) {
+            await save(updateBroadcast(entry,now,'acquired',{acquiredAt:now}));
+            return {...status,acquiredAt:now,coverage:evidence};
+          }
+          return {...status,coverage:evidence};
         }
-        const members = inventory(snapshot, processOps, { clock: monotonicMs, deadline: monotonicMs()+1000 }, 'entrant', entry.purpose === 'information' ? null : entry.exemption?.member);
         const lateJoiners = members.rows.filter(row => row.live !== 'gone' && !entry.rows.some(saved =>
-          saved.agentId === row.agentId && isDeepStrictEqual(saved.process, row.process))).map(({agentId,process})=>({agentId,process}));
-        return { ...entry, lateJoiners, currentInventoryUnavailable: members.inventoryUnavailable,
-          missing: entry.rows.filter(row => !row.received).map(row => row.agentId),
-          verdict: entry.purpose === 'information' && entry.close?.reason === 'received'
-            && !entry.inventoryUnavailable && !entry.overflow ? 'delivered' : 'incomplete' };
+          saved.agentId === row.agentId && isDeepStrictEqual(saved.process,row.process))).map(({agentId,process})=>({agentId,process}));
+        return {...entry,lateJoiners,currentInventoryUnavailable:members.inventoryUnavailable,
+          missing:entry.rows.filter(row=>!row.received).map(row=>row.agentId),
+          verdict:entry.close?.reason==='received' && !entry.inventoryUnavailable && !entry.overflow ? 'delivered' : 'incomplete'};
       });
     },
     /** @param {Record<string,any>} input */
@@ -229,32 +301,70 @@ export function createBroadcast({ store, serial, current, commit, clock, process
     },
     /** @param {Record<string,any>} input */
     async check(input) {
-      const actor = actorOf(input.actor), id = idOf(input.id);
-      idOf(input.operationId);
+      const actor = actorOf(input.actor), id = idOf(input.id), operationId = idOf(input.operationId);
       if (!('kind' in actor)) requireActor(actor, await read());
-      const { entry, recipient } = await serial(async (now) => {
+      const planned = await serial(async (now) => {
         const entry = await get(id, now);
-        if (entry.purpose === 'information') throw relayError('UNSUPPORTED_ROUTE', 'information has no fence to check');
-        if (entry.revision !== input.revision) throw relayError('STALE_HOLD', 'broadcast lifecycle revision changed');
+        if (entry.purpose === 'information') throw relayError('UNSUPPORTED_ROUTE','information has no fence to check');
         const recipient = input.recipient === null ? actor : holdMember(input.recipient);
-        if ('kind' in recipient || !isDeepStrictEqual(actor, recipient) && !issuerOrRecovery(entry, actor)) {
-          throw relayError('FORBIDDEN', 'check requires the recipient, issuer or local recovery');
+        if ('kind' in recipient || !isDeepStrictEqual(actor,recipient) && !issuerOrRecovery(entry,actor)) {
+          throw relayError('FORBIDDEN','check requires the recipient, issuer or local recovery');
         }
-        const index = broadcastRowIndex(entry, recipient);
-        if (index < 0) throw relayError('NOT_FOUND', 'no broadcast row for this incarnation');
+        const index = broadcastRowIndex(entry,recipient);
+        if (index < 0) throw relayError('NOT_FOUND','no broadcast row for this incarnation');
         const row = entry.rows[index];
-        return { entry, recipient: /** @type {Member} */ ({ agentId: row.agentId, process: row.process }) };
+        const replay = replayCheck(row,actor,operationId,input.revision);
+        if (!replay && entry.revision !== input.revision) throw relayError('STALE_HOLD','broadcast lifecycle revision changed');
+        return {entry,row,index,recipient:/** @type {Member} */ ({agentId:row.agentId,process:row.process}),replay};
       });
-      const request = /** @type {const} */ ({ schema: 1, call: 'observe', id, revision: entry.revision, host, purpose: entry.purpose,
-        scope: entry.scope, configuration: entry.configuration, membershipRevision: entry.membershipRevision,
-        recipient, permitted: entry.close ? 'discharge' : 'acquire' });
+      const {entry,row,index,recipient,replay} = planned;
+      if (replay) return {id,recipient,...replay};
+      const request = {...frameFor(entry,'observe'),recipient,permitted:entry.close ? 'discharge' : 'acquire'};
       const reply = await verify(request);
       return serial(async (now) => {
-        if (await get(id, now) !== entry) throw relayError('STALE_HOLD', 'writer hold changed during verification');
-        if (!reply || !isDeepStrictEqual(reply.request, request) || !validBroadcastObservation(reply.observation)) {
-          return { id, recipient, outcome: 'unknown' };
+        const hold = await get(id,now);
+        if (hold.purpose === 'information' || hold.revision !== entry.revision
+          || hold.membershipRevision !== entry.membershipRevision || hold.configuration !== entry.configuration
+          || broadcastRowIndex(hold,recipient) !== index) throw relayError('STALE_HOLD','writer hold changed during verification');
+        const latest = hold.rows[index];
+        const duplicate = replayCheck(latest,actor,operationId,input.revision);
+        if (duplicate) return {id,recipient,...duplicate};
+        if (latest.received !== row.received || latest.decision !== row.decision) {
+          throw relayError('STALE_HOLD','recipient decision changed during verification');
         }
-        return { id, recipient, outcome: 'observed', observation: reply.observation };
+        const result = applyObservation({hold,row:latest,previous:row,actor,operationId,now,request,reply});
+        if (result.row !== latest) {
+          await save(updateBroadcast(hold,now,'check',{rows:hold.rows.with(index,result.row)}));
+        }
+        if (result.outcome === 'quiescent') verifiedMembership.set(result.row,hold.membershipRevision);
+        return {id,recipient,outcome:result.outcome,observation:result.observation};
+      });
+    },
+    /** @param {Record<string,any>} input */
+    async enter(input) {
+      const member = holdMember(input.actor), id = idOf(input.id);
+      requireActor(member,await read());
+      return serial(async (now) => {
+        const entry = await get(id,now);
+        if (entry.purpose === 'information') throw relayError('UNSUPPORTED_ROUTE','information has no admission fence');
+        if (entry.scope !== input.scope || entry.revision !== input.revision || entry.close) {
+          throw relayError('STALE_HOLD','writer scope or lifecycle revision changed');
+        }
+        const {acquisitionEnded} = entry;
+        if (isDeepStrictEqual(entry.exemption?.member,member)) {
+          return {id,registered:false,exempt:true,membershipRevision:entry.membershipRevision,acquisitionEnded};
+        }
+        if (broadcastRowIndex(entry,member) >= 0) {
+          return {id,registered:true,membershipRevision:entry.membershipRevision,acquisitionEnded};
+        }
+        if (entry.rows.length >= STRONG_HOLD_LIMITS.rows) {
+          if (!entry.overflow) await save(updateBroadcast(entry,now,'entry-overflow',{overflow:true}));
+          throw relayError('HOLD_CAPACITY','entrant cannot be recorded; keep the scope fenced');
+        }
+        const membershipRevision = entry.membershipRevision + 1;
+        const row = newRow(member.agentId,member.process,'entrant');
+        await save(updateBroadcast(entry,now,'entrant',{membershipRevision,rows:[...entry.rows,row]}));
+        return {id,registered:true,membershipRevision,acquisitionEnded};
       });
     },
     /** @param {Member} actor @param {number} deadline @param {number} limit @param {Set<string>} [exclude] */

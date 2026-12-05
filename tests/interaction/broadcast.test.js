@@ -110,9 +110,11 @@ test('full escaped cohort can replace evidence past cumulative capacity and disc
   const deadline = NOW + 1000;
   const milestone = (at, result, revision = 1) => ({
     operationId: randomUUID(), digest: holds.broadcastDigest(result), at, revision, result,
+    ...('received' in result || 'accepted' in result ? {} : {requestedBy:{kind:'local-user'},
+      outcome:revision === 2 ? 'released' : 'observation' in result ? 'incomplete' : 'quiescent'}),
   });
   function observed(revision, at, overrides = {}) {
-    return { revision, configuration: text, observedAt: at, refs: [text, text, text.slice(0, 68)],
+    return { revision, configuration: text, observedAt: at, refs: [text, text, text.slice(0, 28)],
       park: 'all', resources: true, handoff: true, fence: 'sustained', discharged: false, missing: null, ...overrides };
   }
   let entry = await store.put(broadcast('shared-subsystem', { deadline, rows, scope: text, configuration: text,

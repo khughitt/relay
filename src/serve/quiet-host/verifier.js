@@ -2,7 +2,7 @@
 // The service invokes one trusted executable, with a bound on time, pipes and children.
 import { spawn } from 'node:child_process';
 import { isDeepStrictEqual } from 'node:util';
-import { holdFields, holdText, isStrongPurpose, validBroadcastObservation, validCoverage, validObservation } from '../../interaction/hold.js';
+import { holdFields, holdText, isStrongPurpose, validBroadcastObservation, validStrongCoverage, validCoverage, validObservation } from '../../interaction/hold.js';
 
 const TIME_MS = 1000;
 const IO_BYTES = 64 * 1024;
@@ -17,6 +17,10 @@ function validateReply(request, reply) {
     if (request.call === 'authorize') {
       return holdFields(reply, 'request authorized configuration') && isDeepStrictEqual(reply.request, request)
         && typeof reply.authorized === 'boolean' && (reply.authorized ? holdText(reply.configuration) : reply.configuration === null) ? reply : null;
+    }
+    if (request.call === 'coverage') {
+      return holdFields(reply,'request coverage') && isDeepStrictEqual(reply.request,request)
+        && validStrongCoverage(reply.coverage) ? reply : null;
     }
     return request.call === 'observe' && holdFields(reply, 'request observation') && isDeepStrictEqual(reply.request, request)
       && validBroadcastObservation(reply.observation) ? reply : null;

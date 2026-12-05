@@ -39,6 +39,7 @@ const broadcastFields = Object.fromEntries(Object.entries({
   open: 'actor id proposal', lookup: 'actor', read: 'actor id', status: 'actor id',
   received: 'actor id revision operationId', close: 'actor id revision operationId',
   decide: 'actor id revision operationId receiptId decision reason', check: 'actor id revision operationId recipient',
+  enter: 'actor id revision scope',
 }).map(([op, fields]) => [`broadcast.${op}`, fields.split(' ')]));
 /** @param {{inbox: import("../types.js").Inbox, socketPath: string, processOps: import("../types.js").ProcessOps, reattachMs?: number, log: (line: string) => void}} options */
 export async function serveSocket({ inbox, socketPath, processOps, reattachMs = 10000, log }) {
@@ -113,6 +114,7 @@ export async function serveSocket({ inbox, socketPath, processOps, reattachMs = 
     'broadcast.status': (req) => broadcast().status(req),
     'broadcast.received': (req) => broadcast().received(req),
     'broadcast.decide': (req) => broadcast().decide(req),
+    'broadcast.enter': (req) => broadcast().enter(req),
     'broadcast.check': (req) => broadcast().check(req),
     'broadcast.close': (req) => broadcast().close(req),
     'quiet-host.open': (req) => quietHost().open({ actor: req.actor, id: req.id, deadline: req.deadline, expiresAt: req.expiresAt, exemption: req.exemption }),

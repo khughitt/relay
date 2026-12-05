@@ -402,6 +402,7 @@ from list/watch and do not expose or mutate them by ID.
 
 | Operation | Fields besides `actor` | Authorized actor |
 | --- | --- | --- |
+| `broadcast.enter` | `id`, `revision`, `scope` | Bound entrant before its first covered write |
 | `broadcast.open` | `id`, `proposal` | Bound issuer or local user |
 | `broadcast.lookup` | none | Bound recipient, pending receipts only |
 | `broadcast.read` | `id` | Exact recipient |
@@ -443,3 +444,45 @@ subscriber keeps text out of the hook reply and uses a separate decision for
 a writer hold. `relay addressed stop --include-broadcasts` opts in. This is a
 separate candidate configuration requiring its own applicable route evidence
 before installation.
+
+### Strong verifier exchange
+
+The service calls the executable named by `RELAY_HOLD_VERIFIER` outside the
+inbox write queue. The operation has a one-second bound. Its schema-1 request
+contains `call`, `id`, `revision`, `host` and `purpose`. Each reply echoes the
+full request under `request`. Strong admission asks `authorize` at revision
+zero with issuer, deadline, scope, exemption and external gaps. A positive reply
+returns `authorized: true` and a bounded `configuration` identity.
+
+An `observe` frame also binds the named scope, configuration, membership
+revision, exact recipient `{agentId,process}`, and `permitted` observation
+(`acquire` or `discharge`). The verifier supplies an `observation` with its
+monotonic evidence `revision`, `configuration`, epoch-millisecond `observedAt`,
+bounded `refs`, `park` disposition (`all`, `empty` or null), verified
+`resources` and resumable `handoff` flags, `fence` (`entry`, `sustained`,
+`lost` or null), `discharged` and a `missing` reason or null. HQ verifies
+request-linked Tasks parks and resource cleanup. Relay retains historical
+receipt, decision, park, first quiescence and release separately and records
+the requester with each retained HQ result.
+
+For current aggregate status, `coverage` binds scope, configuration and
+membership revision and returns a `coverage` object with `observedAt`,
+`complete`, `refs` and `gaps`. A positive coverage reply needs evidence
+references and no gaps. The report accounts for the captured issuance cohort,
+registered entrants, any unregistered arrivals, and external writers. An
+entry fence alone cannot count as a park or as currently held. Strong evidence
+expires from the current view after 30 seconds and must be revalidated after
+restart. An old observation cannot overwrite a newer result, restore a
+sealed acquisition, or attest discharge for an earlier lifecycle revision.
+The verifier or socket being unavailable yields incomplete status. HQ retains
+responsibility for fencing while evidence is unavailable.
+
+The service bounds a strong hold to 16 combined issuance and entrant rows,
+24 KiB of encoded JSON per row, 2 KiB per milestone or refresh slot, and
+128 KiB for entry fields and framing outside those rows. Encoded bytes
+include JSON escaping and delimiters. A capacity refusal names a coverage
+gap and permits no covered write. The entry registration reply records the
+entrant; HQ still decides whether a write is authorized. A close is followed
+by an independent discharge check for each binding, including an idle
+recipient that never acknowledged. Releasing one request preserves other
+applicable holds and completed parks.

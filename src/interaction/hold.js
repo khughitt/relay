@@ -14,6 +14,7 @@ import { isUuid } from './message.js';
 /** @typedef {import('../types.js').HoldRow} Row */
 /** @typedef {import('../types.js').HoldObservation} Observation */
 export const HOLD_LIMITS = Object.freeze({ rows: 32, waits: 4, extensions: 32, log: 16, coverage: 16, refs: 4, string: 256, bytes: 512 * 1024 });
+export const STRONG_EVIDENCE_AGE_MS = 30_000;
 export const STRONG_HOLD_LIMITS = Object.freeze({ rows: 16, rowBytes: 24 * 1024, framingBytes: 128 * 1024, milestoneBytes: 2 * 1024 });
 export const LOCAL_ISSUER = Object.freeze(/** @type {const} */ ({ kind: 'local-user' }));
 
@@ -68,6 +69,14 @@ export function validCoverage(value) {
       && [v.harness, v.version, v.mode, v.configuration].every(holdText)
       && typeof v.covered === 'boolean' && strings(v.gaps, HOLD_LIMITS.refs));
 }
+/** @param {unknown} value */
+export function validStrongCoverage(value) {
+  return holdFields(value,'observedAt complete refs gaps') && holdTime(value.observedAt)
+    && typeof value.complete === 'boolean' && Array.isArray(value.refs) && value.refs.length <= 4
+    && value.refs.every(holdText) && Array.isArray(value.gaps) && value.gaps.length <= 4 && value.gaps.every(holdText)
+    && (value.complete ? value.refs.length > 0 && value.gaps.length === 0 : value.gaps.length > 0);
+}
+
 /** @param {unknown} row */
 function validRow(row) {
   if (!holdFields(row, 'agentId process source root live receivedAt waits waited observation unavailable woke')
@@ -196,11 +205,15 @@ export function validBroadcastObservation(value) {
 /** @param {unknown} slot @param {typeof MILESTONES[number]} milestone */
 function validMilestone(slot, milestone) {
   if (slot === null) return true;
-  if (!holdFields(slot, 'operationId digest at revision result') || !uuid(slot.operationId)
+  const verified = milestone !== 'received' && milestone !== 'decision';
+  if (!holdFields(slot, 'operationId digest at revision result' + (verified ? ' requestedBy outcome' : ''))
+    || !uuid(slot.operationId)
     || typeof slot.digest !== 'string' || !/^[0-9a-f]{64}$/.test(slot.digest)
     || !holdTime(slot.at) || slot.revision !== (milestone === 'released' ? 2 : 1)
       && !(milestone === 'invalidation' && slot.revision === 2)
     || bytes(slot) > STRONG_HOLD_LIMITS.milestoneBytes) return false;
+  if (verified && (!['unknown','incomplete','entry-fenced','parked','quiescent','released'].includes(slot.outcome)
+    || !(isDeepStrictEqual(slot.requestedBy, LOCAL_ISSUER) || holdMember(slot.requestedBy)))) return false;
   const { result } = slot;
   switch (milestone) {
     case 'received': return holdFields(result, 'received') && result.received === true;
@@ -212,10 +225,10 @@ function validMilestone(slot, milestone) {
         && (result.observation === null || validBroadcastObservation(result.observation));
     default:
       if (!validBroadcastObservation(result)) return false;
-      if (milestone === 'parked') return result.park !== null && result.missing === null && !result.discharged;
-      if (milestone === 'quiescent') return result.park !== null && result.resources && result.fence === 'sustained'
+      if (milestone === 'parked') return result.park !== null && !result.discharged;
+      if (milestone === 'quiescent') return slot.outcome === 'quiescent' && result.park !== null && result.resources && result.fence === 'sustained'
         && result.missing === null && !result.discharged;
-      return result.discharged === (milestone === 'released') && (milestone !== 'released' || result.missing === null);
+      return result.discharged === (milestone === 'released') && (milestone !== 'released' || slot.outcome === 'released' && result.missing === null);
   }
 }
 
@@ -230,7 +243,10 @@ function validBroadcastRow(row, entry) {
     || bytes(row) > STRONG_HOLD_LIMITS.rowBytes) return false;
   const stamps = MILESTONES.map((key) => row[key]).filter((slot) => slot !== null);
   if (stamps.some((slot) => slot.at < entry.openedAt || slot.at > entry.updatedAt
-    || slot.revision > entry.revision) || new Set(stamps.map((slot) => slot.operationId)).size !== stamps.length) return false;
+    || slot.revision > entry.revision || entry.close && slot.revision === 1 && slot.at > entry.close.at)) return false;
+  if (stamps.some((slot, index) => stamps.slice(0,index).some((other) => other.operationId === slot.operationId
+    && !(other.digest === slot.digest && other.at === slot.at && other.revision === slot.revision
+      && isDeepStrictEqual(other.requestedBy,slot.requestedBy) && slot.requestedBy !== undefined)))) return false;
   if (row.process === null && stamps.length > 0) return false;
   if (row.received && row.received.at >= entry.deadline) return false;
   if (entry.purpose === 'information') return row.source === 'issuance' && stamps.length === Number(row.received !== null);
@@ -238,8 +254,9 @@ function validBroadcastRow(row, entry) {
   if (row.parked && (!row.decision?.result.accepted || row.parked.at < row.decision.at || row.parked.at >= entry.deadline)) return false;
   if (row.quiescent && (!row.parked || row.quiescent.at < row.parked.at || row.quiescent.at >= entry.deadline
     || entry.purpose === 'save-for-shutdown' && !row.quiescent.result.handoff)) return false;
-  if (row.released && (!entry.close || row.released.at < entry.close.at)) return false;
-  return true;
+  if (row.released && (!entry.close || row.released.at < entry.close.at || row.released.result.observedAt < entry.close.at)) return false;
+  return [row.parked,row.quiescent,row.observation,row.released].every((slot) => !slot
+    || slot.result.configuration === entry.configuration && slot.result.observedAt <= slot.at);
 }
 
 /** @param {unknown} value */
@@ -256,7 +273,7 @@ function validateBroadcast(value) {
     || !Array.isArray(value.log) || value.log.length > HOLD_LIMITS.log
     || !value.log.every((row) => holdText(row.cause))
     || (info ? !holdText(value.text) || value.membershipRevision !== 1
-      : !holdText(value.scope) || !holdText(value.configuration) || typeof value.acquisitionEnded !== 'boolean'
+      : !holdText(value.scope) || !holdText(value.configuration) || typeof value.acquisitionEnded !== 'boolean' || value.acquisitionEnded && value.updatedAt < value.deadline
         || value.purpose === 'save-for-shutdown' && value.exemption !== null
         || !(value.acquiredAt === null || holdTime(value.acquiredAt) && value.acquiredAt >= value.openedAt && value.acquiredAt < value.deadline))) {
     throw relayError('INVALID_ENTRY', 'invalid broadcast hold');
