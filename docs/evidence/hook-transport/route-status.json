@@ -3917,7 +3917,7 @@
                 "evidence": [
                   "not exercised: at Codex's 3 s SessionEnd cap the only admitted subscriber is a 50 ms observer, so relay finishes before the harness timeout or a 1 s kill (host-a agent-driven live probe outer-timeout 0a1b387645c7 2026-11-28, codex 0.172.0 interactive, relay b66a180a07ac6c61954d0f32f6e56c2e351d83fb; scripts/hook-qualification/probes/cli.mjs at b66a180a07ac6c61954d0f32f6e56c2e351d83fb (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts judged at 0cfaaa4, attached to relay-ab1911 as codex-0.172.0-probe-verdicts-b66a180.json)"
                 ],
-                "owner": "relay-314bf1"
+                "owner": "relay-45e2e6"
               }
             }
           ]
