@@ -104,12 +104,84 @@ test('outer-failure checks record the harness behaviour and fail on a subscriber
   assert.deepEqual(judgeRun(run).checks.filter((c) => c.status === 'failed').map((c) => c.name), ['outer timeout containment']);
 });
 
+/** An outer-timeout run: one hanging subscriber per event, each seen for the given time. */
+function outerRun(hangs, extra = {}) {
+  const events = [...hangs.map(({ event }) => event), 'SessionEnd'];
+  const run = { ...passingRun(), native: [], requests: [], work: ['outer-x.txt'],
+    subs: [...hangs.map(({ event, pid }) => ({ pid, mode: 'hang', kind: 'k', event, text: '{}' })), { pid: 90, mode: 'observe', kind: 'session-end', event: 'SessionEnd', text: '{}' }],
+    lifetimes: hangs.map(({ pid, ms }) => ({ pid, args: ['hang', '30'], firstSeen: 1000, lastSeen: 1000 + ms })), children: {}, ...extra };
+  run.meta = { ...run.meta, expect: { outer: { mode: 'timeout', file: 'outer-x.txt', events, maxLifetimeMs: 5000 } } };
+  return run;
+}
+const incident = (nonce) => ({ status: 0, stdout: '', stderr: `CLEANUP_INCIDENT: ${nonce}.json surviving group, operator cleanup required retained\n` });
+
+test('outer-failure findings give each event its own lifetime, survivors and reap incidents', async () => {
+  // Break caught: a run-wide figure marks every event of a run with one event's hang, and a quick observer as hung.
+  const { judgeRun } = await load('verdict.mjs');
+  const run = outerRun([{ event: 'PreToolUse', pid: 11, ms: 29900 }, { event: 'Stop', pid: 12, ms: 2000 }],
+    { survivors: [{ pid: 11, argv: [] }], reap: incident('n1'), children: { n1: 11 } });
+  const found = judgeRun(run).findings.outerFailure;
+  assert.deepEqual(found.events.PreToolUse, { exercised: true, longestMs: 29900, unmeasured: 0, survivors: 1, incidents: 1 });
+  assert.deepEqual(found.events.Stop, { exercised: true, longestMs: 2000, unmeasured: 0, survivors: 0, incidents: 0 });
+  assert.deepEqual(found.events.SessionEnd, { exercised: false, longestMs: null, unmeasured: 0, survivors: 0, incidents: 0 });
+  assert.equal(found.boundMs, 5000);
+  assert.deepEqual(found.unattributed, []);
+  assert.deepEqual(found.unrecorded, []);
+});
+
+test('an outer-failure event with a hanging subscriber and no delivered kill is not exercised in kill mode', async () => {
+  // Break caught: a subscriber the watcher never killed passing as a contained kill.
+  const { judgeRun } = await load('verdict.mjs');
+  const run = outerRun([{ event: 'PreToolUse', pid: 11, ms: 1100 }, { event: 'Stop', pid: 12, ms: 1100 }], { kills: [{ at: 1, pid: 5, event: 'Stop' }, { at: 2, pid: 6, event: 'Notification:idle_prompt' }] });
+  run.meta.expect.outer.mode = 'kill';
+  run.subs.push({ pid: 13, mode: 'hang', kind: 'needs-input', event: 'Notification:idle_prompt', text: '{}' });
+  run.lifetimes.push({ pid: 13, args: ['hang', '30'], firstSeen: 0, lastSeen: 900 });
+  const { events } = judgeRun(run).findings.outerFailure;
+  assert.deepEqual([events.PreToolUse.exercised, events.Stop.exercised, events['Notification:idle_prompt'].exercised], [false, true, true]);
+  assert.equal(events.Notification, undefined, 'each Notification matcher has its own entry');
+});
+
+test('outer-failure evidence that maps to no event, or is missing, is named and never silently dropped', async () => {
+  // Break caught: a survivor or incident of no known subscriber, or an absent record, letting every event pass.
+  const { judgeRun } = await load('verdict.mjs');
+  const one = [{ event: 'Stop', pid: 12, ms: 2000 }];
+  const found = (extra) => judgeRun(outerRun(one, extra)).findings.outerFailure;
+  assert.deepEqual(found({ survivors: [{ pid: 77, argv: ['relay'] }] }).unattributed, ['survivor pid 77']);
+  assert.deepEqual(found({ reap: incident('n2') }).unattributed, ['reap incident n2']);
+  const unreadable = { status: 0, stdout: '', stderr: 'CLEANUP_INCIDENT: ownership records unreadable: EACCES\n' };
+  assert.deepEqual(found({ reap: unreadable }).unattributed, ['CLEANUP_INCIDENT: ownership records unreadable: EACCES']);
+  assert.deepEqual(judgeRun(outerRun(one, { reap: unreadable })).checks.filter((c) => c.status === 'failed' && c.name === 'cleanup').length, 1);
+  assert.deepEqual(found({ survivors: null }).unrecorded, ['survivor scan']);
+  assert.deepEqual(found({ reap: null }).unrecorded, ['relay reap']);
+  assert.deepEqual(found({ reap: { status: 1, stdout: '', stderr: 'boom' } }).unrecorded, ['relay reap']);
+  assert.deepEqual(found({ lifetimes: null }).unrecorded, ['process lifetimes']);
+  assert.equal(found({ lifetimes: [] }).events.Stop.unmeasured, 1);
+});
+
+test('every outer-failure subscriber that hangs outlives the harness timeout and relay\'s kill, in both harnesses', async () => {
+  // Break caught: a hang shorter than a kill point would count an event as exercised when nothing had to contain it.
+  for (const harness of ['claude', 'codex']) {
+    const { PROBES } = await load(`${harness}.mjs`);
+    for (const mode of ['timeout', 'kill']) {
+      const probe = PROBES[`outer-${mode}`];
+      const hanging = probe.subscribers({ marker: 'm' }).filter((spec) => spec.mode[0] === 'hang');
+      assert.ok(hanging.length > 0, `${harness} ${mode}`);
+      for (const spec of hanging) {
+        assert.ok(Number(spec.mode[1]) * 1000 > spec.timeoutMs, `${harness} ${mode} ${spec.name} sleeps past its timeoutMs`);
+        assert.ok(spec.timeoutMs > (probe.harnessTimeoutSeconds ?? 0) * 1000 && spec.timeoutMs > (probe.killAfterMs ?? 0), `${harness} ${mode} ${spec.name} outlasts the outer failure`);
+      }
+    }
+  }
+});
+
 test('loadRun parses record names and keeps only model requests that carry tools', async (t) => {
   // Break caught: counting title or token-count requests as model turns breaks the exact-request and retry checks.
   const { loadRun } = await load('verdict.mjs');
   const run = scratch(t);
-  for (const name of ['subs', 'native', 'requests', 'work']) mkdirSync(join(run, name));
+  for (const name of ['subs', 'native', 'requests', 'work', 'state/children']) mkdirSync(join(run, name), { recursive: true });
   writeFileSync(join(run, 'probe.json'), JSON.stringify({ harness: 'codex', expect: {} }));
+  writeFileSync(join(run, 'state/children/n1.json'), JSON.stringify({ nonce: 'n1', child: { pid: 42 } }));
+  writeFileSync(join(run, 'state/children/n2.json'), JSON.stringify({ nonce: 'n2' }));
   writeFileSync(join(run, 'subs/1700000000000-42-observe-child-stop-SubagentStop.json'), '{"event":{}}');
   writeFileSync(join(run, 'subs/1700000000001-43-observe-needs-input-Notification:idle_prompt.json'), '{}');
   writeFileSync(join(run, 'subs/not-a-record.txt'), 'x');
@@ -121,6 +193,7 @@ test('loadRun parses record names and keeps only model requests that carry tools
     [{ mode: 'observe', kind: 'child-stop', event: 'SubagentStop', pid: 42 }, { mode: 'observe', kind: 'needs-input', event: 'Notification:idle_prompt', pid: 43 }]);
   assert.deepEqual(loaded.requests.map((request) => request.file), ['000-responses.json']);
   assert.equal(loaded.survivors, null);
+  assert.deepEqual(loaded.children, { n1: 42 });
 });
 
 test('probe settings are the installer bindings, with optional harness timeouts and native groups', async () => {

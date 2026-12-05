@@ -53,19 +53,40 @@ function observed(label, result, kind) {
   return unknown(`${label}: the delivery probe does not observe ${kind}`);
 }
 
+/** @param {number} count @param {string} noun */
+const counted = (count, noun) => `${count} ${noun}${count === 1 ? '' : 's'}`;
+
 /**
- * The outer timeout and outer kill behaviour of one native event: both outer probes dispatched it, kept
- * every subscriber within its bound, delivered the kill and left nothing behind.
- * @param {string} label @param {Record<string, ProbeResult>} probes @param {string} nativeEvent @returns {Finding}
+ * One route event under one outer probe, judged from that event's own evidence: unknown when no hanging
+ * subscriber exercised it, drift when its subscribers outlived the bound or left a survivor or reap
+ * incident (or the run left one no event owns), unknown when evidence is missing, else passed.
+ * @param {string} label @param {string} mode @param {ProbeResult|undefined} result @param {string} event
+ * @returns {Finding}
  */
-function outerFailure(label, probes, nativeEvent) {
-  return combine(['timeout', 'kill'].map((mode) => {
-    const probe = `outer-${mode}`, result = probes[probe];
-    const base = fromChecks(label, probe, result, [`outer ${mode} containment`, 'cleanup', ...(mode === 'kill' ? ['outer kill delivered'] : [])]);
-    if (base.status === 'unknown' || result === undefined || 'error' in result) return base;
-    if (!(result.findings.outerFailure?.reached ?? []).includes(nativeEvent)) return unknown(`${label}: ${probe} dispatched no ${nativeEvent}`);
-    return { status: base.status, evidence: [...base.evidence, `${label}: ${probe} ${result.findings.outerFailure.behaviour}`] };
-  }));
+function outerMode(label, mode, result, event) {
+  const probe = `outer-${mode}`;
+  const base = fromChecks(label, probe, result, []);
+  if (base.status === 'unknown' || result === undefined || 'error' in result) return base;
+  const found = result.findings.outerFailure;
+  if (!found) return unknown(`${label}: ${probe} recorded no outer-failure findings`);
+  const entry = found.events[event];
+  if (!entry) return unknown(`${label}: ${probe} dispatched no ${event}`);
+  if (!entry.exercised) return unknown(`${label}: ${probe} ${event} not exercised: no hanging subscriber${mode === 'kill' ? ' that a kill reached' : ''}`);
+  const drifted = entry.longestMs > found.boundMs || entry.survivors > 0 || entry.incidents > 0 || found.unattributed.length > 0;
+  const gaps = [...found.unrecorded.map((/** @type {string} */ source) => `no ${source}`), ...(entry.unmeasured ? [`${counted(entry.unmeasured, 'hanging subscriber')} without a lifetime`] : [])];
+  const status = drifted ? 'drift' : gaps.length ? 'unknown' : 'passed';
+  const detail = [`longest ${entry.longestMs ?? 'unmeasured'} ms (bound ${found.boundMs} ms), ${counted(entry.survivors, 'survivor')}, ${counted(entry.incidents, 'reap incident')}`,
+    ...(found.unattributed.length ? [`unattributed: ${found.unattributed.join(', ')}`] : []), ...gaps].join('; ');
+  return { status, evidence: [`${label}: ${probe} ${event} ${status}: ${clip(detail)}`, `${label}: ${probe} ${found.behaviour}`] };
+}
+
+/**
+ * The outer timeout and outer kill behaviour of one route event: passed only when both probes exercised
+ * and contained it.
+ * @param {string} label @param {Record<string, ProbeResult>} probes @param {string} event @returns {Finding}
+ */
+function outerFailure(label, probes, event) {
+  return combine(['timeout', 'kill'].map((mode) => outerMode(label, mode, probes[`outer-${mode}`], event)));
 }
 
 /**
@@ -104,7 +125,7 @@ export function liveCells({ harness, label, probes, route, kind }) {
     // The harness honoured relay's encoded reply for this reply kind, as the same live session showed it.
     nativeReply: { status: finding.status, evidence: finding.evidence.map((line) => `native reply: ${line}`) },
     retryFlag: applicableChecks(harness, route).includes('retryFlag') ? fromChecks(label, 'stop-retry', stopRetry, retryNames) : null,
-    outerFailure: outerFailure(label, probes, nativeEvent),
+    outerFailure: outerFailure(label, probes, route.event),
     contextLimit,
   };
 }
