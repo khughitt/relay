@@ -468,8 +468,10 @@ the requester with each retained HQ result.
 
 For current aggregate status, `coverage` binds scope, configuration and
 membership revision and returns a `coverage` object with monotonic `revision`,
-`observedAt`, `complete`, `refs` and `gaps`. A positive coverage reply needs evidence
-references and no gaps. The report accounts for the captured issuance cohort,
+`observedAt`, `complete`, `refs` and `gaps`. For overlapping checks of the
+same scope and membership, the highest valid HQ revision supplies coverage.
+Relay uses request order for replies without valid evidence. A positive
+coverage reply needs evidence references and no gaps. The report accounts for the captured issuance cohort,
 registered entrants, any unregistered arrivals, and external writers. An
 entry fence alone cannot count as a park or as currently held. Strong evidence
 expires from the current view after 30 seconds and must be revalidated after

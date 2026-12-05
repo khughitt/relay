@@ -467,3 +467,58 @@ test('contradictory discharge leaves the row outstanding and the inbox responsiv
   assert.equal((await statusOf(conn,open.id)).rows.find(row=>row.agentId===worker.agentId).released,null);
   assert.equal((await conn.request('notify',{message:noticeMessage()})).ok,true);
 });
+
+test('a higher HQ scope revision survives reverse request start order', {timeout:6000}, async t => {
+  let delayed, revision = 1, unverified = false;
+  const service = await setup(t,{verify:async request=>{
+    if (request.call==='authorize') return authorizer(request);
+    if (request.call==='observe') return observed(request,service.now());
+    if (delayed) {
+      const waiting = delayed;
+      delayed = null;
+      waiting.started.resolve(request);
+      return waiting.reply.promise;
+    }
+    return unverified ? null : coverage(request,service.now(),revision);
+  }});
+  const {conn,inbox,sender,recipient,worker,advance}=service;
+  const open=proposal('shared-subsystem');
+  assert.equal((await conn.request('broadcast.open',open)).ok,true);
+  for (const actor of [sender,recipient,worker]) {
+    await acceptRow(conn,open.id,actor);
+    await checkRow(conn,open.id,actor);
+  }
+  assert.equal((await statusOf(conn,open.id)).verdict,'all-held');
+
+  const a={started:Promise.withResolvers(),reply:Promise.withResolvers()};
+  delayed=a;
+  const earlier=inbox.broadcast.status({id:open.id,actor:localUser});
+  const request=await a.started.promise;
+  try {
+    revision=2;
+    assert.equal((await statusOf(conn,open.id)).verdict,'all-held');
+  } finally {
+    a.reply.resolve({request,coverage:{revision:3,observedAt:service.now(),complete:false,refs:[],gaps:['admission gap']}});
+  }
+  assert.equal((await earlier).verdict,'incomplete');
+  assert.equal((await statusOf(conn,open.id)).verdict,'incomplete');
+  revision=4;
+  assert.equal((await statusOf(conn,open.id)).verdict,'all-held');
+
+  const old={started:Promise.withResolvers(),reply:Promise.withResolvers()};
+  delayed=old;
+  const sampled=service.now();
+  const pending=inbox.broadcast.status({id:open.id,actor:localUser});
+  const oldRequest=await old.started.promise;
+  try {
+    advance(1);
+    unverified=true;
+    assert.equal((await statusOf(conn,open.id)).verdict,'incomplete');
+  } finally {
+    old.reply.resolve(coverage(oldRequest,sampled,5));
+  }
+  assert.equal((await pending).verdict,'incomplete');
+  unverified=false;
+  revision=6;
+  assert.equal((await statusOf(conn,open.id)).verdict,'all-held');
+});

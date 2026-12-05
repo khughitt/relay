@@ -104,26 +104,33 @@ export function createBroadcast({ store, serial, current, commit, clock, process
     })?.id ?? null;
   }
 
-  /** @param {StrongHold} entry @param {Broadcast} basis @param {Frame|null} request
+  /** @param {StrongHold} entry @param {Frame|null} request
    * @param {Record<string,any>|null} reply @param {number} ticket @param {number} now */
-  function currentCoverage(entry,basis,request,reply,ticket,now) {
-    if (entry !== basis || !request) return null;
+  function currentCoverage(entry,request,reply,ticket,now) {
+    if (entry.close || !isDeepStrictEqual(request,frameFor(entry,'coverage'))) return null;
     const saved = coverageOrder.get(entry.id);
     const prior = saved?.membership === entry.membershipRevision ? saved : null;
-    if (prior && ticket < prior.ticket) return null;
     const evidence = holdFields(reply,'request coverage') && isDeepStrictEqual(reply.request,request)
       && validStrongCoverage(reply.coverage) && reply.coverage.observedAt >= entry.openedAt
       && fresh(reply.coverage.observedAt,now) ? reply.coverage : null;
-    const digest = evidence ? broadcastDigest(evidence) : null;
-    if (!evidence || prior && (evidence.revision < prior.revision
-      || evidence.revision === prior.revision && digest !== prior.digest
-      || prior.unknownAt !== null && (evidence.revision <= prior.revision || evidence.observedAt < prior.unknownAt))) {
-      coverageOrder.set(entry.id,{membership:entry.membershipRevision,ticket,revision:prior?.revision ?? 0,
-        digest:prior?.digest ?? null,unknownAt:now});
+    const order = {membership:entry.membershipRevision,ticket:Math.max(ticket,prior?.ticket ?? 0)};
+    if (!evidence) {
+      if (!prior || ticket >= prior.ticket) {
+        coverageOrder.set(entry.id,{...order,revision:prior?.revision ?? 0,digest:prior?.digest ?? null,unknownAt:now});
+      }
       return null;
     }
-    coverageOrder.set(entry.id,{membership:entry.membershipRevision,ticket,revision:evidence.revision,digest,unknownAt:null});
-    return evidence;
+    if (prior && evidence.revision < prior.revision) return null;
+    const digest = broadcastDigest(evidence);
+    if (prior && evidence.revision === prior.revision && digest !== prior.digest) {
+      coverageOrder.set(entry.id,{...prior,...order,unknownAt:now});
+      return null;
+    }
+    // A reply can carry a newer HQ revision even if its request started first.
+    const unknown = prior && prior.unknownAt !== null && (evidence.revision === prior.revision
+      || evidence.observedAt < prior.unknownAt || evidence.observedAt === prior.unknownAt && ticket < prior.ticket);
+    coverageOrder.set(entry.id,{...order,revision:evidence.revision,digest,unknownAt:unknown ? prior.unknownAt : null});
+    return unknown && evidence.complete ? null : evidence;
   }
 
   /** @param {StrongHold} entry @param {number} now @param {ReturnType<typeof inventory>} members @param {boolean} coverageCurrent */
@@ -299,7 +306,7 @@ export function createBroadcast({ store, serial, current, commit, clock, process
         const members = inventory(snapshot, processOps, { clock:monotonicMs, deadline:monotonicMs()+1000 },
           'entrant', entry.purpose === 'information' ? null : entry.exemption?.member);
         if (entry.purpose !== 'information') {
-          const evidence = currentCoverage(entry,basis,request,coverage,ticket,now);
+          const evidence = currentCoverage(entry,request,coverage,ticket,now);
           const coverageCurrent = evidence?.complete === true;
           const status = strongStatus(entry,now,members,coverageCurrent);
           const acquired = entry.acquiredAt === null && (status.verdict === 'all-held' || status.verdict === 'ready-for-shutdown');
