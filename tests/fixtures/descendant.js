@@ -27,16 +27,28 @@ switch (mode) {
   case 'dispatcher': {
     // Acts as a dispatcher: starts a supervisor, admits one long-running subscriber with a
     // grandchild, and dies by SIGKILL either right after sending the run or once it is admitted.
-    const [recordDir, marker, when] = rest;
+    // `group` takes its whole process group with it, as a harness hook timeout does; the caller
+    // must then spawn this fixture as a group leader.
+    const [recordDir, marker, when, target] = rest;
+    const die = () => process.kill(target === 'group' ? -process.pid : process.pid, 'SIGKILL');
     const { createChildSupervisor } = await import(new URL('../../src/child-supervisor.js', import.meta.url).href);
     const supervisor = await createChildSupervisor({ deadline: performance.now() + 30000, sessionHandle: null, recordDir });
     process.stdout.write(`${JSON.stringify({ ready: true, nonce: supervisor.nonce })}\n`);
     void supervisor.runChild([process.execPath, self, 'hang-grandchild', marker], '', { timeoutMs: 20000, deadline: performance.now() + 25000, env: { PATH: process.env.PATH }, cwd: '/' });
-    if (when === 'at-send') process.kill(process.pid, 'SIGKILL');
+    if (when === 'at-send') die();
     const path = `${recordDir}/${supervisor.nonce}.json`;
     const poll = setInterval(() => {
-      try { if (JSON.parse(readFileSync(path, 'utf8')).phase === 'active') { clearInterval(poll); process.kill(process.pid, 'SIGKILL'); } } catch {}
+      try { if (JSON.parse(readFileSync(path, 'utf8')).phase === 'active') { clearInterval(poll); die(); } } catch {}
     }, 5);
+    break;
+  }
+  case 'early-dispatcher': {
+    // A group leader that starts an early supervisor, as `relay hook` does, and loses its whole
+    // group before any init frame.
+    const { launchSupervisor } = await import(new URL('../../src/supervisor-launch.js', import.meta.url).href);
+    const { createProcessOps } = await import(new URL('../../src/bus/proc.js', import.meta.url).href);
+    const early = launchSupervisor({ deadlineMs: 20000 });
+    process.stdout.write(`${JSON.stringify(createProcessOps().handleOf(/** @type {number} */ (early.pid)))}\n`, () => process.kill(-process.pid, 'SIGKILL'));
     break;
   }
   default: process.exit(9);

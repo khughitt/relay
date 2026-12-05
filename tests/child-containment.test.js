@@ -131,6 +131,27 @@ test('a dispatcher killed after admission or while sending leaves no subscriber 
   }
 });
 
+// Codex's hook timeout is killpg(SIGKILL) on the hook's own group, which the dispatcher leads.
+test('a SIGKILL of the dispatcher whole process group leaves no subscriber behind', async (t) => {
+  for (const when of ['after-admit', 'at-send']) {
+    const dir = await recordDir(t), marker = marked(t);
+    const dispatcher = spawn(process.execPath, [fixture, 'dispatcher', dir, marker, when, 'group'], { detached: true, stdio: ['ignore', 'pipe', 'inherit'], env: env() });
+    const signal = await new Promise((resolve) => dispatcher.once('exit', (_code, sig) => resolve(sig)));
+    assert.equal(signal, 'SIGKILL', when);
+    await until(async () => markedPids(marker).length === 0 && (await records(dir)).length === 0, { timeoutMs: 3000, what: `${when}: survivors gone and record removed` });
+  }
+});
+
+test('an early supervisor outside the killed group exits on pipe loss, before its deadline', async () => {
+  const dispatcher = spawn(process.execPath, [fixture, 'early-dispatcher'], { detached: true, stdio: ['ignore', 'pipe', 'inherit'], env: env() });
+  let out = '';
+  dispatcher.stdout.setEncoding('utf8').on('data', (chunk) => { out += chunk; });
+  const signal = await new Promise((resolve) => dispatcher.once('close', (_code, sig) => resolve(sig)));
+  assert.equal(signal, 'SIGKILL');
+  const handle = JSON.parse(out);
+  await until(() => ops.probe(handle).status === 'dead', { timeoutMs: 2500, what: 'early supervisor exit after the group kill' });
+});
+
 test('control-pipe loss stops the active subscriber while the dispatcher process survives', async (t) => {
   const dir = await recordDir(t), marker = marked(t);
   let supervisorProcess;
