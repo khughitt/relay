@@ -390,10 +390,11 @@ export async function runCodexTurns({ runDir, codex, label, sleep = 0, timeoutMs
       const has = (/** @type {string} */ text) => async () => (await terminal.pane()).includes(text);
       const seen = (/** @type {string} */ event, /** @type {Record<string, unknown>} */ fields = {}) => payloadSeen(root, event, fields);
       await terminal.waitFor('prompt ready', has('for shortcuts'), 60000);
-      await terminal.waitFor('SessionStart payload', seen('SessionStart'), 30000);
       await terminal.snapshot('start');
+      // Codex fires SessionStart lazily when the first prompt is submitted, not at idle TUI startup.
       await terminal.submit('selection routes: run the command');
       await terminal.waitFor('approval prompt', has('Would you like to run'), 90000);
+      await terminal.waitFor('SessionStart payload', seen('SessionStart'), 30000);
       await terminal.waitFor('PermissionRequest payload', seen('PermissionRequest'), 60000);
       await terminal.snapshot('approval');
       await terminal.keys('Enter');

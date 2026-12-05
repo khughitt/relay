@@ -213,8 +213,7 @@ if (process.argv.includes('--version')) { console.log('codex-cli 0.174.0'); proc
 const settings = join(process.env.CODEX_HOME, 'hooks.json');
 const fire = (payload) => fireHooks(settings, { session_id: 'codex-tui', transcript_path: '/t/rollout.jsonl', cwd: process.cwd(), ...payload });
 const say = (text) => process.stdout.write(text + '\\r\\n');
-let state = 'prompt', line = '';
-fire({ hook_event_name: 'SessionStart', source: 'startup', model: 'mock-model' });
+let state = 'prompt', line = '', started = false;
 say('? for shortcuts');
 process.stdin.setRawMode(true);
 process.stdin.on('data', (chunk) => {
@@ -229,6 +228,7 @@ process.stdin.on('data', (chunk) => {
       continue;
     }
     if (text === '/quit') { fire({ hook_event_name: 'SessionEnd' }); process.exit(0); }
+    if (!started) { started = true; fire({ hook_event_name: 'SessionStart', source: 'startup', model: 'mock-model' }); }
     fire({ hook_event_name: 'UserPromptSubmit', prompt: text });
     if (text.endsWith('run the command')) {
       fire({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 'call_1', tool_input: { command: 'touch selection-probe-routes.txt' } });
