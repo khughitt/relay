@@ -8,12 +8,13 @@ import { isAddressedAgentId } from '../../identity/addressed.js';
 import { containedBy, ASSUMPTION, releaseOutcome, rowStatus, verdict } from './status.js';
 import { holdWait } from './wait.js';
 import { boundMember, inventory, liveness, matches } from './membership.js';
+import { createLaunches } from './launches.js';
 
 /** @typedef {import('../../types.js').HoldEntry} Hold */
 /** @typedef {import('../../types.js').AddressedActor} Actor */
 /** @typedef {import('./verifier.js').Request} Request */
 /** @typedef {{host:string, verify:import('./verifier.js').Verify, readRegistry:(timing:import('../../types.js').Deadline)=>Promise<import('../../types.js').Snapshot|null>}} QuietHostOptions */
-/** @typedef {{store:Pick<Awaited<ReturnType<typeof import('../../interaction/store.js').loadStore>>['store'],'get'|'activeHolds'>,
+/** @typedef {{store:Pick<Awaited<ReturnType<typeof import('../../interaction/store.js').loadStore>>['store'],'get'|'activeHolds'|'openLaunches'>,
  * serial:<T>(fn:(now:number)=>T|Promise<T>)=>Promise<T>,
  * current:(id:string,now:number,visible:(entry:import('../../types.js').Entry|null)=>boolean)=>Promise<import('../../types.js').Entry|null>,
  * commit:(result:import('../../types.js').Result)=>Promise<{entry:import('../../types.js').Entry,error:import('../../types.js').Refusal|null}>,
@@ -262,6 +263,7 @@ export function createQuietHost({ store, serial, current, commit, subscribe, pro
     for (let offset = 0; offset < rows.length; offset += 4) await Promise.all(rows.slice(offset, offset + 4).map((row) => inspect(entry, row)));
   }
 
+  const launches = createLaunches({ store, serial, commit, processOps, touchHolds: async () => {} });
   const waits = holdWait({ serial, subscribe, processOps, get, save, authorize: async (actor) => {
     if (!bound(actor, await read())) fail('FORBIDDEN', 'quiet-host wait binding cannot be confirmed');
   } });
@@ -271,6 +273,9 @@ export function createQuietHost({ store, serial, current, commit, subscribe, pro
       process: /** @type {import('../../types.js').Handle} */ (input.process) };
   }
   return {
+    enter: launches.enter,
+    leave: launches.leave,
+    refresh: launches.refresh,
     /** @param {Parameters<typeof attachment>[0]} input @param {Parameters<typeof waits.attach>[1]} push */
     wait: (input, push) => waits.attach(attachment(input), push),
     /** @param {Parameters<typeof attachment>[0] & {releasedRevision?:number}} input */

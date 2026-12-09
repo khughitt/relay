@@ -34,6 +34,7 @@ const quietFields = Object.fromEntries(Object.entries({
   open: 'actor id deadline expiresAt exemption', extend: 'actor id operationId revision expiresAt', close: 'actor id operationId',
   status: 'actor id verified', watch: 'actor id', lookup: 'agentId', received: 'actor id', check: 'actor id',
   wait: 'actor id attachmentId process', detach: 'actor id attachmentId process releasedRevision',
+  enter: 'id launcher label', leave: 'id',
 }).map(([op, fields]) => [`quiet-host.${op}`, fields.split(' ')]));
 /** @param {{inbox: import("../types.js").Inbox, socketPath: string, processOps: import("../types.js").ProcessOps, reattachMs?: number, log: (line: string) => void}} options */
 export async function serveSocket({ inbox, socketPath, processOps, reattachMs = 10000, log }) {
@@ -128,6 +129,8 @@ export async function serveSocket({ inbox, socketPath, processOps, reattachMs = 
     'quiet-host.received': (req) => quietHost().memberEvent({ actor: req.actor, id: req.id }, true),
     'quiet-host.check': (req) => quietHost().memberEvent({ actor: req.actor, id: req.id }, false),
     'quiet-host.close': (req) => quietHost().close({ actor: req.actor, id: req.id, operationId: req.operationId }),
+    'quiet-host.enter': (req) => quietHost().enter({ id: req.id, launcher: req.launcher, label: req.label }),
+    'quiet-host.leave': (req) => quietHost().leave({ id: req.id }),
     async ask(req, socket) {
       const message = kind(validateMessage(req.message), 'question');
       if (typeof req.handback !== 'boolean') throw relayError('INVALID_MESSAGE', 'ask needs a boolean handback');
