@@ -97,7 +97,9 @@
  * @typedef {{id:string, openedAt:number, deadline:number, expiresAt:number, exemption:HoldExemption|null, host:string, snapshot:string|null, rows:HoldRow[]}} HoldStart
  * @typedef {{revision:number, at:number, actor:AddressedActor|'service', reason:'explicit'|'expiry', operationId:string|null}} HoldClose
  * @typedef {EntryFrame & Omit<HoldStart,'expiresAt'> & {kind:'hold', purpose:'quiet-host', state:'active'|'closed', issuer:{kind:'local-user'}, expiresAt:number, initialExpiry:number, revision:number, close:HoldClose|null, extensions:{id:string, expiresAt:number, revision:number}[], coverage:HoldCoverage[]|null, gaps:string[], overflow:boolean, inventoryUnavailable:boolean, exemptLive:HoldRow['live']|null, deadlineMissed:boolean, acquiredAt:number|null}} HoldEntry
- * @typedef {QuestionEntry|NoticeEntry|HoldEntry} Entry
+ * @typedef {{id:string, launcher:Handle, label:string}} LaunchInput
+ * @typedef {EntryFrame & LaunchInput & {kind:'launch', purpose:'quiet-host', state:'open'|'ended', live:'alive'|'gone'|'unknown', enteredAt:number, endedAt:number|null, end:'left'|'launcher gone'|null}} LaunchEntry
+ * @typedef {QuestionEntry|NoticeEntry|HoldEntry|LaunchEntry} Entry
  * @typedef {Entry & {seq: number}} StoredEntry
  * @typedef {{code: string, message?: string, answer?: AnswerMessage|null, revision?: string}} Refusal
  */
@@ -158,7 +160,8 @@ export {};
  * @typedef {{'quiet-host.open':Awaited<ReturnType<QuietHost['open']>>, 'quiet-host.extend':Awaited<ReturnType<QuietHost['extend']>>, 'quiet-host.close':Awaited<ReturnType<QuietHost['close']>>,
  * 'quiet-host.lookup':Awaited<ReturnType<QuietHost['lookup']>>, 'quiet-host.status':Awaited<ReturnType<QuietHost['status']>>, 'quiet-host.watch':{seq:number},
  * 'quiet-host.received':Awaited<ReturnType<QuietHost['memberEvent']>>, 'quiet-host.check':Awaited<ReturnType<QuietHost['memberEvent']>>,
- * 'quiet-host.wait':QuietWaitReply, 'quiet-host.detach':Awaited<ReturnType<QuietHost['detach']>>}} QuietHostResponses
+ * 'quiet-host.wait':QuietWaitReply, 'quiet-host.detach':Awaited<ReturnType<QuietHost['detach']>>,
+ * 'quiet-host.enter':Awaited<ReturnType<QuietHost['enter']>>, 'quiet-host.leave':Awaited<ReturnType<QuietHost['leave']>>}} QuietHostResponses
  * @typedef {AddressedResponses & QuietHostResponses & {ask: {entry: PublicQuestionEntry, passthrough?: false}|{passthrough: true, entry?: never}, handed: {entry: AnsweredEntry}, take: {entry: AnsweredEntry}, confirm: {entry: PublicQuestionEntry}, answer: {entry: PublicQuestionEntry}, defer: {entry: PublicQuestionEntry}, withdraw: {entry: PublicQuestionEntry}, notify: {entry: NoticeEntry}, seen: {entry: NoticeEntry}, list: {seq: number, entries: PublicStoredEntry[]}, get: {entry: PublicStoredEntry}, 'presence.get': {presence: {mode: string, updatedAt: number}}, 'presence.set': {presence: {mode: string, updatedAt: number}}, watch: {seq: number}}} SocketResponses
  * @typedef {{ok: false, error: Refusal & {message: string}, entry?: PublicEntry|null, passthrough?: never}} SocketFailure
  * @typedef {{type: 'state', entry: PublicQuestionEntry}|{type:'entry',entry:PublicEntry}|{type:'presence',presence:{mode:string,updatedAt:number}}|{type:'agent.entry',entry:AddressedEntry}|{type:'quiet-host.status',status:QuietHostResponses['quiet-host.status']}|({type:'quiet-host.closed'} & QuietWaitReply)} SocketPush

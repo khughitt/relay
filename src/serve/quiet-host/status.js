@@ -33,10 +33,16 @@ export function rowStatus(hold, row) {
   if (evidence.fenced === true && evidence.load === 'drained') return { state: 'quiet', reason: null };
   return { state: 'unverifiable', reason: 'fence or drain evidence missing' };
 }
-/** @param {Hold} hold */
-export function verdict(hold) {
+/** @param {import('../../types.js').LaunchEntry} launch */
+export function launchStatus(launch) {
+  return launch.live === 'alive' ? { state: 'busy', reason: 'admitted launch running' } : { state: 'unverifiable', reason: 'launcher liveness unknown' };
+}
+// Every open launch counts in every active hold: enter admits nothing while a hold is active,
+// so each open launch predates each active hold (docs/questions.md, "Quiet-host launches").
+/** @param {Hold} hold @param {import('../../types.js').LaunchEntry[]} launches */
+export function verdict(hold, launches) {
   if (hold.close) return 'released';
-  const states = hold.rows.map((row) => rowStatus(hold, row).state);
+  const states = [...hold.rows.map((row) => rowStatus(hold, row).state), ...launches.map((launch) => launchStatus(launch).state)];
   if (states.includes('busy') || states.includes('unfenced')) return 'not quiet';
   if (hold.coverage === null || hold.inventoryUnavailable || states.includes('unknown')) return 'unknown';
   if (!states.length || hold.overflow || hold.gaps.length || states.includes('unverifiable')) return 'quiet except unverifiable';

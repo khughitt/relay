@@ -714,3 +714,18 @@ test('a stalled addressed submit preserves its socket order and leaves other soc
   assert.equal((await receive).ok, true);
   assert.ok((await status).entry.route.addressed.receivedAt);
 });
+
+test('quiet-host enter and leave take exact fields and round-trip over the socket', async (t) => {
+  const quietHost = { host: HANDLE.host, readRegistry: async () => null, verify: async () => null };
+  const { client } = await setup(t, { quietHost });
+  const launcher = createProcessOps().handleOf(process.pid);
+  const id = '2b4c7f0e-8a1d-4c55-9e3a-6f1b2d3c4e5f', label = 'band attempt worker 1';
+  const extra = await client.request('quiet-host.enter', { id, launcher, label, actor: { kind: 'local-user' } });
+  assert.deepEqual([extra.ok, extra.error.code], [false, 'INVALID_REQUEST']);
+  assert.equal((await client.request('quiet-host.leave', { id, label })).error.code, 'INVALID_REQUEST');
+  const { reqId, ...admitted } = await client.request('quiet-host.enter', { id, launcher, label });
+  assert.deepEqual(admitted, { ok: true, outcome: 'admitted', id });
+  const left = await client.request('quiet-host.leave', { id });
+  assert.deepEqual([left.ok, left.state, left.end], [true, 'ended', 'left']);
+  assert.equal((await client.request('quiet-host.leave', { id: '9d8e7f6a-5b4c-4d3e-8f2a-1b0c9d8e7f6a' })).error.code, 'NOT_FOUND');
+});

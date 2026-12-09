@@ -497,12 +497,41 @@ absolute UTC epoch milliseconds. Request, operation, and attachment IDs are UUID
 | `watch` | `ID`. Streams the aggregate status as newline-delimited JSON. |
 | `received`, `check` | `ID`. A bound recipient records receipt or asks HQ to refresh its own row. |
 | `wait` | `ID [--slice-ms MS] [--attachment-id UUID]`. Waits on this request, retaining its attachment ID on reconnect. A slice returns `still held`, `released`, `cancelled` or service unavailable. The maximum slice is ten minutes. |
+| `enter` | `ID --pid PID --label TEXT [--wait-ms MS]`. Asks to start work under the launch ID, bound to process `PID`, which must outlive the work. Prints one `state` object; see the table below. Needs no agent session. |
+| `leave` | `ID`. Ends the launch: `{state: "ended", end}` exits 0, also on replay; `{state: "refused", code}` for `NOT_FOUND` or invalid input exits 1; `{state: "unknown"}` exits 5. It does not retry. |
 
 Supply the same operation ID when retrying an extension. A successful wait
 reports release only from a correlated service close reply. If the service
 remains unavailable at the last known expiry, the wait reports that outcome
 and exits 1. The next guard lookup determines whether an extension applies.
 See [the quiet-host socket contract](questions.md#quiet-host-socket-contract).
+
+`enter` outcomes keep `held` and `unknown` apart:
+
+| `state` | Meaning | Exit | The launcher |
+| --- | --- | --- | --- |
+| `admitted` | Recorded, with `id`; every later hold counts it | 0 | Starts the work and calls `leave` when it ends |
+| `held` | Active holds withhold it; `holds` lists `id` and `expiresAt` | 3 | Does not start |
+| `unknown` | No socket, a refused connection, a 5-second request timeout, a Relay without the operation, an invalid reply, or a service error other than the four below | 5 | May start, saying the hold state was unknown |
+| `refused` | Exactly `CAPACITY`, `BINDING_UNCONFIRMED`, `ID_CONFLICT` or `INVALID_INPUT`, in `code` | 1 | Does not start |
+| `ended` | The ID names a launch that already ended; `end` says how | 1 | Does not start; a new launch takes a new ID |
+| `cancelled` | `SIGINT` or `SIGTERM`; `leave` reports the ID's fate: `ended`, `not admitted` or `unknown` | 4 | Does not start |
+
+Usage errors exit 2. A process whose handle cannot be captured is `refused`
+with `BINDING_UNCONFIRMED` before any request. `--wait-ms MS` retries a `held`
+answer once a second; each retry is a fresh admission. An unavailable service
+before any `held` answer is `unknown` at once. After one, the wait returns
+`held` with the holds last told when its limit comes first, and `unknown` only
+once their latest expiry has passed with the service still unavailable. A
+signal during an `enter` request waits for its reply and sends `leave` when
+it may have been admitted.
+
+After an `unknown` enter, send `leave` for that ID when the launched work
+ends, or straight away if the launcher does not start it: the request may have
+been admitted, and `NOT_FOUND` means it was not. After `cancelled` with `leave:
+"unknown"`, retry `leave`. A launcher whose own checks fail after `admitted`
+calls `leave` without starting. Relay ends a launch whose launcher dies, so a
+lost `leave` costs a false busy no longer than the launcher lives.
 
 ## Error codes
 
