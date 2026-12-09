@@ -517,3 +517,27 @@ test('the phone surface cannot fetch, replay, answer or defer addressed question
   await stream.count(2);
   assert.deepEqual(stream.events.map(([, id]) => id), [before.entry.id, after.entry.id]);
 });
+
+test('the inbox list, a point read and the event stream omit quiet-host launches', { timeout: 15000 }, async (t) => {
+  const p = await tempState(t);
+  const { loadStore } = await import('../../src/interaction/store.js');
+  const { makeLaunch, endLaunch } = await import('../../src/interaction/launch.js');
+  const { store } = await loadStore(p.stateDir, { now: Date.now() });
+  const launch = () => makeLaunch({ id: uuid(), launcher: HANDLE, label: 'worker' }, Date.now());
+  const open = await store.put(launch());
+  await store.put(endLaunch(await store.put(launch()), Date.now(), 'left'));
+  const { inbox } = await openInbox({ stateDir: p.stateDir, expectAnswers });
+  await inbox.setPresence('away');
+  const srv = await serveHttp({ inbox, http: { port: 0, serveHost: HOST, serveLogin: LOGIN, clientDir: null }, readSnapshot: async () => ({ agents: {} }), clock: Date.now, log: () => {} });
+  t.after(() => srv.close());
+  const q = questionMessage({ createdAt: Date.now(), body: { expiresAt: Date.now() + 3_600_000 } });
+  await inbox.ask(q, { handback: false, waiter: HANDLE });
+  const listed = await call(srv.port, { path: '/v1/inbox?since=0', headers: phone });
+  assert.deepEqual(listed.json.entries.map((e) => e.id), [q.id]);
+  assert.equal((await call(srv.port, { path: `/v1/inbox/${open.id}`, headers: phone })).status, 404);
+  const stream = eventStream(t, srv.port, { path: '/v1/events?since=0' });
+  await stream.count(1);
+  await inbox.withdraw(q.id, withdrawalMessage(q));
+  await stream.count(2);
+  assert.deepEqual(stream.events.map(([, id]) => id), [q.id, q.id]);
+});

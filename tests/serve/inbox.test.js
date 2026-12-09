@@ -803,3 +803,35 @@ test('generic inbox paths cannot see or mutate a quiet-host hold', async (t) => 
   assert.deepEqual(publicView({ entry: hold, entries: [hold] }), { entry: null, entries: [] });
   assert.deepEqual(inbox.retained(), [hold]);
 });
+
+test('generic and addressed inbox paths cannot see or mutate quiet-host launches, and the service starts with them', async (t) => {
+  const { p } = await setup(t);
+  const { loadStore } = await import('../../src/interaction/store.js');
+  const { makeLaunch, endLaunch } = await import('../../src/interaction/launch.js');
+  const { publicView } = await import('../../src/serve/public-entry.js');
+  const { store } = await loadStore(p.stateDir, { now: NOW });
+  const launch = (id) => makeLaunch({ id, launcher: HANDLE, label: 'worker' }, NOW);
+  const open = await store.put(launch('2b4c7f0e-8a1d-4c55-9e3a-6f1b2d3c4e5f'));
+  const ended = await store.put(endLaunch(await store.put(launch('9d8e7f6a-5b4c-4d3e-8f2a-1b0c9d8e7f6a')), NOW + 1, 'left'));
+  const { q, sender, recipient } = addressedQuestion();
+  const { inbox } = await openInbox({ stateDir: p.stateDir, clock: () => NOW + 2, addressedAdmission: true,
+    readAgents: async () => addressedRegistry(sender, recipient), processOps: { probe: () => ({ status: 'alive' }) },
+    expectAnswers: () => ({}) });
+  await inbox.addressed.submit(sender, recipient, q);
+  const events = [];
+  await inbox.watch(0, (event) => events.push(event));
+  assert.deepEqual(events, []);
+  assert.deepEqual((await inbox.snapshot({ since: 0 })).entries, []);
+  assert.deepEqual((await inbox.addressed.list(recipient, { since: 0 })).entries.map((e) => e.id), [q.id]);
+  await inbox.sweep(); await inbox.prune();
+  for (const launched of [open, ended]) {
+    assert.equal(await inbox.fetch(launched.id), null);
+    assert.equal((await inbox.take(launched.id)).error.code, 'NOT_FOUND');
+    assert.equal((await inbox.seen(launched.id)).error.code, 'NOT_FOUND');
+    assert.equal((await ask(inbox, questionMessage({ id: launched.id }))).error.code, 'ID_CONFLICT');
+    assert.equal((await inbox.notify(noticeMessage({ id: launched.id }))).error.code, 'ID_CONFLICT');
+  }
+  assert.deepEqual(publicView({ entry: open, entries: [open, ended] }), { entry: null, entries: [] });
+  assert.deepEqual(inbox.retained().filter((e) => e.kind === 'launch'), [open, ended]);
+  assert.deepEqual(events, []);
+});

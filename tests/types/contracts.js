@@ -3,6 +3,7 @@ import { validateHandle, validateEvent } from '../../src/protocol.js';
 import { normalizeHookEvent, registryEventFor } from '../../src/adapters/hook-event.js';
 import { validateMessage, checkAnswer } from '../../src/interaction/message.js';
 import { createEntry } from '../../src/interaction/lifecycle.js';
+import { makeLaunch, endLaunch } from '../../src/interaction/launch.js';
 import { nativeAnswers } from '../../src/routes/claude-code.js';
 import { connectSocket } from '../../src/serve/client.js';
 import { qualifyRoutes } from '../../src/install/qualification.js';
@@ -145,3 +146,11 @@ const admittedRoutes = qualifyRoutes({ harness: 'claude-code', qualification: me
 qualifyRoutes({ harness: 'claude-code', qualification: schemaOne, routes: [], target: routeTarget });
 // @ts-expect-error A route names its outer budget, as requiredRoutes returns it.
 qualifyRoutes({ harness: 'claude-code', qualification: merged, routes: [{ event: 'Stop', role: 'guard' }], target: routeTarget });
+
+const launch = makeLaunch({ id: 'id', launcher: handle, label: 'worker' }, 0);
+/** @type {import('../../src/types.js').Entry} */
+const launchIsEntry = launch;
+// @ts-expect-error A launch ends only by leave or a dead launcher.
+endLaunch(launch, 1, 'expired');
+// @ts-expect-error A launch is open or ended.
+launch.state = 'active';

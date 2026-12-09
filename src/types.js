@@ -97,7 +97,9 @@
  * @typedef {{id:string, openedAt:number, deadline:number, expiresAt:number, exemption:HoldExemption|null, host:string, snapshot:string|null, rows:HoldRow[]}} HoldStart
  * @typedef {{revision:number, at:number, actor:AddressedActor|'service', reason:'explicit'|'expiry', operationId:string|null}} HoldClose
  * @typedef {EntryFrame & Omit<HoldStart,'expiresAt'> & {kind:'hold', purpose:'quiet-host', state:'active'|'closed', issuer:{kind:'local-user'}, expiresAt:number, initialExpiry:number, revision:number, close:HoldClose|null, extensions:{id:string, expiresAt:number, revision:number}[], coverage:HoldCoverage[]|null, gaps:string[], overflow:boolean, inventoryUnavailable:boolean, exemptLive:HoldRow['live']|null, deadlineMissed:boolean, acquiredAt:number|null}} HoldEntry
- * @typedef {QuestionEntry|NoticeEntry|HoldEntry} Entry
+ * @typedef {{id:string, launcher:Handle, label:string}} LaunchInput
+ * @typedef {EntryFrame & LaunchInput & {kind:'launch', purpose:'quiet-host', state:'open'|'ended', live:'alive'|'gone'|'unknown', enteredAt:number, endedAt:number|null, end:'left'|'launcher gone'|null}} LaunchEntry
+ * @typedef {QuestionEntry|NoticeEntry|HoldEntry|LaunchEntry} Entry
  * @typedef {Entry & {seq: number}} StoredEntry
  * @typedef {{code: string, message?: string, answer?: AnswerMessage|null, revision?: string}} Refusal
  */

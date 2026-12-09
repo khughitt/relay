@@ -522,3 +522,21 @@ test('bounded UTF-8 rows reserve space for wait and close at full cohort capacit
   assert.equal(closed.state, 'closed');
   assert.equal(closed.rows[0].waits.length, HOLD_LIMITS.waits);
 });
+
+test('open launches are indexed, rebuilt on reload, and ended ones prune after retention', async (t) => {
+  const { makeLaunch, endLaunch } = await import('../../src/interaction/launch.js');
+  const { randomUUID } = await import('node:crypto');
+  const p = await tempState(t);
+  let { store } = await loadStore(p.stateDir, { now: NOW });
+  const launch = (at) => makeLaunch({ id: randomUUID(), launcher: HANDLE, label: 'worker' }, at);
+  const later = await store.put(launch(NOW + 1)), first = await store.put(launch(NOW));
+  assert.deepEqual(store.openLaunches().map((e) => e.id), [first.id, later.id]);
+  const ended = await store.put(endLaunch(later, NOW + 2, 'left'));
+  assert.deepEqual(store.openLaunches().map((e) => e.id), [first.id]);
+  ({ store } = await loadStore(p.stateDir, { now: NOW + 2 }));
+  assert.deepEqual(store.openLaunches(), [first]);
+  assert.deepEqual(store.get(ended.id), ended);
+  assert.deepEqual(await store.prune(NOW + 2 + RETENTION_MS - 1), []);
+  assert.deepEqual(await store.prune(NOW + 2 + RETENTION_MS), [ended.id]);
+  assert.deepEqual(store.openLaunches(), [first]);
+});

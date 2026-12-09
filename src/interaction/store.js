@@ -127,6 +127,9 @@ function makeStore(p, entries, start, io) {
   // retained questions, notices or past holds.
   const activeHolds = new Map([...entries.values()].filter((entry) => entry.kind === 'hold' && entry.state === 'active')
     .map((entry) => [entry.id, /** @type {import('../types.js').HoldEntry} */ (entry)]));
+  // Quiet-host verdicts count every open launch; like holds, keep them indexed.
+  const openLaunches = new Map([...entries.values()].filter((entry) => entry.kind === 'launch' && entry.state === 'open')
+    .map((entry) => [entry.id, /** @type {import('../types.js').LaunchEntry} */ (entry)]));
   /** @param {import("../types.js").Entry} entry */
   async function put(entry) {
     if (allocated === Number.MAX_SAFE_INTEGER) throw relayError('CORRUPT_STATE', 'inbox sequence exhausted');
@@ -140,6 +143,10 @@ function makeStore(p, entries, start, io) {
       if (stamped.state === 'active') activeHolds.set(stamped.id, stamped);
       else activeHolds.delete(stamped.id);
     }
+    if (stamped.kind === 'launch') {
+      if (stamped.state === 'open') openLaunches.set(stamped.id, stamped);
+      else openLaunches.delete(stamped.id);
+    }
     committed = seq;
     return stamped;
   }
@@ -147,6 +154,7 @@ function makeStore(p, entries, start, io) {
     /** @param {string} id */
     get: (id) => entries.get(id) ?? null,
     activeHolds: () => [...activeHolds.values()],
+    openLaunches: () => [...openLaunches.values()].sort((a, b) => a.enteredAt - b.enteredAt),
     all: () => [...entries.values()].sort((a, b) => a.seq - b.seq),
     seq: () => committed,
     put,
