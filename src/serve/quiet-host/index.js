@@ -5,7 +5,7 @@ import { relayError } from '../../protocol.js';
 import { isUuid } from '../../interaction/message.js';
 import { HOLD_LIMITS, LOCAL_ISSUER, holdExemption, holdMember, holdTime, makeHold, updateHold, closeHold } from '../../interaction/hold.js';
 import { isAddressedAgentId } from '../../identity/addressed.js';
-import { containedBy, ASSUMPTION, releaseOutcome, rowStatus, verdict } from './status.js';
+import { containedBy, ASSUMPTION, launchStatus, releaseOutcome, rowStatus, verdict } from './status.js';
 import { holdWait } from './wait.js';
 import { boundMember, inventory, liveness, matches } from './membership.js';
 import { createLaunches } from './launches.js';
@@ -51,11 +51,22 @@ export function createQuietHost({ store, serial, current, commit, subscribe, pro
   /** @param {Hold} entry */
   async function save(entry) {
     if (entry.state === 'active' && entry.acquiredAt === null) {
-      const acquiredAt = verdict(entry) === 'all quiet' && entry.updatedAt <= entry.deadline ? entry.updatedAt : null;
+      const acquiredAt = verdict(entry, store.openLaunches()) === 'all quiet' && entry.updatedAt <= entry.deadline ? entry.updatedAt : null;
       entry = { ...entry, acquiredAt, deadlineMissed: entry.deadlineMissed || (acquiredAt === null && entry.updatedAt >= entry.deadline) };
     }
     return /** @type {Hold} */ ((await commit({ entry, changed: true, error: null })).entry);
   }
+  // Runs inside a serial step after a launch change (docs/questions.md, "Quiet-host launches"):
+  // the clock closes an expired hold first, then every hold still active is re-saved, so recorded
+  // verdicts, acquiredAt and watch pushes follow the launches.
+  /** @param {number} now */
+  async function touchHolds(now) {
+    for (const hold of store.activeHolds()) {
+      const entry = await current(hold.id, now, (e) => e?.kind === 'hold');
+      if (entry?.kind === 'hold' && entry.state === 'active') await save(updateHold(entry, now, 'launches', {}));
+    }
+  }
+  const launches = createLaunches({ store, serial, commit, processOps, touchHolds });
   /** @param {Request['call']} call @param {string} id @param {number} revision @param {Record<string,unknown>} [fields] */
   const frame = (call, id, revision, fields = {}) => /** @type {Request} */ ({ schema: 1, call, id, revision, host, purpose: 'quiet-host', ...fields });
   /** @param {Request} proposal */
@@ -88,12 +99,12 @@ export function createQuietHost({ store, serial, current, commit, subscribe, pro
   /** @typedef {import('../../types.js').HoldRow} Row */
   /** @typedef {import('../../types.js').PeerMember} Member */
   const recoveredAt = clock();
-  const verdicts = new Map(store.activeHolds().map((hold) => [hold.id, { verdict: verdict(hold), since: recoveredAt }]));
+  const verdicts = new Map(store.activeHolds().map((hold) => [hold.id, { verdict: verdict(hold, store.openLaunches()), since: recoveredAt }]));
   subscribe((event) => {
     if (event.type !== 'entry' || event.entry.kind !== 'hold') return;
     const hold = event.entry;
     if (hold.close) { verdicts.delete(hold.id); return; }
-    const state = verdict(hold);
+    const state = verdict(hold, store.openLaunches());
     if (verdicts.get(hold.id)?.verdict !== state) verdicts.set(hold.id, { verdict: state, since: hold.updatedAt });
   });
   /** @type {Map<string,{count:number,timer:NodeJS.Timeout,running:boolean}>} */
@@ -134,13 +145,16 @@ export function createQuietHost({ store, serial, current, commit, subscribe, pro
       if (!row) throw relayError('FORBIDDEN', 'no quiet-host row for this incarnation');
       return { ...common, row: rowView(row) };
     }
-    const state = verdict(hold);
+    // A closed hold never withheld the launches open now; they are not its business.
+    const launched = hold.close ? [] : store.openLaunches();
+    const state = verdict(hold, launched);
     const rows = hold.rows.map(rowView);
     const knownInventory = !hold.overflow && !hold.inventoryUnavailable;
     return { ...common, verdict: state, verdictSince: hold.close ? Math.max(recoveredAt, hold.close.at) : verdicts.get(hold.id)?.since ?? recoveredAt, snapshot: hold.snapshot,
       issuer: hold.issuer, exemption: hold.exemption, exemptLive: hold.exemptLive, deadline: hold.deadline, assumption: ASSUMPTION,
       deadlineMissed: hold.deadlineMissed || (hold.acquiredAt === null && clock() >= hold.deadline),
       coverage: hold.coverage, gaps: hold.gaps, inventoryUnavailable: hold.inventoryUnavailable, overflow: hold.overflow, rows,
+      launches: launched.map((l) => ({ id: l.id, label: l.label, enteredAt: l.enteredAt, live: l.live, ...launchStatus(l) })),
       release: hold.close ? { requested: true,
         allDischarged: knownInventory && rows.every((r) => r.live === 'gone' || r.observation?.discharged === true),
         allContinued: knownInventory && rows.every((r) => ['nothing owed','continued','continued after a human prompt'].includes(r.release ?? '')),
@@ -231,6 +245,7 @@ export function createQuietHost({ store, serial, current, commit, subscribe, pro
   }
   /** @param {string} id */
   async function reconcileOne(id) {
+    await launches.refresh();
     for (let attempt = 0; attempt < 2; attempt++) {
       const before = await serial((now) => get(id, now));
       const sequence = ++inventorySequence;
@@ -263,7 +278,6 @@ export function createQuietHost({ store, serial, current, commit, subscribe, pro
     for (let offset = 0; offset < rows.length; offset += 4) await Promise.all(rows.slice(offset, offset + 4).map((row) => inspect(entry, row)));
   }
 
-  const launches = createLaunches({ store, serial, commit, processOps, touchHolds: async () => {} });
   const waits = holdWait({ serial, subscribe, processOps, get, save, authorize: async (actor) => {
     if (!bound(actor, await read())) fail('FORBIDDEN', 'quiet-host wait binding cannot be confirmed');
   } });
@@ -273,6 +287,8 @@ export function createQuietHost({ store, serial, current, commit, subscribe, pro
       process: /** @type {import('../../types.js').Handle} */ (input.process) };
   }
   return {
+    // Startup: finish a hold re-save that a restart or a failed write interrupted.
+    recover: () => serial((now) => touchHolds(now)),
     enter: launches.enter,
     leave: launches.leave,
     refresh: launches.refresh,
@@ -284,6 +300,7 @@ export function createQuietHost({ store, serial, current, commit, subscribe, pro
     async lookup(agentId) {
       if (!isAddressedAgentId(agentId)) fail('INVALID_INPUT', 'lookup needs a registry agent ID');
       const id = /** @type {string} */ (agentId);
+      if (store.activeHolds().length) await launches.refresh();
       for (let i = 0; i < 2; i++) {
         const active = await serial((now) => store.activeHolds().filter((hold) => hold.state === 'active' && hold.expiresAt > now));
         if (!active.length) return { obligations: [] };
@@ -389,6 +406,7 @@ export function createQuietHost({ store, serial, current, commit, subscribe, pro
         fail('BINDING_UNCONFIRMED', 'cannot verify the exempt session');
       }
       const members = inventory(snapshot, processOps, timing, 'issuance', exemption?.member);
+      await launches.refresh();
       return serial(async (now) => {
         const prior = store.get(id);
         if (prior?.kind === 'hold') return replayOpen(prior, p);
