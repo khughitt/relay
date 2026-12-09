@@ -526,8 +526,9 @@ once their latest expiry has passed with the service still unavailable. A
 signal during an `enter` request waits for its reply and sends `leave` when
 it may have been admitted.
 
-After an `unknown` enter, send `leave` for that ID: the request may have been
-admitted, and `NOT_FOUND` means it was not. After `cancelled` with `leave:
+After an `unknown` enter, send `leave` for that ID when the launched work
+ends, or straight away if the launcher does not start it: the request may have
+been admitted, and `NOT_FOUND` means it was not. After `cancelled` with `leave:
 "unknown"`, retry `leave`. A launcher whose own checks fail after `admitted`
 calls `leave` without starting. Relay ends a launch whose launcher dies, so a
 lost `leave` costs a false busy no longer than the launcher lives.
