@@ -111,7 +111,8 @@ export function driftText(alarm, wiring, cutovers) {
   }
   if (role === 'observer') lines.push('An observer route cannot block the harness; leaving it wired is the operator\'s choice.');
   lines.push(`Clears when no relay hook for ${event} remains in the declared settings files, the cutover targets and the files this alarm named`
-    + ` (once it has named one), or the installed ${harness} has ${check} observed: contract.mjs recovered --alarm ${alarm.id} --settings FILE...`);
+    + ` (once it has named one), when the installed ${harness} has ${check} observed, or when another installed ${harness} version's probe records ${check}`
+    + ` passed, not-applicable or drift: contract.mjs recovered --alarm ${alarm.id} --settings FILE...`);
   return lines.join('\n');
 }
 
@@ -188,8 +189,14 @@ export function clearAlarm(store, id, at, reason) {
  */
 export const namedFiles = (alarm, found) => [...new Set([...(alarm.files ?? []), ...found])];
 
+/** The statuses that settle a check at a version; `unknown` does not, and install carries past it. */
+const CONCLUSIVE = ['passed', 'not-applicable', 'drift'];
+
 /**
- * Whether a drift alarm's route has recovered. Either the installed harness version has the check observed
+ * Whether a drift alarm's route has recovered. An alarm for a version the host no longer runs is superseded
+ * once the installed version's probe records the same check conclusively (passed, not-applicable, or drift,
+ * which the installed version's own alarm then carries), whatever settings files it names: it is this host's
+ * observation of a version it has left. Otherwise either the installed harness version has the check observed
  * (passed or not-applicable at exactly that version and mode, in the committed record merged with the host
  * store), or the alarm has named at least one settings file and a fresh read of every file scanned (the
  * declared settings files, the cutover targets and the files the alarm named) shows no relay hook carrying
@@ -197,7 +204,7 @@ export const namedFiles = (alarm, found) => [...new Set([...(alarm.files ?? []),
  * means the scan missed the route's hook table, not that it was removed.
  * Version-based recovery is skipped when the alarm names a settings file in `shared`, one lying outside this
  * host's home: other hosts read that file too, and the version installed here says nothing about theirs, so
- * such an alarm clears only on the scan.
+ * such an alarm at the installed version clears only on the scan.
  * @param {{alarm: Alarm, wiring: Wiring[], installed: string|null, merged: import("../../../src/types.js").MergedQualification, platform: string, shared?: string[]}} options
  * @returns {{recovered: boolean, reason: string}}
  */
@@ -206,8 +213,12 @@ export function recoveredCheck({ alarm, wiring, installed, merged, platform, sha
     && o.event === alarm.event && o.role === alarm.role && o.check === alarm.check);
   const observed = cell && ['passed', 'not-applicable'].includes(cell.cell.status);
   if (observed && !shared.length) return { recovered: true, reason: `the installed ${alarm.harness} ${installed} has ${alarm.check} observed ${cell.cell.status} (${cell.cell.at})` };
+  if (cell && installed !== alarm.version && CONCLUSIVE.includes(cell.cell.status)) {
+    return { recovered: true, reason: `${alarm.harness} ${alarm.version} is no longer installed: ${installed} has ${alarm.check} ${cell.cell.status} for ${alarm.event} (${alarm.role}) in ${alarm.mode} mode (${cell.cell.at})`
+      + (cell.cell.status === 'drift' ? `, under ${installed}'s own alarm` : '') };
+  }
   const version = shared.length
-    ? `the installed version does not clear it: ${shared.join(', ')} ${shared.length === 1 ? 'lies' : 'lie'} outside this host's home, so other hosts read ${shared.length === 1 ? 'it' : 'them'} and only removing the route clears the alarm`
+    ? `the installed version does not clear it: ${shared.join(', ')} ${shared.length === 1 ? 'lies' : 'lie'} outside this host's home, so other hosts read ${shared.length === 1 ? 'it' : 'them'}; only removing the route, or another installed version's probe recording ${alarm.check} conclusively, clears the alarm`
     : `the installed ${alarm.harness} ${installed ?? 'version is unknown'}${cell ? ` has ${alarm.check} ${cell.cell.status}` : ` has no ${alarm.check} observation in ${alarm.mode} mode`}`;
   const read = wiring.map((entry) => entry.file).join(', ') || 'no file';
   if (!alarm.files?.length) {

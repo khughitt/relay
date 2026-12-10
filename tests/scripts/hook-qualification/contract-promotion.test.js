@@ -1,6 +1,7 @@
 // Design revision 9 in the contract probe: the declared probing host promotes its store into the shared
 // observations file on every pass, a failed promotion keeps an alarm active, an alarm naming a settings file other
-// hosts read clears only on the hook-table scan, and a checkout missing its dependencies refuses before any
+// hosts read clears only on the hook-table scan while its version is installed (and on its own once another
+// installed version's probe records the check), and a checkout missing its dependencies refuses before any
 // attempt is counted.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -100,32 +101,63 @@ test('a refused promotion raises an alarm that stays active and records in this 
   assert.equal(refused.recovered, false);
 });
 
+/**
+ * A drift alarm on StopFailure decode at 2.1.336 that names a settings file outside the host's home, with a
+ * second observation added to the store; `check` reads its recovery by a pass or by `recovered` at `installed`.
+ * @param {string} entry @param {{version: string, decode: any}} added
+ */
+async function sharedAlarm(t, entry, added) {
+  const dir = scratch(t), home = join(dir, 'home'), synced = join(dir, 'synced'), blockFile = join(dir, 'block.json');
+  mkdirSync(home); mkdirSync(synced);
+  const settings = join(synced, 'settings.json');
+  writeFileSync(blockFile, JSON.stringify(block()));
+  writeFileSync(settings, JSON.stringify({ hooks: { StopFailure: [{ hooks: [{ type: 'command', command: relayHook('StopFailure') }] }] } }));
+  const fixture = fixtureHost({ root: dir, home, behaviour: { args: ['block', blockFile] }, settings: [settings] });
+  await runAttempt(fixture.host, { harness: 'claude-code', version: VERSION, mode: 'print', binary: '/usr/bin/true', by: 'watch', preflight: { ok: true } });
+  const id = fixture.notices.find((alarm) => alarm.event === 'StopFailure' && alarm.check === 'decode').id;
+  const other = block(added.version, '2026-12-05T10:00:00.000Z');
+  other.routes.find((route) => route.event === 'StopFailure').decode = added.decode;
+  await updateStore(storePath('claude-code', fixture.env), 'claude-code', (store) => ({ ...store, observations: [...store.observations, { attempt: 'other-attempt', at: '2026-12-05T10:00:00Z', block: other }] }));
+  const check = async (installed) => {
+    if (entry === 'recovered') return recoverAlarm(fixture.host, { id, detect: detectAt(installed) });
+    fixture.clock.now = new Date('2026-12-05T11:00:00Z');
+    await watchPass(fixture.host, { detect: detectAt(installed), preflight: refuse });
+    const alarm = (await readStore(storePath('claude-code', fixture.env), 'claude-code')).alarms.find((a) => a.id === id);
+    return { recovered: alarm.cleared !== null, reason: alarm.cleared?.reason ?? alarm.text };
+  };
+  return { settings, check };
+}
+
+const at = '2026-12-05T10:00:00.000Z';
 for (const entry of ['watch', 'recovered']) {
-  test(`${entry}: an alarm naming a settings file outside this host's home clears only on the hook-table scan`, async (t) => {
-    const dir = scratch(t), home = join(dir, 'home'), synced = join(dir, 'synced'), blockFile = join(dir, 'block.json');
-    mkdirSync(home); mkdirSync(synced);
-    const settings = join(synced, 'settings.json');
-    writeFileSync(blockFile, JSON.stringify(block()));
-    writeFileSync(settings, JSON.stringify({ hooks: { StopFailure: [{ hooks: [{ type: 'command', command: relayHook('StopFailure') }] }] } }));
-    const fixture = fixtureHost({ root: dir, home, behaviour: { args: ['block', blockFile] }, settings: [settings] });
-    await runAttempt(fixture.host, { harness: 'claude-code', version: VERSION, mode: 'print', binary: '/usr/bin/true', by: 'watch', preflight: { ok: true } });
-    const id = fixture.notices.find((alarm) => alarm.event === 'StopFailure' && alarm.check === 'decode').id;
-    const older = block('2.1.335', '2026-12-03T10:00:00.000Z');
-    older.routes.find((route) => route.event === 'StopFailure').decode = { status: 'passed', at: '2026-12-03T10:00:00.000Z', evidence: ['decoded'] };
-    await updateStore(storePath('claude-code', fixture.env), 'claude-code', (store) => ({ ...store, observations: [...store.observations, { attempt: 'older-attempt', at: '2026-12-03T10:00:00Z', block: older }] }));
-    const check = async () => {
-      if (entry === 'recovered') return recoverAlarm(fixture.host, { id, detect: detectAt('2.1.335') });
-      await watchPass(fixture.host, { detect: detectAt('2.1.335'), preflight: refuse });
-      const alarm = (await readStore(storePath('claude-code', fixture.env), 'claude-code')).alarms.find((a) => a.id === id);
-      return { recovered: alarm.cleared !== null, reason: alarm.cleared?.reason ?? alarm.text };
-    };
-    const held = await check();
-    assert.equal(held.recovered, false, 'the installed 2.1.335 has decode observed passed, but the file is shared');
+  test(`${entry}: an alarm at the installed version naming a settings file outside this host's home clears only on the hook-table scan`, async (t) => {
+    // A later probe of the same version observed the check passed: other hosts read the shared file, so it does not clear.
+    const { settings, check } = await sharedAlarm(t, entry, { version: VERSION, decode: { status: 'passed', at, evidence: ['decoded'] } });
+    const held = await check(VERSION);
+    assert.equal(held.recovered, false, `the installed ${VERSION} now has decode passed, but the file is shared`);
     if (entry === 'recovered') assert.match(held.reason, /outside this host's home/);
     writeFileSync(settings, JSON.stringify({ hooks: {} }));
-    const cleared = await check();
+    const cleared = await check(VERSION);
     assert.equal(cleared.recovered, true, cleared.reason);
     assert.match(cleared.reason, /no relay hook for StopFailure remains/);
+  });
+
+  for (const [status, cell] of [['passed', { status: 'passed', at, evidence: ['decoded'] }], ['drift', { status: 'drift', at, evidence: ['still drifts'] }],
+    ['not-applicable', { status: 'not-applicable', at, evidence: ['absent'] }]]) {
+    test(`${entry}: an alarm for a version no longer installed clears once the installed version records the check ${status}, shared file or not`, async (t) => {
+      // Break caught: a superseded version's alarm must not stay active forever because its settings file is shared.
+      const { check } = await sharedAlarm(t, entry, { version: '2.1.337', decode: cell });
+      const cleared = await check('2.1.337');
+      assert.equal(cleared.recovered, true, cleared.reason);
+      assert.match(cleared.reason, new RegExp(`claude-code ${VERSION.replaceAll('.', '\\.')} is no longer installed: 2\\.1\\.337 has decode ${status}`));
+    });
+  }
+
+  test(`${entry}: an alarm for a version no longer installed holds while the installed version's check is unknown or unprobed`, async (t) => {
+    // Break caught: an inconclusive newer probe must not retire the drift install still carries.
+    const { check } = await sharedAlarm(t, entry, { version: '2.1.337', decode: { status: 'unknown', at, evidence: ['not exercised'] } });
+    assert.equal((await check('2.1.337')).recovered, false, 'unknown at the installed version');
+    assert.equal((await check('2.1.338')).recovered, false, 'no probe of the installed version yet');
   });
 }
 
