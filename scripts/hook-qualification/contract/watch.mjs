@@ -11,7 +11,7 @@ import { withLock } from '../../../src/bus/lock.js';
 import { readStore, storePath, updateStore } from '../../../src/qualification/index.js';
 import { activeAlarms, clearAlarm, driftText, mergedFor, namedFiles, recoveredCheck, reminderDue, summaryNotice, upsertAlarm, wiresHarness, wiringOf } from './alarms.mjs';
 import { promoteHarness } from './promote.mjs';
-import { runAttempt } from './attempt.mjs';
+import { notifyRaised, runAttempt } from './attempt.mjs';
 import { retryCause } from './attempts.mjs';
 import { PROBED } from './host.mjs';
 
@@ -43,13 +43,15 @@ function recheck(host, store, alarm, installed, now) {
 
 /**
  * Step 1 of a pass: each drift alarm is re-checked and cleared when its route has recovered; every alarm
- * still active is logged with its full text (unless it was raised, shown and logged earlier in this pass). A desktop notice was sent for each alarm when it was raised, so
+ * still active is logged with its full text, except one raised since the pass `started`, which was logged
+ * when it was raised. A desktop notice was sent for each alarm when it was raised, so
  * outstanding ones are not re-sent one by one: when any of them has gone a day (`REMIND_MS`) without a notice,
  * or has never had one, a single summary notice stands for all of them, and each records it. Returns the
- * alarms re-raised, those cleared and the summary sent (or null).
- * @param {Host} host @param {Detected[]} detected
+ * alarms re-raised, those cleared and the summary delivered (null when none was due or it was not delivered;
+ * an undelivered summary is recorded on no alarm, so the next pass sends it again).
+ * @param {Host} host @param {Detected[]} detected @param {Date} started
  */
-export async function reraiseAlarms(host, detected) {
+export async function reraiseAlarms(host, detected, started) {
   /** @type {import('./alarms.mjs').Alarm[]} */
   const raised = [], cleared = [];
   const now = host.now(), at = now.toISOString(), held = [];
@@ -68,8 +70,11 @@ export async function reraiseAlarms(host, detected) {
     });
   }
   for (const alarm of cleared) host.log(`cleared ${alarm.id}: ${alarm.cleared?.reason}`);
-  for (const alarm of raised) if (alarm.lastNotified !== at) host.log(alarm.text); // one raised earlier in this pass was logged with its notice
+  for (const alarm of raised) if (Date.parse(alarm.raised) < started.getTime()) host.log(alarm.text);
   if (!raised.some((alarm) => reminderDue(alarm, now))) return { raised, cleared, summary: null };
+  const summary = summaryNotice(raised);
+  host.log(summary.text);
+  if (!host.notify(summary)) return { raised, cleared, summary: null };
   const ids = new Set(raised.map((alarm) => alarm.id));
   for (const harness of held) {
     await updateStore(storePath(harness, host.env), harness, (store) => {
@@ -77,9 +82,6 @@ export async function reraiseAlarms(host, detected) {
       return store;
     });
   }
-  const summary = summaryNotice(raised);
-  host.notify(summary);
-  host.log(summary.text);
   return { raised, cleared, summary };
 }
 
@@ -99,10 +101,10 @@ async function versionAlarm(host, found) {
     const alarm = { id, kind: 'cannot-run', harness: found.harness, version: 'unknown', mode: 'any', attempt: 'none', outcome: 'failed-to-run', cause: found.error ?? 'no version',
       retry: 'Detection reads it again on every pass.', raised: now, lastRaised: now, cleared: null,
       text: `relay contract probe cannot run: ${found.harness} at ${found.binary}: its version cannot be read: ${found.error}` };
-    if (upsertAlarm(store, alarm)) { alarm.lastNotified = now; fresh = alarm; }
+    if (upsertAlarm(store, alarm)) fresh = alarm;
     return store;
   });
-  if (fresh) { host.notify(fresh); host.log(/** @type {import('./alarms.mjs').Alarm} */ (fresh).text); }
+  if (fresh) await notifyRaised(host, found.harness, [fresh]);
 }
 
 /**
@@ -124,7 +126,7 @@ function inUse(host, store, harness) {
 
 /**
  * A harness not on PATH cannot be probed. When the host has evidence or cutovers for it, carried cells keep
- * admitting with nothing to replace them, so one cannot-run alarm per harness is raised (and repeats), cleared
+ * admitting with nothing to replace them, so one cannot-run alarm per harness is raised (and stays active), cleared
  * once the binary is on PATH again. A harness the host holds nothing for is skipped silently, and no store is
  * written for it.
  * @param {Host} host @param {Detected} found
@@ -146,8 +148,8 @@ async function missingAlarm(host, found) {
       + 'replaces until the binary is found; check the PATH the detection pass runs with (the timer\'s @PATH@).' };
   /** @type {import('./alarms.mjs').Alarm|null} */
   let fresh = null;
-  await updateStore(file, found.harness, (next) => { if (upsertAlarm(next, alarm)) { alarm.lastNotified = now; fresh = alarm; } return next; });
-  if (fresh) { host.notify(fresh); host.log(alarm.text); }
+  await updateStore(file, found.harness, (next) => { if (upsertAlarm(next, alarm)) fresh = alarm; return next; });
+  if (fresh) await notifyRaised(host, found.harness, [fresh]);
 }
 
 /** A cannot-run alarm for a version the harness has moved on from no longer applies. @param {Host} host @param {Detected} found */
@@ -173,11 +175,12 @@ async function clearOtherVersions(host, found) {
  */
 export async function watchPass(host, { detect, preflight }) {
   try {
+    const started = host.now();
     const { value } = await withLock(watchLockPath(host.env), async () => {
       // Promotion first, so a promotion that succeeds now clears its alarm before alarms are re-raised.
       for (const [harness, target] of Object.entries(host.promoteTo)) await promoteHarness(host, { harness, target });
       const detected = detect();
-      const alarms = await reraiseAlarms(host, detected);
+      const alarms = await reraiseAlarms(host, detected, started);
       const runs = [];
       for (const found of detected) {
         await missingAlarm(host, found);

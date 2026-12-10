@@ -201,6 +201,35 @@ test('an alarm is a desktop notice once when raised; later passes log it and sen
   assert.deepEqual(fixture.notices.map((notice) => notice.kind), ['cannot-run', 'summary', 'summary'], 'then daily');
 });
 
+test('a notice that was not delivered is not recorded: the next pass sends the summary', async (t) => {
+  // Break caught (review F1): a failed notify-send must not silence a new alarm for a day.
+  const dir = scratch(t), fixture = fixtureHost({ root: dir, behaviour: { args: ['fail', 'the harness exited 1 with no output', 'no'] } });
+  const sent = fixture.host.notify;
+  let delivered = false;
+  fixture.host.notify = (notice) => (delivered ? sent(notice) : false);
+  const detect = () => [{ harness: 'codex', binary: '/usr/bin/true', version: '0.173.0' }], preflight = () => ({ ok: true });
+  await watchPass(fixture.host, { detect, preflight });
+  let [alarm] = (await readStore(storePath('codex', fixture.env), 'codex')).alarms;
+  assert.equal(alarm.lastNotified, undefined, 'the undelivered notice is not recorded');
+  delivered = true;
+  fixture.clock.now = new Date('2026-12-04T11:00:00Z');
+  await watchPass(fixture.host, { detect, preflight });
+  assert.deepEqual(fixture.notices.map((notice) => notice.kind), ['summary'], 'shown on the next pass');
+  [alarm] = (await readStore(storePath('codex', fixture.env), 'codex')).alarms;
+  assert.equal(alarm.lastNotified, '2026-12-04T11:00:00.000Z');
+});
+
+test('a harness whose version cannot be read is shown once, then logged', async (t) => {
+  // Break caught (review F3): the version alarm must record its notice like every other new alarm.
+  const dir = scratch(t), fixture = fixtureHost({ root: dir });
+  const detect = () => [{ harness: 'codex', binary: '/usr/bin/true', version: null, error: 'no version' }], preflight = () => ({ ok: true });
+  await watchPass(fixture.host, { detect, preflight });
+  fixture.clock.now = new Date('2026-12-04T11:00:00Z');
+  await watchPass(fixture.host, { detect, preflight });
+  assert.deepEqual(fixture.notices.map((notice) => notice.id), ['cannot-run-codex-version'], 'one notice, not a summary on the next pass');
+  assert.equal(fixture.logs.filter((line) => /its version cannot be read/.test(line)).length, 2);
+});
+
 test('alarms raised before notices were tracked are summarized in one notice, not one each', async (t) => {
   // Break caught: a host upgraded with many active alarms must not send them all again on its first pass.
   const dir = scratch(t), fixture = fixtureHost({ root: dir });

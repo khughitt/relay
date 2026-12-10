@@ -26,7 +26,7 @@
 // table when `watch` has none). Each `--manifest-set` names the benchmark's timed inputs.
 // `--promote-to HARNESS=FILE` (repeatable) names the shared observations file a harness's store is promoted
 // into after each completed attempt and on every pass; `promote` does it once. Promotion refuses unless the
-// `probing-hosts.json` beside FILE declares this host, and a failure raises a repeating alarm.
+// `probing-hosts.json` beside FILE declares this host, and a failure raises an alarm that stays active until a promotion succeeds.
 // The `probe` subcommand is the reserved run's own process and is not run by hand.
 //
 // This entry imports Node built-ins only, so that a checkout missing its runtime dependencies (no

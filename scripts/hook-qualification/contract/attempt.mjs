@@ -37,7 +37,7 @@ export async function raiseAlarms(host, { harness, version, mode, preflight, att
         const wiring = wiringOf(harness, /** @type {string} */ (alarm.event), host.settingsFiles(store), host.readSettings);
         alarm.files = wiring.filter((entry) => entry.wired !== false).map((entry) => entry.file);
         alarm.text = driftText(alarm, wiring, store.cutovers);
-        if (upsertAlarm(store, alarm)) { alarm.lastNotified = now; fresh.push(alarm); }
+        if (upsertAlarm(store, alarm)) fresh.push(alarm);
       }
     }
     const counted = countedAttempts(store, version, mode), latest = counted.at(-1), id = cannotRunId({ harness, version, mode });
@@ -53,11 +53,27 @@ export async function raiseAlarms(host, { harness, version, mode, preflight, att
     const alarm = { id, kind: 'cannot-run', harness, version, mode, attempt: latest.id, outcome: latest.outcome, cause: latest.cause, retry,
       raised: now, lastRaised: now, cleared: null, text: '' };
     alarm.text = cannotRunText(alarm);
-    if (upsertAlarm(store, alarm)) { alarm.lastNotified = now; fresh.push(alarm); }
+    if (upsertAlarm(store, alarm)) fresh.push(alarm);
     return store;
   });
-  for (const alarm of fresh) { host.notify(alarm); host.log(alarm.text); }
+  await notifyRaised(host, harness, fresh);
   return fresh;
+}
+
+/**
+ * Shows each newly raised alarm of one harness as a desktop notice and logs its text, then records
+ * `lastNotified` on those whose notice was delivered. An undelivered one stays unrecorded, so the next
+ * pass's summary covers it.
+ * @param {Host} host @param {string} harness @param {import('./alarms.mjs').Alarm[]} alarms
+ */
+export async function notifyRaised(host, harness, alarms) {
+  const at = host.now().toISOString(), shown = new Set();
+  for (const alarm of alarms) { if (host.notify(alarm)) shown.add(alarm.id); host.log(alarm.text); }
+  if (!shown.size) return;
+  await updateStore(storePath(harness, host.env), harness, (store) => {
+    for (const alarm of activeAlarms(store)) if (shown.has(alarm.id)) alarm.lastNotified = at;
+    return store;
+  });
 }
 
 /**

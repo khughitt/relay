@@ -135,14 +135,14 @@ export const activeAlarms = (store) => /** @type {Alarm[]} */ (store.alarms).fil
 
 /**
  * Adds the alarm when no active alarm has its id, else refreshes the active one's fields (keeping when it
- * was first raised and every file it has named). Returns whether it is new.
+ * was first raised, its last notice, which a raised alarm never carries, and every file it has named).
+ * Returns whether it is new.
  * @param {ContractStore} store @param {Alarm} alarm
  */
 export function upsertAlarm(store, alarm) {
   const current = activeAlarms(store).find((entry) => entry.id === alarm.id);
   if (current) {
-    Object.assign(current, { ...alarm, raised: current.raised, ...(current.lastNotified ? { lastNotified: current.lastNotified } : {}),
-      ...(alarm.kind === 'drift' ? { files: namedFiles(current, alarm.files ?? []) } : {}) });
+    Object.assign(current, { ...alarm, raised: current.raised, ...(alarm.kind === 'drift' ? { files: namedFiles(current, alarm.files ?? []) } : {}) });
     return false;
   }
   store.alarms.push(alarm);

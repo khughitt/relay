@@ -1,5 +1,5 @@
 // Design revision 9 in the contract probe: the declared probing host promotes its store into the shared
-// observations file on every pass, a failed promotion repeats an alarm, an alarm naming a settings file other
+// observations file on every pass, a failed promotion keeps an alarm active, an alarm naming a settings file other
 // hosts read clears only on the hook-table scan, and a checkout missing its dependencies refuses before any
 // attempt is counted.
 import test from 'node:test';

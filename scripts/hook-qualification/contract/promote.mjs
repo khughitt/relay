@@ -4,6 +4,7 @@
 // stays active until a promotion succeeds; promotion never edits the store's observations.
 import { promoteObservations, readStore, storePath, updateStore } from '../../../src/qualification/index.js';
 import { activeAlarms, clearAlarm, upsertAlarm } from './alarms.mjs';
+import { notifyRaised } from './attempt.mjs';
 
 /** @param {string} harness */
 export const promoteAlarmId = (harness) => `promote-failed-${harness}`;
@@ -46,11 +47,7 @@ export async function promoteHarness(host, { harness, target }) {
     text: `relay contract probe cannot promote ${harness} observations to ${target}: ${result.cause}. Other hosts admit on that file, so until a promotion succeeds `
       + 'they keep waiting for what this host observed. Check the writer declaration (probing-hosts.json beside the file) and the file\'s directory.' };
   let fresh = false;
-  await updateStore(file, harness, (store) => {
-    fresh = upsertAlarm(store, alarm);
-    if (fresh) alarm.lastNotified = now;
-    return store;
-  });
-  if (fresh) { host.notify(alarm); host.log(alarm.text); }
+  await updateStore(file, harness, (store) => { fresh = upsertAlarm(store, alarm); return store; });
+  if (fresh) await notifyRaised(host, harness, [alarm]);
   return result;
 }
