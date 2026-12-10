@@ -195,7 +195,7 @@ An event cwd that relay cannot use runs no subscriber; relay never substitutes a
 
 ### Subscriber output and private input
 
-Guards and notices receive every applicable private field, and an observer receives the ones it selects, so relay never forwards the raw stderr of a guard, a notice or a private-field observer, nor any malformed stdout, into its diagnostics or replies. It reports bounded metadata instead: subscriber, event, stable code, elapsed time and the selected executable. An ordinary observer's stderr lines are still forwarded. Diagnostics are capped at 64 KiB in aggregate. Valid reply text is intentionally returned: a guard's denial `reason` and a guard's or notice's `context` are trusted policy output, and relay cannot detect secrets in them.
+Notices and guards omitting `privateFields` receive every applicable private field, while guards declaring `privateFields` (including `[]`) and observers receive only their selected keys; relay never forwards the raw stderr of any guard (including one declaring `privateFields: []`), notice, or private-field observer, nor any malformed stdout, into its diagnostics or replies. It reports bounded metadata instead: subscriber, event, stable code, elapsed time and the selected executable. An ordinary observer's stderr lines are still forwarded. Diagnostics are capped at 64 KiB in aggregate. Valid reply text is intentionally returned: a guard's denial `reason` and a guard's or notice's `context` are trusted policy output, and relay cannot detect secrets in them.
 
 Policy owners migrating from the schema-1 envelope: a guard that explained a denial on stderr must put that explanation in its reply's `reason`; informational text for the model belongs in a valid `context`. Neither is a place to echo private input to restore debugging.
 
@@ -539,7 +539,7 @@ Errors are ordinary `Error` instances carrying `code` and optional internal `cau
 
 Storage, process, lock, dispatch, install, and model error codes:
 
-- `INVALID_INPUT`, `INPUT_TOO_LARGE`, `INPUT_TIMEOUT`, `UNSUPPORTED_EVENT`, `UNSUPPORTED_HARNESS`
+- `INVALID_INPUT` (malformed native payload, invalid handle/input, or a guard's required private field failing its structural or size bound; preflight guard diagnostics name only the guard and invalid key(s)), `INPUT_TOO_LARGE` (native input exceeds the 4 MiB outer read bound; emits a nonblocking exit `0` continuation with empty stdout and stderr diagnostic only after validated config and budget establish zero guards for `(harness, kind, nativeEvent)`, failing closed otherwise), `INPUT_TIMEOUT`, `UNSUPPORTED_EVENT`, `UNSUPPORTED_HARNESS`
 - `INVALID_SCHEMA`, `CORRUPT_STATE`, `REGISTRY_SUPERSEDED` (`REGISTRY_SUPERSEDED` also appears as a diagnostic when a mutation replaces a schema-1 registry)
 - `PROCESS_UNREADABLE`, `PROCESS_UNAVAILABLE`, `DEADLINE_EXCEEDED`
 - `LOCK_TIMEOUT`, `LOCK_IDENTITY_UNKNOWN`, `LOCK_REPAIR_REQUIRED`, `LOCK_CLEANUP_FAILED`, `LOCK_OWNERSHIP_LOST` (see [`registry-lock-repair.md`](runbooks/registry-lock-repair.md))

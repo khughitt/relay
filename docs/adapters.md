@@ -73,7 +73,7 @@ type ReconcileEnvelope = { schema: 2; type: 'reconcile'; subscriber: string; reg
 `agy` `PreInvocation` has no decoder until a native field fixture exists, and other Codex or `agy` equivalents have none until native evidence names their fields. Each adapter's `hookEvents` table holds this mapping; `events`, `stateForEvent` and `validateEvent` keep their registry meaning.
 
 Each adapter declares the facts and private fields its native events provide.
-The same declaration controls which fields an observer can select.
+The same declaration controls which fields a guard or observer can select.
 
 Facts, by member (`small` text is at most 4096 bytes, ids 1024, paths 8192 and absolute):
 
@@ -91,7 +91,7 @@ Facts, by member (`small` text is at most 4096 bytes, ids 1024, paths 8192 and a
 
 Relay interprets none of the `agy` facts: the claim policy decides own-termination (`ERROR`, `USER_CANCELED`, `MAX_INVOCATIONS`, `MAX_FORCED_INVOCATIONS`, `MAX_TOKEN_BUDGET_EXCEEDED`, `TERMINAL_CUSTOM_HOOK`) and retry exemptions. `tool` comes from `tool_name` (nonempty, at most 256 bytes) and `tool_use_id`; on `agy`, from `toolCall.name` with `run_command` as `Bash`, and `id` is always `missing`.
 
-Private fields, delivered to guards and notices and to an observer only when it selects them:
+Private fields, delivered to notices, to guards omitting `privateFields`, and to guards or observers only for the keys they select:
 
 | Private key | Native field | Events | Bound |
 | --- | --- | --- | --- |
@@ -106,7 +106,7 @@ Private fields, delivered to guards and notices and to an observer only when it 
 | `transcriptPath` | `transcript_path`; agy `transcriptPath` | `SessionStart` | path |
 | `scratchpadDir` | `scratchpad_dir` | Claude `SessionStart`, `PostModelSwitch` | path |
 
-A before-tool event whose tool name is invalid, or whose tool input is not an object, fails as infrastructure (`INVALID_INPUT`). A before-tool input that is an object but crosses its structural bound is an `invalid` Fact: the event still publishes (the registry event is the released one), and only a matching guard, which would decide on input it cannot be given, fails closed with `INVALID_INPUT`; with no matching guard the tool call is not refused. On post-tool events the same fields stay explicit Facts so an occurrence observer can count or diagnose without a false value. Private fields never enter registry state or another subscriber's envelope.
+A before-tool event whose tool name is invalid, or whose tool input is not an object, fails as infrastructure (`INVALID_INPUT`). A before-tool input that is an object but crosses its structural bound is an `invalid` Fact: the event still publishes when no matching guard requires it (the registry event is the released one). Each matching guard validates only what it requires before spawning: a `before-tool` guard omitting `privateFields` checks `toolInput`; a `before-tool` or Claude Code/Codex `prompt` guard declaring `privateFields` checks its declared keys for `status === 'invalid'` while receiving `missing` keys as `{ status: 'missing' }`; `Stop` and `SubagentStop` guards always receive explicit `invalid` Facts without relay short-circuiting so policy exemptions run first. On post-tool events the same fields stay explicit Facts so an occurrence observer can count or diagnose without a false value. Private fields never enter registry state or another subscriber's envelope.
 
 The synthetic fixture pairs in `tests/fixtures/hook-events/` (with `manifest.json` naming the consumer revisions each payload was derived from) cover every native event in these tables. Fixture coverage is decoding evidence only: live delivery on a given harness version and session mode is qualified separately.
 
@@ -401,7 +401,7 @@ relay keeps Node `>=22`. Only the agy path dynamically imports `node:sqlite`; Co
 - `nativeEvents` (optional) is a nonempty unique list of native events those kinds and harnesses select, and narrows matching to them.
 - `tools` is allowed only when every kind is a tool kind (`before-tool`, `after-tool`, `tool-error`).
 - Observers must declare `registry`: `snapshot` for one that reads `$STATE/agents.json` (it runs only after a successful publication or authoritative read, and alone may select `reconcile`), `occurrence` for one that counts events (it runs whatever happened to the registry). The field is rejected on other roles ([registry.md](registry.md#publication-order-and-snapshot-consumption)).
-- `privateFields` (observers only) lists `{ nativeEvent, fields }` entries: each native event at most once and one this subscriber selects, each field an exact private key applicable to that event. There is no wildcard. An ordinary observer receives `private: {}`.
+- `privateFields` (optional on guards and observers; rejected on notices) lists `{ nativeEvent, fields }` entries: each native event at most once and one this subscriber selects, each field an exact private key applicable to that event on at least one harness the subscriber selects. There is no wildcard. An observer omitting `privateFields` or declaring `[]` receives `private: {}`. A guard omitting `privateFields` receives every applicable private field (and retains the `before-tool` whole-`toolInput` validity gate); a guard declaring `privateFields: []` receives `private: {}` on every matched event, and a guard declaring entries receives a closed allowlist across its matched events (`private: {}` for unlisted matched events, omitting keys applicable only to other harnesses on multi-harness guards).
 - `argv[0]` is a command basename (no `/`, not `.` or `..`) found through `searchPath` ([api.md](api.md#subscriber-commands)); later arguments are passed literally, without a shell. `timeoutMs` is an integer in `1..60000`. There is no detach option.
 
 `purpose: "addressed-delivery"` identifies one optional Claude Code Stop guard.
@@ -440,7 +440,7 @@ A notice runs only after every guard allowed, before registry publication, and i
 
 ### Guard protocol
 
-Each matching guard receives a `SubscriberEnvelope` on stdin with `registry: {"status":"not-requested"}` (guards run before publication) and every applicable private field, and writes one JSON object `{"decision":"allow"|"deny","reason"?,"context"?}` on stdout with exit code `0`. `deny` requires `reason`. Present `reason` and `context` strings and combined `allow` context across guards are each capped at `CONTEXT_LIMIT` (`10000` characters); oversize output is `INVALID_REPLY` (a refusal on refusal-capable events). All matching guards run in configuration order even after a denial; the first denial's `reason` wins and drops any `context`. Any guard error or timeout produces a refusal with reason `relay refused: <CODE>: <message>`.
+Each matching guard receives a `SubscriberEnvelope` on stdin with `registry: {"status":"not-requested"}` (guards run before publication) and either every applicable private field (when `privateFields` is omitted) or only its declared keys for `event.nativeEvent` (`{}` when `privateFields` is `[]` or the event is unlisted, omitting keys applicable only to other harnesses on multi-harness guards). Before projecting and spawning each guard, relay checks its required fields: a `before-tool` guard omitting `privateFields` fails closed with `INVALID_INPUT` when `toolInput.status !== 'valid'`; a `before-tool` or Claude Code/Codex `prompt` guard declaring `privateFields` fails closed with `INVALID_INPUT` when any declared key present on `event.private` has `status === 'invalid'` (delivering `missing` keys as `{ status: 'missing' }`); `Stop` and `SubagentStop` guards are never short-circuited on `invalid` Facts so policy exemptions execute first. A failing preflight records `INVALID_INPUT` naming the guard and invalid key(s) only (never payload values) without spawning it; remaining matching guards still run in configuration order, an explicit `deny` wins with the `INVALID_INPUT` diagnostic preserved on stderr, and if all matching guards fail preflight no supervisor child starts (any early-launched supervisor is released unused). Each spawned guard writes one JSON object `{"decision":"allow"|"deny","reason"?,"context"?}` on stdout with exit code `0`. `deny` requires `reason`. Present `reason` and `context` strings and combined `allow` context across guards are each capped at `CONTEXT_LIMIT` (`10000` characters); oversize output is `INVALID_REPLY` (a refusal on refusal-capable events). All matching guards run in configuration order even after a denial; the first denial's `reason` wins and drops any `context`. Any guard error or timeout produces a refusal with reason `relay refused: <CODE>: <message>`, with additional mandatory guard failures preserved in stderr diagnostics.
 
 The addressed Stop binding alone receives top-level `sessionHandle: Handle |
 null` and `deliveryDeadline` in its schema-2 event envelope. The handle comes
@@ -668,7 +668,7 @@ that same binding is qualified.
 
 | Exit code | Meaning |
 | --- | --- |
-| `0` | An `allow` reply (with or without `context`, including context returned when publication failed), a Claude Code or Codex `Stop`/`SubagentStop` infrastructure failure on a validated `stop_hook_active: true` retry (empty stdout, diagnostic on stderr), or on `agy` any refusal (`{"decision":"deny"}` on `PreToolUse`, `{"decision":"continue"}` on `Stop`) or non-refusal failure (empty stdout, diagnostic on stderr). |
+| `0` | An `allow` reply (with or without `context`, including context returned when publication failed), an `INPUT_TOO_LARGE` failure when validated configuration and budget establish zero guards for `(harness, kind, nativeEvent)` (empty stdout, `INPUT_TOO_LARGE` diagnostic on stderr, uniform across Claude Code, Codex, and `agy`), a Claude Code or Codex `Stop`/`SubagentStop` infrastructure failure on a validated `stop_hook_active: true` retry (empty stdout, diagnostic on stderr), or on `agy` any refusal (`{"decision":"deny"}` on `PreToolUse`, `{"decision":"continue"}` on `Stop`) or non-refusal failure (empty stdout, diagnostic on stderr). |
 | `2` | A refusal on Claude Code or Codex (JSON refusal on stdout and reason on stderr), or a CLI usage error on an event other than `Stop`/`SubagentStop`. |
 | `1` | (Claude Code, Codex, OpenCode, pi) An error on an event without a refusal channel, an `allow` reply without context whose registry publication failed, or a published Claude Code `Stop` event whose `background_tasks` was unreadable (`BACKGROUND_UNREADABLE`). The guard result stands; exit `1` does not imply the registry is unchanged. |
 
@@ -680,6 +680,8 @@ Infrastructure failures (configuration load or schema, budget, input, normalizat
 | Claude Code / Codex `Stop`, Codex `SubagentStop` | refusal on the first attempt; nonblocking on a validated `stop_hook_active: true` retry | refusal, retry or not |
 | agy `Stop` | empty stdout, exit 0 (never `continue`) | `{"decision":"continue","reason"}` |
 | `SessionStart` and other events | diagnostic | not available (no refusal channel) |
+
+**Guardless `INPUT_TOO_LARGE`:** When stdin exceeds the 4 MiB outer read bound (`INPUT_TOO_LARGE`) **and** subscriber configuration has already loaded (including an absent default subscriber file, which loads as empty), passed schema validation, and passed `checkBudget` for `(harness, kind, nativeEvent)` with zero configured guards for that `(harness, kind, nativeEvent)` (ignoring `tools`, since `tool_name` is unknown above 4 MiB), `failureReply` emits a uniform nonblocking continuation across Claude Code, Codex, and `agy`: empty stdout, `INPUT_TOO_LARGE: native input exceeds byte limit` on stderr (with any earlier diagnostics), and exit `0`, with no notice, observer, or registry mutation. In every other case — including when any guard is configured for `(harness, kind, nativeEvent)` (even a `Bash`-only guard on a > 4 MiB `Write`), when config loading (including an explicitly named missing `--subscribers FILE`), schema validation, or budget validation fails, or for any failure code other than `INPUT_TOO_LARGE` — the fail-closed rules above apply unchanged.
 
 A failure in the dedicated addressed-delivery guard abstains. An explicit
 mandatory denial keeps its reason, then mandatory infrastructure failure uses

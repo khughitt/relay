@@ -37,6 +37,12 @@ const access = { status: 'ready' };
 /** @type {import('../../src/types.js').Subscriber} */
 // @ts-expect-error A subscriber role is guard, notice or observer.
 const watcher = { name: 'w', role: 'watcher', kinds: ['prompt'], harnesses: null, tools: null, nativeEvents: null, argv: ['/bin/true'], timeoutMs: 1 };
+/** @type {import('../../src/types.js').Subscriber} */
+const emptyPrivateGuard = { name: 'g', role: 'guard', kinds: ['before-tool'], harnesses: ['claude-code'], tools: null, nativeEvents: null, argv: ['true'], timeoutMs: 100, privateFields: [] };
+/** @type {import('../../src/types.js').Subscriber} */
+const badPrivateGuard = { name: 'g', role: 'guard', kinds: ['before-tool'], harnesses: ['claude-code'], tools: null, nativeEvents: null, argv: ['true'], timeoutMs: 100,
+  // @ts-expect-error privateFields is an array of { nativeEvent, fields } selections, never a string list.
+  privateFields: ['command'] };
 
 const message = validateMessage({});
 if (message.kind === 'question') {
