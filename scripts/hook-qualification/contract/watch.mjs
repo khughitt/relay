@@ -9,7 +9,7 @@ import { performance } from 'node:perf_hooks';
 import { paths } from '../../../src/bus/paths.js';
 import { withLock } from '../../../src/bus/lock.js';
 import { readStore, storePath, updateStore } from '../../../src/qualification/index.js';
-import { activeAlarms, clearAlarm, driftText, mergedFor, namedFiles, recoveredCheck, reminderDue, summaryNotice, upsertAlarm, wiresHarness, wiringOf } from './alarms.mjs';
+import { activeAlarms, clearAlarm, driftId, driftText, mergedFor, namedFiles, recoveredCheck, reminderDue, summaryNotice, upsertAlarm, wiresHarness, wiringOf } from './alarms.mjs';
 import { promoteHarness } from './promote.mjs';
 import { notifyRaised, runAttempt } from './attempt.mjs';
 import { retryCause } from './attempts.mjs';
@@ -34,7 +34,10 @@ function recheck(host, store, alarm, installed, now) {
   const files = [...host.settingsFiles(store), ...(alarm.files ?? [])];
   const wiring = wiringOf(alarm.harness, /** @type {string} */ (alarm.event), files, host.readSettings);
   const shared = namedFiles(alarm, wiring.filter((entry) => entry.wired !== false).map((entry) => entry.file)).filter((file) => host.outsideHome(file));
-  const check = recoveredCheck({ alarm, wiring, installed, merged: mergedFor(alarm.harness, host.committed(alarm.harness), store), platform: host.platform, shared });
+  const own = installed === null ? null : driftId({ harness: alarm.harness, version: installed, mode: alarm.mode, event: /** @type {string} */ (alarm.event),
+    role: /** @type {string} */ (alarm.role), check: /** @type {string} */ (alarm.check) });
+  const carried = own !== null && own !== alarm.id && activeAlarms(store).some((entry) => entry.id === own);
+  const check = recoveredCheck({ alarm, wiring, installed, merged: mergedFor(alarm.harness, host.committed(alarm.harness), store), platform: host.platform, shared, carried });
   if (check.recovered) { clearAlarm(store, alarm.id, now, check.reason); return check; }
   alarm.files = namedFiles(alarm, wiring.filter((entry) => entry.wired !== false).map((entry) => entry.file));
   alarm.text = driftText(alarm, wiring, store.cutovers);
