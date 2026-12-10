@@ -743,6 +743,7 @@ options = [
   { names = ["--awaiting-user"], value = "none" },
   { names = ["--expect-task-revision"], value = "string" },
   { names = ["--expect-task-children-revision"], value = "string" },
+  { names = ["--expect-task-parent-revision"], value = "string" },
 ]
 
 [[cli.tasks.commands]]
@@ -950,6 +951,17 @@ options = [
 ]
 
 [[cli.tasks.commands]]
+path = ["recent"]
+summary = "Show recent task activity, newest first"
+options = [
+  { shared = "since", role = "bound", value = "age", default = "14d", repeatable = false, exception = "A lookback age relative to the time of the scan" },
+  { shared = "limit", value = "int", default = "10" },
+  { shared = "project", role = "select", value = "string", repeatable = false },
+  { shared = "all_projects", value = "none" },
+  { names = ["--group"], value = "string" },
+]
+
+[[cli.tasks.commands]]
 path = ["prime"]
 summary = "Session context for agents"
 options = [
@@ -1002,12 +1014,13 @@ options = [
 
 [[cli.tasks.commands]]
 path = ["tags"]
-summary = "Tag frequencies (open tasks unless --status), per project"
+summary = "Tag usage by project or effective definitions for one project"
 options = [
   { shared = "status", role = "filter", value = "enum", values = ["idea", "todo", "doing", "blocked", "shelved", "done", "dropped", "moved"], repeatable = true },
   { shared = "project", role = "select", value = "string", repeatable = false },
   { shared = "all_projects", value = "none" },
   { names = ["--group"], value = "string" },
+  { names = ["--definitions"], value = "none" },
 ]
 
 [[cli.tasks.commands]]
@@ -4019,6 +4032,19 @@ summary = "Wait for authoritative quiet-host release"
 output = "json"
 args = [{ name = "id", value = "string", required = true }]
 options = [{ names = ["--slice-ms"], value = "int" }, { names = ["--attachment-id"], value = "string" }]
+
+[[cli.relay.commands]]
+path = ["quiet-host", "enter"]
+summary = "Ask to start work that every active quiet-host hold counts as load"
+output = "json"
+args = [{ name = "id", value = "string", required = true }]
+options = [{ names = ["--pid"], value = "int", required = true }, { names = ["--label"], value = "string", required = true }, { names = ["--wait-ms"], value = "int" }]
+
+[[cli.relay.commands]]
+path = ["quiet-host", "leave"]
+summary = "End an admitted quiet-host launch"
+output = "json"
+args = [{ name = "id", value = "string", required = true }]
 
 [[cli.relay.commands]]
 path = ["addressed"]
