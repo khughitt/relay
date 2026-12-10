@@ -1,6 +1,7 @@
 // @ts-check
-// The detection pass the timer runs, and the alarm operations around it: re-raise outstanding alarms (and
-// clear recovered drift), detect installed harness versions, run each eligible mode once, raise alarms.
+// The detection pass the timer runs, and the alarm operations around it: re-raise outstanding alarms (clear
+// recovered drift, log the rest, send the daily summary), detect installed harness versions, run each
+// eligible mode once, raise alarms.
 // One pass at a time: an overlapping pass finds the watch lock held and skips.
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -8,7 +9,7 @@ import { performance } from 'node:perf_hooks';
 import { paths } from '../../../src/bus/paths.js';
 import { withLock } from '../../../src/bus/lock.js';
 import { readStore, storePath, updateStore } from '../../../src/qualification/index.js';
-import { activeAlarms, clearAlarm, driftText, mergedFor, namedFiles, recoveredCheck, upsertAlarm, wiresHarness, wiringOf } from './alarms.mjs';
+import { activeAlarms, clearAlarm, driftText, mergedFor, namedFiles, recoveredCheck, reminderDue, summaryNotice, upsertAlarm, wiresHarness, wiringOf } from './alarms.mjs';
 import { promoteHarness } from './promote.mjs';
 import { runAttempt } from './attempt.mjs';
 import { retryCause } from './attempts.mjs';
@@ -41,30 +42,45 @@ function recheck(host, store, alarm, installed, now) {
 }
 
 /**
- * Step 1 of a pass: every outstanding alarm is re-raised as a desktop notice; each drift alarm is first
- * re-checked and cleared when its route has recovered. Returns the alarms re-raised and those cleared.
+ * Step 1 of a pass: each drift alarm is re-checked and cleared when its route has recovered; every alarm
+ * still active is logged with its full text (unless it was raised, shown and logged earlier in this pass). A desktop notice was sent for each alarm when it was raised, so
+ * outstanding ones are not re-sent one by one: when any of them has gone a day (`REMIND_MS`) without a notice,
+ * or has never had one, a single summary notice stands for all of them, and each records it. Returns the
+ * alarms re-raised, those cleared and the summary sent (or null).
  * @param {Host} host @param {Detected[]} detected
  */
 export async function reraiseAlarms(host, detected) {
   /** @type {import('./alarms.mjs').Alarm[]} */
   const raised = [], cleared = [];
+  const now = host.now(), at = now.toISOString(), held = [];
   for (const harness of Object.keys(PROBED)) {
     const file = storePath(harness, host.env);
     if (!activeAlarms(await readStore(file, harness)).length) continue;
     const installed = detected.find((entry) => entry.harness === harness)?.version ?? null;
+    held.push(harness);
     await updateStore(file, harness, (store) => {
-      const now = host.now().toISOString();
       for (const alarm of activeAlarms(store)) {
-        if (alarm.kind === 'drift' && recheck(host, store, alarm, installed, now).recovered) { cleared.push(alarm); continue; }
-        alarm.lastRaised = now;
+        if (alarm.kind === 'drift' && recheck(host, store, alarm, installed, at).recovered) { cleared.push(alarm); continue; }
+        alarm.lastRaised = at;
         raised.push(alarm);
       }
       return store;
     });
   }
   for (const alarm of cleared) host.log(`cleared ${alarm.id}: ${alarm.cleared?.reason}`);
-  for (const alarm of raised) { host.notify(alarm); host.log(alarm.text); }
-  return { raised, cleared };
+  for (const alarm of raised) if (alarm.lastNotified !== at) host.log(alarm.text); // one raised earlier in this pass was logged with its notice
+  if (!raised.some((alarm) => reminderDue(alarm, now))) return { raised, cleared, summary: null };
+  const ids = new Set(raised.map((alarm) => alarm.id));
+  for (const harness of held) {
+    await updateStore(storePath(harness, host.env), harness, (store) => {
+      for (const alarm of activeAlarms(store)) if (ids.has(alarm.id)) alarm.lastNotified = at;
+      return store;
+    });
+  }
+  const summary = summaryNotice(raised);
+  host.notify(summary);
+  host.log(summary.text);
+  return { raised, cleared, summary };
 }
 
 /**
@@ -83,7 +99,7 @@ async function versionAlarm(host, found) {
     const alarm = { id, kind: 'cannot-run', harness: found.harness, version: 'unknown', mode: 'any', attempt: 'none', outcome: 'failed-to-run', cause: found.error ?? 'no version',
       retry: 'Detection reads it again on every pass.', raised: now, lastRaised: now, cleared: null,
       text: `relay contract probe cannot run: ${found.harness} at ${found.binary}: its version cannot be read: ${found.error}` };
-    if (upsertAlarm(store, alarm)) fresh = alarm;
+    if (upsertAlarm(store, alarm)) { alarm.lastNotified = now; fresh = alarm; }
     return store;
   });
   if (fresh) { host.notify(fresh); host.log(/** @type {import('./alarms.mjs').Alarm} */ (fresh).text); }
@@ -130,7 +146,7 @@ async function missingAlarm(host, found) {
       + 'replaces until the binary is found; check the PATH the detection pass runs with (the timer\'s @PATH@).' };
   /** @type {import('./alarms.mjs').Alarm|null} */
   let fresh = null;
-  await updateStore(file, found.harness, (next) => { if (upsertAlarm(next, alarm)) fresh = alarm; return next; });
+  await updateStore(file, found.harness, (next) => { if (upsertAlarm(next, alarm)) { alarm.lastNotified = now; fresh = alarm; } return next; });
   if (fresh) { host.notify(fresh); host.log(alarm.text); }
 }
 
@@ -159,7 +175,7 @@ export async function watchPass(host, { detect, preflight }) {
   try {
     const { value } = await withLock(watchLockPath(host.env), async () => {
       // Promotion first, so a promotion that succeeds now clears its alarm before alarms are re-raised.
-      for (const [harness, target] of Object.entries(host.promoteTo)) await promoteHarness(host, { harness, target, notify: false });
+      for (const [harness, target] of Object.entries(host.promoteTo)) await promoteHarness(host, { harness, target });
       const detected = detect();
       const alarms = await reraiseAlarms(host, detected);
       const runs = [];
@@ -184,7 +200,7 @@ export async function watchPass(host, { detect, preflight }) {
     }, { deadline: performance.now() + 250 });
     return value;
   } catch (error) {
-    if (/** @type {any} */ (error)?.code === 'LOCK_TIMEOUT') return { skipped: 'another detection pass holds the watch lock', detected: [], alarms: { raised: [], cleared: [] }, runs: [] };
+    if (/** @type {any} */ (error)?.code === 'LOCK_TIMEOUT') return { skipped: 'another detection pass holds the watch lock', detected: [], alarms: { raised: [], cleared: [], summary: null }, runs: [] };
     throw error;
   }
 }

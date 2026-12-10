@@ -1,7 +1,7 @@
 // @ts-check
 // Contract probe alarms: drift and cannot-run alarms kept in the host contract store, the settings files whose
-// hook tables wire a drifted route with the cutover that would roll it back, the desktop notice, and the
-// recovered check that clears a drift alarm.
+// hook tables wire a drifted route with the cutover that would roll it back, the desktop notices (one when an
+// alarm is raised, then a daily summary while any stay active), and the recovered check that clears a drift alarm.
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -12,12 +12,15 @@ import { commandWords, routeOf } from '../hook-settings.mjs';
  * @typedef {import("../../../src/types.js").ContractStore} ContractStore
  * @typedef {{file: string, wired: boolean|null, error?: string}} Wiring
  * @typedef {{id: string, kind: 'drift'|'cannot-run'|'promote-failed', harness: string, version: string, mode: string, raised: string, lastRaised: string,
- *   cleared: {at: string, reason: string}|null, attempt: string, event?: string, role?: string, check?: string, evidence?: string[],
+ *   lastNotified?: string, cleared: {at: string, reason: string}|null, attempt: string, event?: string, role?: string, check?: string, evidence?: string[],
  *   files?: string[], outcome?: string, cause?: string|null, retry?: string, text: string}} Alarm
+ * @typedef {{kind: Alarm['kind']|'summary', text: string}} Notice
  */
 
 const slug = (/** @type {string} */ value) => value.replace(/[^A-Za-z0-9._-]+/g, '_');
 const EVIDENCE = 400;
+/** How long an active alarm goes without a desktop notice before a pass sends the summary. */
+export const REMIND_MS = 24 * 3600 * 1000;
 
 /** The words of a hook command: parsed when the generator's syntax allows, else split on whitespace with quotes dropped. @param {string} command */
 function words(command) {
@@ -138,11 +141,37 @@ export const activeAlarms = (store) => /** @type {Alarm[]} */ (store.alarms).fil
 export function upsertAlarm(store, alarm) {
   const current = activeAlarms(store).find((entry) => entry.id === alarm.id);
   if (current) {
-    Object.assign(current, { ...alarm, raised: current.raised, ...(alarm.kind === 'drift' ? { files: namedFiles(current, alarm.files ?? []) } : {}) });
+    Object.assign(current, { ...alarm, raised: current.raised, ...(current.lastNotified ? { lastNotified: current.lastNotified } : {}),
+      ...(alarm.kind === 'drift' ? { files: namedFiles(current, alarm.files ?? []) } : {}) });
     return false;
   }
   store.alarms.push(alarm);
   return true;
+}
+
+/**
+ * Whether an active alarm is owed a notice: it has never been shown (raised before notices were tracked, or
+ * raised without one), or its last notice is a day old. @param {Alarm} alarm @param {Date} now
+ */
+export const reminderDue = (alarm, now) => !alarm.lastNotified || now.getTime() - Date.parse(alarm.lastNotified) >= REMIND_MS;
+
+/**
+ * The one notice that stands for every active alarm: how many, counted per harness, version, mode and kind,
+ * and where their full text is.
+ * @param {Alarm[]} alarms @returns {Notice}
+ */
+export function summaryNotice(alarms) {
+  /** @type {Map<string, Map<string, number>>} */
+  const groups = new Map();
+  for (const alarm of alarms) {
+    const key = `${alarm.harness} ${alarm.version} ${alarm.mode}`, kinds = groups.get(key) ?? new Map();
+    kinds.set(alarm.kind, (kinds.get(alarm.kind) ?? 0) + 1);
+    groups.set(key, kinds);
+  }
+  const counted = [...groups].map(([key, kinds]) => `${key}: ${[...kinds].map(([kind, n]) => `${n} ${kind}`).join(', ')}`).join('; ');
+  const one = alarms.length === 1;
+  return { kind: 'summary', text: `${alarms.length} relay contract alarm${one ? ' is' : 's are'} still active: ${counted}. `
+    + `Each was shown when raised; the full text is in journalctl --user -u relay-contract-watch and node scripts/hook-qualification/contract.mjs alarms.` };
 }
 
 /** @param {ContractStore} store @param {string} id @param {string} at @param {string} reason */
@@ -215,9 +244,9 @@ export function mergedFor(harness, committed, store) {
  */
 export function desktopNotifier(env, run = spawnSync) {
   const bus = env.DBUS_SESSION_BUS_ADDRESS ?? (env.XDG_RUNTIME_DIR && existsSync(join(env.XDG_RUNTIME_DIR, 'bus')) ? `unix:path=${join(env.XDG_RUNTIME_DIR, 'bus')}` : null);
-  return (/** @type {Alarm} */ alarm) => {
+  return (/** @type {Notice} */ notice) => {
     if (bus === null) return false;
-    const result = run('notify-send', ['--app-name', 'relay', '--urgency', 'critical', `relay contract probe: ${alarm.kind}`, alarm.text],
+    const result = run('notify-send', ['--app-name', 'relay', '--urgency', 'critical', `relay contract probe: ${notice.kind}`, notice.text],
       { env: { PATH: env.PATH ?? '/usr/bin:/bin', HOME: env.HOME ?? '/nonexistent', DBUS_SESSION_BUS_ADDRESS: bus, ...(env.XDG_RUNTIME_DIR ? { XDG_RUNTIME_DIR: env.XDG_RUNTIME_DIR } : {}) },
         encoding: 'utf8', timeout: 10000 });
     return result.status === 0;

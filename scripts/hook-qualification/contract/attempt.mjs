@@ -16,7 +16,7 @@ import { endSurvivors, pruneRuns, runDirOf, runsRoot, supervise } from './superv
  * @typedef {{env: NodeJS.ProcessEnv, now: () => Date, pid: number, processOps: import('./attempts.mjs').ProcessView,
  *   command: (run: {harness: string, mode: string, version: string, binary: string, runDir: string}) => string[],
  *   childEnv: (runDir: string) => Record<string, string>, deadlineMs: number, proc: string,
- *   notify: (alarm: import('./alarms.mjs').Alarm) => boolean, settingsFiles: (store: import("../../../src/types.js").ContractStore) => string[],
+ *   notify: (notice: import('./alarms.mjs').Notice) => boolean, settingsFiles: (store: import("../../../src/types.js").ContractStore) => string[],
  *   readSettings: (file: string) => string, committed: (harness: string) => any, platform: string, log: (line: string) => void,
  *   hostname: string, outsideHome: (file: string) => boolean, promoteTo: Record<string, string>}} Host
  */
@@ -24,7 +24,7 @@ import { endSurvivors, pruneRuns, runDirOf, runsRoot, supervise } from './superv
 /**
  * Raises the alarms a mode's state calls for, under the store lock: a drift alarm for each drift cell of the
  * block this attempt wrote, and a cannot-run alarm while the mode's latest counted attempt at this version
- * ended without completing (cleared once it completes). Notifies the alarms that are new.
+ * ended without completing (cleared once it completes). Notifies the alarms that are new, recording the notice.
  * @param {Host} host @param {{harness: string, version: string, mode: string, preflight: import('./attempts.mjs').Preflight, attempt?: string, block?: import("../../../src/types.js").ContractBlock}} options
  */
 export async function raiseAlarms(host, { harness, version, mode, preflight, attempt, block }) {
@@ -37,7 +37,7 @@ export async function raiseAlarms(host, { harness, version, mode, preflight, att
         const wiring = wiringOf(harness, /** @type {string} */ (alarm.event), host.settingsFiles(store), host.readSettings);
         alarm.files = wiring.filter((entry) => entry.wired !== false).map((entry) => entry.file);
         alarm.text = driftText(alarm, wiring, store.cutovers);
-        if (upsertAlarm(store, alarm)) fresh.push(alarm);
+        if (upsertAlarm(store, alarm)) { alarm.lastNotified = now; fresh.push(alarm); }
       }
     }
     const counted = countedAttempts(store, version, mode), latest = counted.at(-1), id = cannotRunId({ harness, version, mode });
@@ -53,7 +53,7 @@ export async function raiseAlarms(host, { harness, version, mode, preflight, att
     const alarm = { id, kind: 'cannot-run', harness, version, mode, attempt: latest.id, outcome: latest.outcome, cause: latest.cause, retry,
       raised: now, lastRaised: now, cleared: null, text: '' };
     alarm.text = cannotRunText(alarm);
-    if (upsertAlarm(store, alarm)) fresh.push(alarm);
+    if (upsertAlarm(store, alarm)) { alarm.lastNotified = now; fresh.push(alarm); }
     return store;
   });
   for (const alarm of fresh) { host.notify(alarm); host.log(alarm.text); }

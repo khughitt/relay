@@ -75,7 +75,7 @@ test('a completed attempt is promoted, and every pass re-promotes what the share
   assert.ok(fixture.logs.some((line) => /promoted 1 claude-code observation/.test(line)), fixture.logs.join('\n'));
 });
 
-test('a refused promotion raises a repeating alarm and records in this host\'s store only; a later success clears it', async (t) => {
+test('a refused promotion raises an alarm that stays active and records in this host\'s store only; a later success clears it', async (t) => {
   const { shared, target, fixture, pass } = promoting(t, { declared: 'host-b' });
   await pass(0);
   const store = await readStore(storePath('claude-code', fixture.env), 'claude-code');
@@ -87,12 +87,14 @@ test('a refused promotion raises a repeating alarm and records in this host\'s s
   const first = fixture.notices.filter((entry) => entry.id === alarm.id).length;
   assert.equal(first, 1, 'notified once when raised');
   await pass(1, refuse);
-  assert.equal(fixture.notices.filter((entry) => entry.id === alarm.id).length, 2, 'repeated on the next pass');
+  assert.equal(fixture.notices.filter((entry) => entry.id === alarm.id).length, 1, 'not shown again within the day');
+  assert.equal(fixture.logs.filter((line) => line === alarm.text).length, 2, 'logged again on the next pass');
   declare(shared, 'host-a');
   await pass(2, refuse);
   const cleared = (await readStore(storePath('claude-code', fixture.env), 'claude-code')).alarms.find((entry) => entry.id === alarm.id);
   assert.match(cleared.cleared.reason, /promoted/);
-  assert.equal(fixture.notices.filter((entry) => entry.id === alarm.id).length, 2, 'not raised again once promotion succeeds');
+  assert.equal(fixture.notices.filter((entry) => entry.id === alarm.id).length, 1, 'not raised again once promotion succeeds');
+  assert.equal(fixture.logs.filter((line) => line === alarm.text).length, 2, 'nor logged');
   assert.equal((await readSharedObservations(target, 'claude-code')).length, 1);
   const refused = await recoverAlarm(fixture.host, { id: alarm.id, detect: detectAt(VERSION) });
   assert.equal(refused.recovered, false);
