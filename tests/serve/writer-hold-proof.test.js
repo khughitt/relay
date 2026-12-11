@@ -543,12 +543,16 @@ test('writer-hold joint proof on a disposable host', { skip, timeout: 1_800_000 
     const before2 = await status(id2);
     const park = await e.tool(`tasks park ${te} '${linked(id2)}'`);
     const v = await e.tool(`hq quiesce verify ${id2}`);
+    // HQ's command stops at Relay's acquisitionEnded flag; a direct check makes Relay ask HQ's
+    // verifier itself, so Relay's own deadline rule decides what a genuine late answer is worth.
+    const direct = await host.socket('broadcast.check', { actor: e.member, id: id2, revision: 1, operationId: randomUUID(), recipient: null });
     await host.stopServe('SIGKILL');
     await host.serve();
     const blocked = await attempt(e, 'expiry', 'after-restart');
     const after2 = await status(id2);
     record('2 acceptance before the deadline, park verified after it', before2, after2,
-      { park: { admitted: park.admitted, rc: park.result?.rc, reason: park.reason }, verify: v.result, writeAfterRestart: blocked.admitted });
+      { park: { admitted: park.admitted, rc: park.result?.rc, reason: park.reason }, verify: v.result, directCheck: direct, writeAfterRestart: blocked.admitted });
+    assert.equal(direct.outcome, 'acquisition-expired', JSON.stringify(direct));
     assert.equal(after2.verdict, 'incomplete');
     assert.equal(after2.acquisitionEnded, true);
     assert.ok(!rowOf(await host.status(id2), e).milestones.includes('quiescent'));
@@ -685,8 +689,8 @@ test('writer-hold joint proof on a disposable host', { skip, timeout: 1_800_000 
     { gap: 'this run arranged qualification files; real re-entry routes (prompt, goal turn, child and background wake, SessionStart after restart) and the Codex unhooked paths are not qualified', owner: 'hq-60eb69' },
     { gap: 'other sharing hosts and automation outside hooked sessions are not covered; the import owner must coordinate them independently', owner: 'import owner' },
     { gap: 'a claim Tasks records without a pid (Codex sessions; a Claude session without CLAUDE_PID) stays live by TTL; while HQ holds no binding for its session it withholds park evidence from every row on the host (seen in development runs of this proof before its writers exported CLAUDE_PID)', owner: 'hq-60eb69 (qualification); operator release' },
-    { gap: 'Relay names a remaining hold by scope while HQ fences the whole host under any strong hold; after one hold releases, a shared-subsystem hold on another scope still refuses writes but is not reported as remaining', owner: 'relay-580538 ruling' },
-    { gap: 'Relay\'s socket accepts a receipt or decision asserted for any live registered actor by a same-user process; park and fence evidence still come only from HQ', owner: 'relay-580538 ruling' },
+    { gap: 'Relay names a remaining hold by scope while HQ fences the whole host under any strong hold; after one hold releases, a shared-subsystem hold on another scope still refuses writes but is not reported as remaining', owner: 'relay-372d97' },
+    { gap: 'a same-user process writing Relay\'s socket directly can assert a live registered actor\'s receipt or decision (the documented same-UID trust, docs/questions.md Broadcast socket contract); park and fence evidence still come only from HQ', owner: 'documented limit' },
     { gap: 'installed routes, live wiring and rollback-window closure', owner: 'relay-b65f84, relay-887952, hq-50b5f3, relay-2b9c2f, trans-a2455d' },
   );
   failed = false;

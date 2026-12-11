@@ -232,9 +232,16 @@ export async function createDisposableHost({ relayTree, hqTree, tasksBin }) {
       if (!serve) return;
       const child = serve;
       serve = null;
-      const done = new Promise((resolve) => child.once('exit', resolve));
-      try { process.kill(-(/** @type {number} */ (child.pid)), signal); } catch { /* gone */ }
-      await done;
+      // A service that already died emits no further exit event; never wait for one.
+      if (child.exitCode === null && child.signalCode === null) {
+        const done = new Promise((resolve) => child.once('exit', resolve));
+        const group = -(/** @type {number} */ (child.pid));
+        try { process.kill(group, signal); } catch { /* gone */ }
+        if (await Promise.race([done.then(() => true), sleep(10_000).then(() => false)]) === false) {
+          try { process.kill(group, 'SIGKILL'); } catch { /* gone */ }
+          await done;
+        }
+      }
       rmSync(p('relay', 'serve.sock'), { force: true });
     },
     /** A raw request on Relay's socket, as any local client can send. @param {string} op @param {object} fields */
