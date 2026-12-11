@@ -54,7 +54,7 @@ export function holdWait({ serial, subscribe, processOps, get, save, authorize }
       return serial(async (now) => {
         const entry = await update(input, now, await get(input.id, now), { detach: false });
         const unsubscribe = entry.close ? () => {} : subscribe((event) => {
-          if (event.type !== 'entry' || event.entry.id !== input.id || event.entry.kind !== 'hold' || !event.entry.close) return;
+          if (event.type !== 'entry' || event.entry.id !== input.id || event.entry.kind !== 'hold' || event.entry.purpose !== 'quiet-host' || !event.entry.close) return;
           unsubscribe();
           push(reply(event.entry, input.attachmentId));
         });

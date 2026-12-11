@@ -152,8 +152,8 @@ export function createAddressed({store, probed, commit, current, persist, list, 
       });
       return { seq: registered.seq, unsubscribe };
     }),
-    /** @param {Member} actor @param {number} deadline */
-    attempt: async (actor, deadline) => {
+    /** @param {Member} actor @param {number} deadline @param {number} [limit] */
+    attempt: async (actor, deadline, limit = ADDRESS_BATCH) => {
       /** @type {import('../types.js').AddressedPrompt[]} */
       const requests = [];
       const expired = () => monotonicMs() >= deadline;
@@ -165,7 +165,7 @@ export function createAddressed({store, probed, commit, current, persist, list, 
           && e.route.addressed.receivedAt === null);
       }, deadline);
       for (const candidate of candidates) {
-        if (requests.length === ADDRESS_BATCH || expired()) break;
+        if (requests.length === limit || expired()) break;
         if (!L.isAddressed(candidate)) continue;
         const sender = candidate.route.addressed.sender;
         await withBindings([actor, sender], async ([recipientState, senderState], now) => {

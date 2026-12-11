@@ -226,6 +226,19 @@ rollback window, the inbox backup and tested restore, and authorization for
 activation. The [socket and verifier contract](../questions.md#quiet-host-socket-contract)
 describes the isolated fixture interface.
 
+## Broadcast admission
+
+`RELAY_BROADCAST_ADMISSION` is a service setting for informational broadcasts,
+shared-subsystem holds and save-for-shutdown requests. Unset or `0` disables
+new issuance. Set `1` only on disposable stores for verification while the
+rollback window is open. Other values fail configuration. Strong holds also
+require an authorized reply from `RELAY_HOLD_VERIFIER`. Reading and reconciling
+existing records remains available with admission disabled.
+
+Before production issuance, establish exact round-trip compatibility with
+the designated rollback reader, or close the rollback window, verify the
+readers on all sharing hosts, and back up the inbox with a tested restore.
+
 ## Codex blocking question connector
 
 The four opt-in absolute paths are `RELAY_CODEX_BIN`, `RELAY_CODEX_HOME`,

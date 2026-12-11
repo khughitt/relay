@@ -31,6 +31,10 @@ meaning = "a calendar date, or a count of days or weeks back from today"
 grammar = "<n>d | <n>w"
 meaning = "a duration; 0d disables an age check"
 
+[vocabulary.values.time]
+grammar = "YYYY-MM-DD | YYYY-MM-DDTHH:MM:SS(.<1-9 digits>)?(Z|[+-]HH:MM) | <n>h | <n>d | <n>w | now | unbounded"
+meaning = "a UTC calendar day, explicit-offset RFC3339 instant (0-9 fractional digits), positive rolling duration back from the invocation clock, now, or unbounded; half-open [since, until) for instants and whole UTC day for bare dates"
+
 [vocabulary.values.harness]
 set = ["claude-code", "codex", "opencode", "agy", "pi"]
 
@@ -94,11 +98,6 @@ names = ["--older-than"]
 value = "age"
 meaning = "only things older than this"
 
-[vocabulary.options.newer_than]
-names = ["--newer-than"]
-value = "age"
-meaning = "only things newer than this"
-
 [vocabulary.options.seed]
 names = ["--seed"]
 value = "int"
@@ -157,7 +156,7 @@ meaning = "the performer actor of a write (mindful)"
 
 [vocabulary.roles]
 set = ["filter", "set", "bound", "select"]
-roled = ["status", "tag", "since", "until", "older_than", "newer_than", "sort", "project", "harness", "by"]
+roled = ["status", "tag", "since", "until", "older_than", "sort", "project", "harness", "by"]
 
 [vocabulary.verbs.list]
 meaning = "many rows, filterable, one line each in pretty mode"
@@ -182,6 +181,38 @@ project = "tasks"
 tier = "typed"
 default_output = "json"
 env = "TASKS"
+
+[[cli.tasks.commands]]
+path = ["records"]
+summary = "Protect and synchronize committed records"
+
+[[cli.tasks.commands]]
+path = ["records", "push"]
+summary = "Publish a verified committed records revision"
+options = [{ shared = "config", value = "path", required = true }]
+
+[[cli.tasks.commands]]
+path = ["records", "backup"]
+summary = "Capture a verified encrypted records backup"
+options = [{ shared = "config", value = "path", required = true }]
+
+[[cli.tasks.commands]]
+path = ["records", "restore"]
+summary = "Restore a verified encrypted records backup"
+options = [
+  { shared = "config", value = "path", required = true },
+  { names = ["--capture"], value = "string", required = true },
+  { names = ["--destination"], value = "path", required = true },
+]
+
+[[cli.tasks.commands]]
+path = ["records", "route"]
+summary = "Check whether a records operation can run locally"
+options = [
+  { shared = "config", value = "path", required = true },
+  { names = ["--operation"], value = "enum", values = ["session", "test", "commit", "maintenance"], required = true },
+  { names = ["--destination"], value = "path" },
+]
 
 [[cli.tasks.commands]]
 path = ["retained"]
@@ -331,6 +362,12 @@ project = "ns"
 tier = "automation"
 default_output = "pretty"
 env = "SURVEY"
+
+[cli.packs]
+project = "packs"
+tier = "automation"
+default_output = "pretty"
+env = "PACKS"
 
 # ---- tasks
 
@@ -488,7 +525,7 @@ options = [
   { names = ["--parallel"], value = "none" },
   { names = ["--lane"], value = "none" },
   { names = ["--every"], value = "age", role = "set" },
-  { names = ["--defer"], value = "when", role = "set" },
+  { names = ["--defer"], value = "when", role = "set", exception = "Future UTC calendar date: YYYY-MM-DD or positive <n>d/<n>w added forward from UTC today (strictly after today)" },
   { shared = "tag", role = "set", value = "string", repeatable = true },
   { names = ["--need"], value = "string", repeatable = true },
   { names = ["--depends"], value = "ref", repeatable = true },
@@ -517,10 +554,10 @@ options = [
 
 [[cli.tasks.commands]]
 path = ["doc"]
-summary = "Print a linked plan or spec body, or a referenced document"
-protocol = "raw UTF-8 document body on stdout"
+summary = "List a task's documents, or print one: its spec, plan, a reference or an attachment"
+protocol = "raw UTF-8 document body on stdout when a document is named; the list is ordinary output"
 exception = "document export is raw even under JSON/pretty flags; noun command names its exported artifact"
-args = [{ name = "id", value = "ref", required = true }, { name = "handle", value = "string", required = false }]
+args = [{ name = "id", value = "ref", required = true }, { name = "target", value = "string", required = false }]
 options = [
   { names = ["--plan"], value = "none" },
   { names = ["--spec"], value = "none" },
@@ -545,17 +582,22 @@ summary = "List tasks (open by default)"
 options = [
   { shared = "status", role = "filter", value = "enum", values = ["idea", "todo", "doing", "blocked", "shelved", "done", "dropped", "moved"], repeatable = true },
   { names = ["--priority", "-p"], value = "enum", values = ["0", "1", "2", "3", "4"], repeatable = true },
+  { names = ["--min-priority"], value = "enum", values = ["0", "1", "2", "3", "4"] },
+  { shared = "since", role = "bound", value = "time", repeatable = false, exception = "Instant-precision lower bound (inclusive) on the selected task timestamp; accepts YYYY-MM-DD, explicit-offset RFC3339 (0-9 fractional digits), positive <n>h/<n>d/<n>w back from invocation now, now, or unbounded" },
+  { shared = "until", role = "bound", value = "time", repeatable = false, exception = "Instant-precision upper bound (exclusive for instants/relative/now, whole UTC day for YYYY-MM-DD) on the selected task timestamp; accepts YYYY-MM-DD, explicit-offset RFC3339 (0-9 fractional digits), positive <n>h/<n>d/<n>w back from invocation now, now, or unbounded" },
+  { names = ["--date-field"], value = "enum", values = ["created", "updated", "completed", "closed"], exception = "Defaults to updated when --since or --until is active; requires an active --since or --until bound; --parked, --pending, and --deferred reject completed and closed" },
   { names = ["--size"], value = "enum", values = ["xs", "s", "m", "l", "xl", "none"], repeatable = true },
   { names = ["--complexity"], value = "enum", values = ["low", "mid", "high", "none"], repeatable = true },
   { names = ["--process"], value = "enum", values = ["direct", "planned", "none"], repeatable = true },
   { names = ["--origin"], value = "enum", values = ["user", "agent", "mixed", "none"], repeatable = true },
   { shared = "tag", role = "filter", value = "string", repeatable = true, exception = "repeats narrow: a task must carry every tag given (all-of), kept from before the vocabulary so existing callers keep their meaning; see tasks docs/user-guide.md (Select work without losing context)" },
+  { names = ["--exclude-tag"], value = "string", repeatable = true, exception = "Exclude tasks carrying any named tag" },
   { names = ["--need"], value = "string", repeatable = true },
   { names = ["--owner"], value = "string" },
   { names = ["--source"], value = "string" },
   { names = ["--plan"], value = "string" },
   { names = ["--ref"], value = "string" },
-  { names = ["--parent"], value = "ref" },
+  { names = ["--parent"], value = "ref", exception = "Also accepts literal none to select unparented tasks" },
   { names = ["--under"], value = "ref" },
   { names = ["--parallel"], value = "none" },
   { names = ["--needs-review"], value = "none" },
@@ -563,6 +605,7 @@ options = [
   { names = ["--actions"], value = "none" },
   { shared = "sort", role = "select", value = "enum", values = ["priority", "updated", "created"], default = "priority" },
   { shared = "reverse", value = "none" },
+  { names = ["--by-project"], value = "none" },
   { names = ["--parked"], value = "none" },
   { names = ["--waiting-on"], value = "enum", values = ["agent", "user"] },
   { names = ["--periodic"], value = "none" },
@@ -581,17 +624,22 @@ options = [
   { names = ["--word"], value = "none" },
   { shared = "status", role = "filter", value = "enum", values = ["idea", "todo", "doing", "blocked", "shelved", "done", "dropped", "moved"], repeatable = true },
   { names = ["--priority", "-p"], value = "enum", values = ["0", "1", "2", "3", "4"], repeatable = true },
+  { names = ["--min-priority"], value = "enum", values = ["0", "1", "2", "3", "4"] },
+  { shared = "since", role = "bound", value = "time", repeatable = false, exception = "Instant-precision lower bound (inclusive) on the selected task timestamp; accepts YYYY-MM-DD, explicit-offset RFC3339 (0-9 fractional digits), positive <n>h/<n>d/<n>w back from invocation now, now, or unbounded" },
+  { shared = "until", role = "bound", value = "time", repeatable = false, exception = "Instant-precision upper bound (exclusive for instants/relative/now, whole UTC day for YYYY-MM-DD) on the selected task timestamp; accepts YYYY-MM-DD, explicit-offset RFC3339 (0-9 fractional digits), positive <n>h/<n>d/<n>w back from invocation now, now, or unbounded" },
+  { names = ["--date-field"], value = "enum", values = ["created", "updated", "completed", "closed"], exception = "Defaults to updated when --since or --until is active; requires an active --since or --until bound; --parked, --pending, and --deferred reject completed and closed" },
   { names = ["--size"], value = "enum", values = ["xs", "s", "m", "l", "xl", "none"], repeatable = true },
   { names = ["--complexity"], value = "enum", values = ["low", "mid", "high", "none"], repeatable = true },
   { names = ["--process"], value = "enum", values = ["direct", "planned", "none"], repeatable = true },
   { names = ["--origin"], value = "enum", values = ["user", "agent", "mixed", "none"], repeatable = true },
   { shared = "tag", role = "filter", value = "string", repeatable = true, exception = "repeats narrow: a task must carry every tag given (all-of), kept from before the vocabulary so existing callers keep their meaning; see tasks docs/user-guide.md (Select work without losing context)" },
+  { names = ["--exclude-tag"], value = "string", repeatable = true, exception = "Exclude tasks carrying any named tag" },
   { names = ["--need"], value = "string", repeatable = true },
   { names = ["--owner"], value = "string" },
   { names = ["--source"], value = "string" },
   { names = ["--plan"], value = "string" },
   { names = ["--ref"], value = "string" },
-  { names = ["--parent"], value = "ref" },
+  { names = ["--parent"], value = "ref", exception = "Also accepts literal none to select unparented tasks" },
   { names = ["--under"], value = "ref" },
   { names = ["--parallel"], value = "none" },
   { names = ["--needs-review"], value = "none" },
@@ -599,6 +647,7 @@ options = [
   { names = ["--actions"], value = "none" },
   { shared = "sort", role = "select", value = "enum", values = ["priority", "updated", "created"], default = "priority" },
   { shared = "reverse", value = "none" },
+  { names = ["--by-project"], value = "none" },
   { names = ["--parked"], value = "none" },
   { names = ["--waiting-on"], value = "enum", values = ["agent", "user"] },
   { names = ["--periodic"], value = "none" },
@@ -615,15 +664,20 @@ path = ["ready"]
 summary = "Actionable tasks: todo or due recurrences with all dependencies closed"
 options = [
   { names = ["--priority", "-p"], value = "enum", values = ["0", "1", "2", "3", "4"], repeatable = true },
+  { names = ["--min-priority"], value = "enum", values = ["0", "1", "2", "3", "4"] },
+  { shared = "since", role = "bound", value = "time", repeatable = false, exception = "Instant-precision lower bound (inclusive) on the selected task timestamp; accepts YYYY-MM-DD, explicit-offset RFC3339 (0-9 fractional digits), positive <n>h/<n>d/<n>w back from invocation now, now, or unbounded" },
+  { shared = "until", role = "bound", value = "time", repeatable = false, exception = "Instant-precision upper bound (exclusive for instants/relative/now, whole UTC day for YYYY-MM-DD) on the selected task timestamp; accepts YYYY-MM-DD, explicit-offset RFC3339 (0-9 fractional digits), positive <n>h/<n>d/<n>w back from invocation now, now, or unbounded" },
+  { names = ["--date-field"], value = "enum", values = ["created", "updated", "completed", "closed"], exception = "Defaults to updated when --since or --until is active; requires an active --since or --until bound; evaluates within ready's existing actionable pool without widening" },
   { names = ["--size"], value = "enum", values = ["xs", "s", "m", "l", "xl", "none"], repeatable = true },
   { names = ["--complexity"], value = "enum", values = ["low", "mid", "high", "none"], repeatable = true },
   { names = ["--process"], value = "enum", values = ["direct", "planned", "none"], repeatable = true },
   { names = ["--origin"], value = "enum", values = ["user", "agent", "mixed", "none"], repeatable = true },
   { shared = "tag", role = "filter", value = "string", repeatable = true, exception = "repeats narrow: a task must carry every tag given (all-of), kept from before the vocabulary so existing callers keep their meaning; see tasks docs/user-guide.md (Select work without losing context)" },
+  { names = ["--exclude-tag"], value = "string", repeatable = true, exception = "Exclude tasks carrying any named tag" },
   { names = ["--need"], value = "string", repeatable = true },
   { names = ["--owner"], value = "string" },
   { names = ["--source"], value = "string" },
-  { names = ["--parent"], value = "ref" },
+  { names = ["--parent"], value = "ref", exception = "Also accepts literal none to select unparented tasks" },
   { names = ["--under"], value = "ref" },
   { names = ["--parallel"], value = "none" },
   { names = ["--needs-review"], value = "none" },
@@ -715,7 +769,7 @@ options = [
   { names = ["--reviewed"], value = "none" },
   { names = ["--awaiting-user"], value = "none" },
   { names = ["--every"], value = "age", role = "set" },
-  { names = ["--defer"], value = "when", role = "set" },
+  { names = ["--defer"], value = "when", role = "set", exception = "Future UTC calendar date: YYYY-MM-DD or positive <n>d/<n>w added forward from UTC today (strictly after today)" },
   { shared = "tag", role = "set", value = "string", repeatable = true },
   { names = ["--need"], value = "string", repeatable = true },
   { names = ["--depends"], value = "ref", repeatable = true },
@@ -844,7 +898,8 @@ options = [
   { names = ["--waiting-on"], value = "enum", values = ["agent", "user"], default = "agent" },
   { names = ["--reason"], value = "enum", values = ["review", "decision", "approval", "environment", "dependency", "session", "capability", "quiet"] },
   { names = ["--complexity"], value = "enum", values = ["low", "mid", "high"] },
-  { names = ["--needs"], value = "enum", values = ["idle", "headless"] },
+  { names = ["--require"], value = "string", repeatable = true },
+  { names = ["--pin"], value = "string", repeatable = true },
   { names = ["--minutes"], value = "int" },
   { names = ["--decision"], value = "string" },
   { names = ["--decision-kind"], value = "enum", values = ["drop", "suggestion", "question", "approval"] },
@@ -856,6 +911,7 @@ options = [
   { names = ["--artifact-sha256"], value = "string" },
   { shared = "by", role = "set", value = "string", repeatable = false },
   { names = ["--source"], value = "string" },
+  { names = ["--on-decision"], value = "string" },
 ]
 
 [[cli.tasks.commands]]
@@ -870,6 +926,22 @@ options = [
 path = ["drop"]
 summary = "Close a task as dropped"
 args = [{ name = "id", value = "ref", required = true }, { name = "message", value = "string", required = false }]
+
+[[cli.tasks.commands]]
+path = ["decay"]
+summary = "Report open tasks past their lifetime with no attention, and decay them with --apply"
+options = [
+  { shared = "project", role = "select", value = "string", repeatable = false },
+  { shared = "all_projects", value = "none" },
+  { names = ["--group"], value = "string" },
+  { names = ["--lifetime"], value = "string", repeatable = true },
+  { names = ["--apply"], value = "none" },
+]
+
+[[cli.tasks.commands]]
+path = ["revive"]
+summary = "Restore decayed tasks to the status they decayed from"
+args = [{ name = "ids", value = "ref", required = true, variadic = true }]
 
 [[cli.tasks.commands]]
 path = ["release"]
@@ -894,7 +966,7 @@ path = ["shelve"]
 summary = "Shelve open work with a required wake condition and review checkpoint, keeping it visible in lists"
 args = [{ name = "id", value = "ref", required = true }, { name = "wake", value = "string", required = true }]
 options = [
-  { names = ["--defer"], value = "when", role = "set", required = true },
+  { names = ["--defer"], value = "when", role = "set", required = true, exception = "Future UTC calendar date: YYYY-MM-DD or positive <n>d/<n>w added forward from UTC today (strictly after today)" },
   { names = ["--wake-on"], value = "ref", repeatable = true },
 ]
 
@@ -993,6 +1065,7 @@ options = [
   { names = ["--category"], value = "enum", values = ["friction", "gap", "idea", "positive"], required = true },
   { names = ["--body", "-b"], value = "string" },
   { names = ["--tldr"], value = "string" },
+  { names = ["--long-title"], value = "string" },
   { names = ["--recur"], value = "ref" },
   { names = ["--new"], value = "none" },
   { names = ["--origin"], value = "enum", values = ["user", "agent", "mixed"] },
@@ -1007,6 +1080,13 @@ options = [
   { shared = "all", value = "none" },
   { names = ["--deps"], value = "none", exception = "Requires a root id; follow children and prerequisites across projects" },
   { names = ["--frontier"], value = "none", exception = "Requires a root id and --deps; conflicts with --all" },
+  { shared = "status", role = "filter", value = "enum", values = ["idea", "todo", "doing", "blocked", "shelved", "done", "dropped", "moved"], repeatable = true },
+  { names = ["--priority", "-p"], value = "enum", values = ["0", "1", "2", "3", "4"], repeatable = true },
+  { names = ["--min-priority"], value = "enum", values = ["0", "1", "2", "3", "4"] },
+  { names = ["--exclude-tag"], value = "string", repeatable = true, exception = "Exclude tasks carrying any named tag; conflicts with --deps and --frontier" },
+  { shared = "since", role = "bound", value = "time", repeatable = false, exception = "Instant-precision lower bound (inclusive) on the selected task timestamp; accepts YYYY-MM-DD, explicit-offset RFC3339 (0-9 fractional digits), positive <n>h/<n>d/<n>w back from invocation now, now, or unbounded; conflicts with --deps and --frontier" },
+  { shared = "until", role = "bound", value = "time", repeatable = false, exception = "Instant-precision upper bound (exclusive for instants/relative/now, whole UTC day for YYYY-MM-DD) on the selected task timestamp; accepts YYYY-MM-DD, explicit-offset RFC3339 (0-9 fractional digits), positive <n>h/<n>d/<n>w back from invocation now, now, or unbounded; conflicts with --deps and --frontier" },
+  { names = ["--date-field"], value = "enum", values = ["created", "updated", "completed", "closed"], exception = "Defaults to updated when --since or --until is active; requires an active --since or --until bound; conflicts with --deps and --frontier" },
   { shared = "project", role = "select", value = "string", repeatable = false },
   { shared = "all_projects", value = "none" },
   { names = ["--group"], value = "string" },
@@ -1031,6 +1111,11 @@ options = [
   { shared = "project", role = "select", value = "string", repeatable = false },
   { shared = "all_projects", value = "none" },
   { names = ["--group"], value = "string" },
+  { names = ["--overnight"], value = "none" },
+  { names = ["--require"], value = "string", repeatable = true },
+  { names = ["--host"], value = "string" },
+  { names = ["--stale"], value = "none" },
+  { names = ["--valid-only"], value = "none" },
 ]
 
 [[cli.tasks.commands]]
@@ -1248,8 +1333,9 @@ path = ["index"]
 summary = "index local harness transcripts"
 options = [
   { names = ["--full"], value = "none" },
+  { names = ["--restamp-budget"], value = "string" },
   { names = ["--replay"], value = "path", arity = "2", repeatable = true },
-  { shared = "harness", role = "filter", value = "enum", values = ["claude-code", "codex", "agy"], repeatable = false },
+  { shared = "harness", role = "filter", value = "enum", values = ["claude-code", "codex", "agy", "pi"], repeatable = false },
   { shared = "project", role = "select", value = "string", repeatable = false },
 ]
 
@@ -1259,11 +1345,11 @@ summary = "snapshot static harness context"
 
 [[cli.obs.commands]]
 path = ["report"]
-summary = "query context, growth, cache, calibration, skills, cost, quiet, hooks, tests, recurrences, doc_findings, long_doing, profile, usage-trend, trace or lore-context"
-args = [{ name = "view", value = "enum", values = ["context", "growth", "cache", "calibration", "skills", "cost", "quiet", "hooks", "tests", "recurrences", "doc_findings", "long_doing", "profile", "usage-trend", "trace", "lore-context"], required = true }]
+summary = "query context, growth, cache, calibration, skills, cost, quiet, hooks, tests, failures, recurrences, revisits, doc_findings, long_doing, profile, usage-trend, trace or lore-context"
+args = [{ name = "view", value = "enum", values = ["context", "growth", "cache", "calibration", "skills", "cost", "quiet", "hooks", "tests", "failures", "recurrences", "revisits", "doc_findings", "long_doing", "profile", "usage-trend", "trace", "lore-context"], required = true }]
 options = [
   { shared = "project", role = "select", value = "string", repeatable = false },
-  { shared = "harness", role = "filter", value = "enum", values = ["claude-code", "codex", "agy"], repeatable = false },
+  { shared = "harness", role = "filter", value = "enum", values = ["claude-code", "codex", "agy", "pi"], repeatable = false },
   { shared = "since", role = "bound", value = "when", repeatable = false },
   { shared = "until", role = "bound", value = "when", repeatable = false },
   { names = ["--task"], value = "string" },
@@ -1349,7 +1435,7 @@ options = [
 
 [[cli.obs.commands]]
 path = ["dashboard", "tasks"]
-summary = "print missed recurrences, aged doc findings and long-doing tasks"
+summary = "print missed recurrences, elapsed deferrals, aged doc findings and long-doing tasks"
 options = [
   { names = ["--out"], value = "path" },
 ]
@@ -1717,6 +1803,89 @@ options = [
   { names = ["--output-dir"], value = "path" },
 ]
 
+[[cli.lit.commands]]
+path = ["links"]
+summary = "Article-dataset links from repository records and text mining"
+options = [
+  { shared = "config", value = "path", default = "lit.toml" },
+]
+
+[[cli.lit.commands]]
+path = ["links", "fetch"]
+summary = "Snapshot the two link sources whole, with their identity"
+options = [
+  { names = ["--snapshot"], value = "string", required = true },
+]
+
+[[cli.lit.commands]]
+path = ["links", "build"]
+summary = "Build the link tables from a complete snapshot and a finalized world build"
+options = [
+  { names = ["--snapshot"], value = "string", required = true },
+  { names = ["--world"], value = "string", required = true },
+  { names = ["--date"], value = "string", required = true },
+  { names = ["--builds-dir"], value = "path", default = "builds" },
+]
+
+[[cli.lit.commands]]
+path = ["links", "check"]
+verb = "check"
+summary = "Verify a links build's manifest, hashes, columns, and derived counts"
+options = [
+  { names = ["--date"], value = "string", required = true },
+]
+
+[[cli.lit.commands]]
+path = ["links", "list"]
+verb = "list"
+summary = "List the link rows matching accessions or article identifiers"
+options = [
+  { names = ["--date"], value = "string", required = true },
+  { names = ["--accession"], value = "string", repeatable = true },
+  { names = ["--pmid"], value = "string", repeatable = true },
+  { names = ["--pmcid"], value = "string", repeatable = true },
+  { names = ["--doi"], value = "string", repeatable = true },
+]
+
+[[cli.lit.commands]]
+path = ["links", "describe"]
+summary = "Print the links report, with the rule measurement when labels are given"
+options = [
+  { names = ["--date"], value = "string", required = true },
+  { names = ["--labels"], value = "path" },
+]
+
+# ---- packs
+
+[[cli.packs.commands]]
+path = ["refs"]
+summary = "Copy and check the source files builds read"
+
+[[cli.packs.commands]]
+path = ["refs", "add"]
+verb = "add"
+summary = "Copy the files a build's manifest lists into the root and index them"
+args = [
+  { name = "pack", value = "string", required = true },
+  { name = "build", value = "string", required = true },
+  { name = "manifest", value = "path", required = true },
+]
+options = [
+  { names = ["--root"], value = "path", exception = "effective default $WORK_ROOT/packs/references; mirrored by PACKS_REFERENCE_ROOT" },
+]
+
+[[cli.packs.commands]]
+path = ["refs", "check"]
+verb = "check"
+summary = "Check stored copies against the index and builds' read lists"
+args = [
+  { name = "pack", value = "string", required = false },
+  { name = "build", value = "string", required = false },
+]
+options = [
+  { names = ["--root"], value = "path", exception = "effective default $WORK_ROOT/packs/references; mirrored by PACKS_REFERENCE_ROOT" },
+]
+
 # ---- quarry
 
 [[cli.quarry.commands]]
@@ -1822,6 +1991,7 @@ args = [
 ]
 options = [
   { names = ["--samples"], value = "none" },
+  { names = ["--sample-rows"], value = "none" },
 ]
 
 [[cli.quarry.commands]]
@@ -1969,6 +2139,7 @@ options = [
   { names = ["--attempts"], value = "int" },
   { names = ["--min-interval-ms"], value = "int" },
   { names = ["--backoff-ms"], value = "int" },
+  { names = ["--max-in-flight"], value = "int" },
 ]
 
 [[cli.science.commands]]
@@ -2207,6 +2378,7 @@ path = ["reservation-statement"]
 summary = "Check a reservation chain's checked-in statement against its current records and the exposure they have not considered"
 options = [
   { shared = "color", value = "enum", values = ["auto", "always", "never"] },
+  { names = ["--detached"], value = "none" },
   { shared = "config", value = "path" },
   { names = ["--invocation-id"], value = "string" },
   { names = ["--continue"], value = "string" },
@@ -2284,6 +2456,16 @@ options = [
   { shared = "config", value = "path" },
   { names = ["--run"], value = "string" },
   { names = ["--dataset"], value = "string" },
+  { names = ["--to"], value = "path", required = true },
+]
+
+[[cli.science.commands]]
+path = ["export-dataset"]
+summary = "Export one held dataset tree to a new local directory"
+options = [
+  { shared = "color", value = "enum", values = ["auto", "always", "never"] },
+  { shared = "config", value = "path" },
+  { names = ["--dataset"], value = "string", required = true },
   { names = ["--to"], value = "path", required = true },
 ]
 
@@ -3155,8 +3337,8 @@ path = ["journal"]
 summary = "Show thoughts grouped by capture day"
 args = [{ name = "date", value = "string", required = false }]
 options = [
-  { shared = "since", role = "bound", value = "when", repeatable = false },
-  { shared = "until", role = "bound", value = "when", repeatable = false },
+  { shared = "since", role = "bound", value = "when", repeatable = false, exception = "Literal YYYY-MM-DD capture day only; requires both --since and --until together, defaults to today when omitted" },
+  { shared = "until", role = "bound", value = "when", repeatable = false, exception = "Literal YYYY-MM-DD capture day only; requires both --since and --until together, defaults to today when omitted" },
   { shared = "all", value = "none" },
   { names = ["--archived"], value = "none" },
 ]
@@ -3680,6 +3862,15 @@ summary = "Show this project's familiar identity"
 args = [{ name = "path", value = "path", required = false }]
 
 [[cli.familiar.commands]]
+path = ["identity-feed"]
+protocol = "identity feed: stdout is one schema-1 JSON document in any mode"
+summary = "List agent identities or show one agent's portrait"
+options = [
+  { names = ["--agent"], value = "string" },
+  { names = ["--tone"], value = "enum", values = ["dark", "light"] },
+]
+
+[[cli.familiar.commands]]
 path = ["projects"]
 summary = "Show every project's familiar: family, theme and member"
 args = [{ name = "dir", value = "path", required = false, variadic = true }]
@@ -3970,6 +4161,70 @@ args = [{ name = "id", value = "string", required = true }]
 options = [{ names = ["--reason"], value = "enum", values = ["user", "asker"] }]
 
 [[cli.relay.commands]]
+path = ["broadcast"]
+summary = "Send and reconcile local broadcasts"
+output = "none"
+
+[[cli.relay.commands]]
+path = ["broadcast", "open"]
+summary = "Issue a broadcast from a proposal file"
+output = "json"
+args = [{ name = "id", value = "string", required = true }]
+options = [{ names = ["--file"], value = "path", required = true }]
+
+[[cli.relay.commands]]
+path = ["broadcast", "lookup"]
+summary = "Find broadcasts awaiting receipt by this session"
+output = "json"
+
+[[cli.relay.commands]]
+path = ["broadcast", "read"]
+summary = "Read a broadcast addressed to this session"
+output = "json"
+args = [{ name = "id", value = "string", required = true }]
+
+[[cli.relay.commands]]
+path = ["broadcast", "received"]
+summary = "Acknowledge receipt of a broadcast"
+output = "json"
+args = [{ name = "id", value = "string", required = true }]
+options = [{ names = ["--revision"], value = "int", required = true }, { names = ["--operation-id"], value = "string" }]
+
+[[cli.relay.commands]]
+path = ["broadcast", "accept"]
+summary = "Accept a writer hold after receipt"
+output = "json"
+args = [{ name = "id", value = "string", required = true }]
+options = [{ names = ["--revision"], value = "int", required = true }, { names = ["--operation-id"], value = "string" }, { names = ["--receipt-id"], value = "string", required = true }]
+
+[[cli.relay.commands]]
+path = ["broadcast", "decline"]
+summary = "Decline a writer hold after receipt"
+output = "json"
+args = [{ name = "id", value = "string", required = true }]
+options = [{ names = ["--revision"], value = "int", required = true }, { names = ["--operation-id"], value = "string" }, { names = ["--receipt-id"], value = "string", required = true }, { names = ["--reason"], value = "string", required = true }]
+
+[[cli.relay.commands]]
+path = ["broadcast", "status"]
+summary = "Inspect broadcast progress and coverage"
+output = "json"
+args = [{ name = "id", value = "string", required = true }]
+
+[[cli.relay.commands]]
+path = ["broadcast", "check"]
+summary = "Ask HQ to verify a writer hold row"
+output = "json"
+args = [{ name = "id", value = "string", required = true }]
+options = [{ names = ["--revision"], value = "int", required = true }, { names = ["--operation-id"], value = "string" }, { names = ["--recipient"], value = "path" }]
+
+[[cli.relay.commands]]
+path = ["broadcast", "close"]
+summary = "Withdraw a notice or request release of a writer hold"
+output = "json"
+args = [{ name = "id", value = "string", required = true }]
+options = [{ names = ["--revision"], value = "int", required = true }, { names = ["--operation-id"], value = "string" }]
+
+[[cli.relay.commands]]
 path = ["quiet-host"]
 summary = "Manage quiet-host holds"
 output = "none"
@@ -4117,6 +4372,7 @@ args = [{ name = "verb", value = "enum", values = ["status", "withdraw", "take"]
 path = ["addressed", "stop"]
 summary = "Present queued addressed questions at an eligible Claude Code Stop"
 protocol = "relay guard: stdout is the reply"
+options = [{ names = ["--include-broadcasts"], value = "none" }]
 
 [[cli.relay.commands]]
 path = ["peer"]

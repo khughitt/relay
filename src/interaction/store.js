@@ -1,4 +1,5 @@
 // @ts-check
+import { holdTerminal } from './hold.js';
 import { relayError, ensurePrivateDir, checkPrivate } from './support.js';
 import * as fs from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -125,8 +126,10 @@ function makeStore(p, entries, start, io) {
   let allocated = start, committed = start;
   // Hook lookup runs before every competing start. An idle host needs no scan of
   // retained questions, notices or past holds.
-  const activeHolds = new Map([...entries.values()].filter((entry) => entry.kind === 'hold' && entry.state === 'active')
-    .map((entry) => [entry.id, /** @type {import('../types.js').HoldEntry} */ (entry)]));
+  /** @param {import('../types.js').StoredEntry} entry @returns {entry is (import('../types.js').HoldEntry|import('../types.js').StrongHoldEntry) & {seq:number}} */
+  const blocks = (entry) => entry.kind === 'hold' && entry.purpose !== 'information'
+    && (entry.purpose === 'quiet-host' ? entry.state === 'active' : !holdTerminal(entry));
+  const blocking = new Map([...entries.values()].filter(blocks).map((entry) => [entry.id, entry]));
   // Quiet-host verdicts count every open launch; like holds, keep them indexed.
   const openLaunches = new Map([...entries.values()].filter((entry) => entry.kind === 'launch' && entry.state === 'open')
     .map((entry) => [entry.id, /** @type {import('../types.js').LaunchEntry} */ (entry)]));
@@ -139,10 +142,8 @@ function makeStore(p, entries, start, io) {
     await writeDurable(p.seqPath, `${seq}\n`, { io });
     await writeDurable(join(p.entriesDir, `${stamped.id}.json`), `${JSON.stringify(stamped)}\n`, { io });
     entries.set(stamped.id, stamped);
-    if (stamped.kind === 'hold') {
-      if (stamped.state === 'active') activeHolds.set(stamped.id, stamped);
-      else activeHolds.delete(stamped.id);
-    }
+    if (blocks(stamped)) blocking.set(stamped.id, stamped);
+    else blocking.delete(stamped.id);
     if (stamped.kind === 'launch') {
       if (stamped.state === 'open') openLaunches.set(stamped.id, stamped);
       else openLaunches.delete(stamped.id);
@@ -153,7 +154,8 @@ function makeStore(p, entries, start, io) {
   return {
     /** @param {string} id */
     get: (id) => entries.get(id) ?? null,
-    activeHolds: () => [...activeHolds.values()],
+    activeHolds: () => [...blocking.values()].filter((entry) => entry.purpose === 'quiet-host'),
+    blockingHolds: () => [...blocking.values()],
     openLaunches: () => [...openLaunches.values()].sort((a, b) => a.enteredAt - b.enteredAt),
     all: () => [...entries.values()].sort((a, b) => a.seq - b.seq),
     seq: () => committed,

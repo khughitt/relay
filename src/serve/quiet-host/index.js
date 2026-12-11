@@ -14,7 +14,7 @@ import { createLaunches } from './launches.js';
 /** @typedef {import('../../types.js').AddressedActor} Actor */
 /** @typedef {import('./verifier.js').Request} Request */
 /** @typedef {{host:string, verify:import('./verifier.js').Verify, readRegistry:(timing:import('../../types.js').Deadline)=>Promise<import('../../types.js').Snapshot|null>}} QuietHostOptions */
-/** @typedef {{store:Pick<Awaited<ReturnType<typeof import('../../interaction/store.js').loadStore>>['store'],'get'|'activeHolds'|'openLaunches'>,
+/** @typedef {{store:Pick<Awaited<ReturnType<typeof import('../../interaction/store.js').loadStore>>['store'],'get'|'activeHolds'|'blockingHolds'|'openLaunches'>,
  * serial:<T>(fn:(now:number)=>T|Promise<T>)=>Promise<T>,
  * current:(id:string,now:number,visible:(entry:import('../../types.js').Entry|null)=>boolean)=>Promise<import('../../types.js').Entry|null>,
  * commit:(result:import('../../types.js').Result)=>Promise<{entry:import('../../types.js').Entry,error:import('../../types.js').Refusal|null}>,
@@ -44,8 +44,8 @@ export function createQuietHost({ store, serial, current, commit, subscribe, pro
   };
   /** @param {string} id @param {number} now */
   async function get(id, now) {
-    const entry = await current(id, now, (e) => e?.kind === 'hold');
-    if (entry?.kind !== 'hold') throw relayError('NOT_FOUND', 'no such quiet-host request');
+    const entry = await current(id, now, (e) => e?.kind === 'hold' && e.purpose === 'quiet-host');
+    if (entry?.kind !== 'hold' || entry.purpose !== 'quiet-host') throw relayError('NOT_FOUND', 'no such quiet-host request');
     return entry;
   }
   /** @param {Hold} entry */
@@ -62,8 +62,8 @@ export function createQuietHost({ store, serial, current, commit, subscribe, pro
   /** @param {number} now */
   async function touchHolds(now) {
     for (const hold of store.activeHolds()) {
-      const entry = await current(hold.id, now, (e) => e?.kind === 'hold');
-      if (entry?.kind === 'hold' && entry.state === 'active') await save(updateHold(entry, now, 'launches', {}));
+      const entry = await current(hold.id, now, (e) => e?.kind === 'hold' && e.purpose === 'quiet-host');
+      if (entry?.kind === 'hold' && entry.purpose === 'quiet-host' && entry.state === 'active') await save(updateHold(entry, now, 'launches', {}));
     }
   }
   const launches = createLaunches({ store, serial, commit, processOps, touchHolds });
@@ -101,7 +101,7 @@ export function createQuietHost({ store, serial, current, commit, subscribe, pro
   const recoveredAt = clock();
   const verdicts = new Map(store.activeHolds().map((hold) => [hold.id, { verdict: verdict(hold, store.openLaunches()), since: recoveredAt }]));
   subscribe((event) => {
-    if (event.type !== 'entry' || event.entry.kind !== 'hold') return;
+    if (event.type !== 'entry' || event.entry.kind !== 'hold' || event.entry.purpose !== 'quiet-host') return;
     const hold = event.entry;
     if (hold.close) { verdicts.delete(hold.id); return; }
     const state = verdict(hold, store.openLaunches());
@@ -127,9 +127,18 @@ export function createQuietHost({ store, serial, current, commit, subscribe, pro
   function overlap(hold, row) {
     if (!row.process) return null;
     const member = { agentId: row.agentId, process: row.process };
-    return store.activeHolds().find((other) => other.id !== hold.id && other.expiresAt > clock()
-      && other.rows.some((candidate) => matches(candidate, member) && candidate.live !== 'gone'
-        && !exempted(other, member, candidate)))?.id ?? null;
+    return store.blockingHolds().find((other) => {
+      if (other.id === hold.id || other.host !== hold.host) return false;
+      if (other.purpose === 'quiet-host') {
+        return other.expiresAt > clock() && other.rows.some((candidate) => matches(candidate, member)
+          && candidate.live !== 'gone' && !exempted(other, member, candidate));
+      }
+      if (isDeepStrictEqual(other.exemption?.member, member)) return false;
+      const exact = other.rows.find((candidate) => candidate.agentId === member.agentId
+        && isDeepStrictEqual(candidate.process, member.process));
+      return exact ? exact.released === null : other.state === 'active' || other.overflow || other.inventoryUnavailable
+        || other.rows.some((candidate) => candidate.agentId === member.agentId && candidate.process === null);
+    })?.id ?? null;
   }
   /** @param {Hold} hold @param {Actor} actor */
   function view(hold, actor) {
@@ -339,7 +348,7 @@ export function createQuietHost({ store, serial, current, commit, subscribe, pro
       const registration = await serial(async (now) => {
         const latest = await get(id, now);
         const dispose = subscribe((event) => {
-          if (event.type !== 'entry' || event.entry.kind !== 'hold' || event.entry.id !== id) return;
+          if (event.type !== 'entry' || event.entry.kind !== 'hold' || event.entry.purpose !== 'quiet-host' || event.entry.id !== id) return;
           const entry = event.entry;
           delivery = delivery.then(async () => {
             if (!active) return;
@@ -396,7 +405,7 @@ export function createQuietHost({ store, serial, current, commit, subscribe, pro
       const exemption = holdExemption(input.exemption);
       const p = { deadline, expiresAt, exemption };
       const seen = await serial(() => store.get(id));
-      if (seen?.kind === 'hold') return replayOpen(seen, p);
+      if (seen?.kind === 'hold' && seen.purpose === 'quiet-host') return replayOpen(seen, p);
       if (seen) fail('ID_CONFLICT', 'request ID already used by the inbox');
       if (deadline < clock() || expiresAt < deadline || expiresAt <= clock()) fail('INVALID_INPUT', 'quiet-host deadline and expiry must be in order and in the future');
       await authorize(frame('authorize', id, 0, { operationId: id, issuer: actor, ...p, releaser: exemption?.releaser ? exemption.member : null }));
@@ -409,7 +418,7 @@ export function createQuietHost({ store, serial, current, commit, subscribe, pro
       await launches.refresh();
       return serial(async (now) => {
         const prior = store.get(id);
-        if (prior?.kind === 'hold') return replayOpen(prior, p);
+        if (prior?.kind === 'hold' && prior.purpose === 'quiet-host') return replayOpen(prior, p);
         if (prior) fail('ID_CONFLICT', 'request ID already used by the inbox');
         if (now >= expiresAt) fail('STALE_HOLD', 'authorization completed after expiry');
         const entry = makeHold({ id, host, openedAt: now, ...p,

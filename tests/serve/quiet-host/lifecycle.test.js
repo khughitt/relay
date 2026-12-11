@@ -88,3 +88,11 @@ test('a real hung verifier times out while another socket can still write', asyn
     assert.equal((await pending).error.code, 'VERIFIER_UNAVAILABLE');
   } finally { a.close(); b.close(); await server.close(); }
 });
+
+test('broadcast admission is independent of the quiet-host verifier and defaults off', () => {
+  const env = { RELAY_HOLD_VERIFIER: '/fixture/hq' };
+  assert.equal(serveConfig(env).broadcastAdmission, false);
+  assert.equal(serveConfig({ ...env, RELAY_BROADCAST_ADMISSION: '0' }).broadcastAdmission, false);
+  assert.equal(serveConfig({ RELAY_BROADCAST_ADMISSION: '1' }).broadcastAdmission, true);
+  assert.throws(() => serveConfig({ ...env, RELAY_BROADCAST_ADMISSION: 'true' }), { code: 'INVALID_CONFIG' });
+});

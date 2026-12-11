@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { tempState } from '../../fixtures/relay-state.js';
 import { addressedRegistry, HANDLE, OTHER_HANDLE, NOW } from '../../fixtures/interaction.js';
+import { loadStore } from '../../../src/interaction/store.js';
+import { closeBroadcast } from '../../../src/interaction/hold.js';
+import { broadcast, writerRow } from '../../fixtures/writer-hold/entry.js';
 import { openInbox } from '../../../src/serve/inbox.js';
 
 const actor = { kind: 'local-user' };
@@ -230,6 +233,26 @@ test('a worker contained by an obligated root is still withheld by an overlappin
   assert.deepEqual(obligations.map((o) => o.id), [two.id]);
   const release = await api.status({ id: one.id, actor });
   assert.equal(release.rows[1].withheld, two.id);
+});
+
+test('quiet release sees a closed strong hold through restart and ignores informational notices', async (t) => {
+  const { stateDir } = await tempState(t);
+  const { store } = await loadStore(stateDir);
+  const options = {stateDir, clock:()=>NOW+120, expectAnswers:()=>({}),
+    processOps:{probe:()=>({status:'alive'})}, quietHost:{host:HANDLE.host,
+      readRegistry:async()=>({generation:'fixture',revision:1,agents:addressedRegistry(member)}),
+      verify:async ({call})=>call==='authorize'?{authorized:true}:call==='coverage'?{coverage:[route]}:{observation:{...observation,stopped:true}}}};
+  const strong = broadcast('shared-subsystem', {rows:[writerRow(member)]});
+  const closed = closeBroadcast(strong,actor,1,randomUUID(),NOW+110).entry;
+  await store.put(closed);
+  await store.put(broadcast('information',{rows:[writerRow(member)],deadline:NOW+400}));
+  const {inbox} = await openInbox(options);
+  const quiet = {...proposal(),deadline:NOW+160,expiresAt:NOW+200};
+  await inbox.quietHost.open(quiet);
+  await inbox.quietHost.status({id:quiet.id,actor,verified:true});
+  await inbox.quietHost.close({id:quiet.id,actor,operationId:randomUUID()});
+  const status = await inbox.quietHost.status({id:quiet.id,actor});
+  assert.equal(status.rows[0].withheld,strong.id);
 });
 
 test('verdict counts open launches: a running launch is busy, unknown launcher liveness caps the verdict', async () => {

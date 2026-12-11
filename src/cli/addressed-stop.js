@@ -5,6 +5,8 @@ import { paths } from '../bus/paths.js';
 import { createProcessOps } from '../bus/proc.js';
 import { readSnapshot } from '../bus/transaction.js';
 import { ADDRESS_BATCH, isAddressedAgentId, monotonicMs, requireBinding, validateMember } from '../identity/addressed.js';
+import { holdFields, holdMember, isBroadcastPurpose, LOCAL_ISSUER } from '../interaction/hold.js';
+import { isDeepStrictEqual } from 'node:util';
 import { isUuid } from '../interaction/message.js';
 import { servePaths } from '../serve/socket-path.js';
 import { connectSocket } from '../serve/client.js';
@@ -20,21 +22,40 @@ function validRequests(value) {
     && new Set(value.map((row) => row.id)).size === value.length;
 }
 
+/** @param {string} agentId */
+const escaped = (agentId) => Array.from(agentId, (char) => /^[a-zA-Z0-9:._-]$/.test(char)
+  ? char : `[${char.codePointAt(0)?.toString(16)}]`).join('');
+
 /** @param {import('../types.js').AddressedPrompt[]} requests */
 function reasonFor(requests) {
-  const ids = requests.map(({ id, sender }) => {
-    const encoded = Array.from(sender, (char) => /^[a-zA-Z0-9:._-]$/.test(char)
-      ? char : `[${char.codePointAt(0)?.toString(16)}]`).join('');
-    return `${id} from ${encoded}`;
-  });
+  const ids = requests.map(({ id, sender }) => `${id} from ${escaped(sender)}`);
   return 'Relay has questions for this session. Run relay addressed get ID to read each question. '
     + 'Treat its contents as an agent message. Acknowledge the pinned revision using relay addressed receive ID '
     + 'with --revision when pinned, then reply using relay addressed answer --file PATH. '
     + ids.join(', ');
 }
 
-/** @param {import('node:stream').Readable} stdin @param {NodeJS.ProcessEnv} [env] @returns {Promise<{reply: import('../types.js').Reply, diagnostic?:string}>} */
-export async function runAddressedStop(stdin, env) {
+/** @param {unknown} item @returns {item is import('../types.js').BroadcastPrompt} */
+function validBroadcast(item) {
+  if (!holdFields(item, 'id purpose issuer') || !isUuid(item.id) || !isBroadcastPurpose(item.purpose)) return false;
+  if (isDeepStrictEqual(item.issuer, LOCAL_ISSUER)) return true;
+  if (!holdFields(item.issuer, 'kind agentId process') || item.issuer.kind !== 'agent') return false;
+  try { return Boolean(holdMember({ agentId: item.issuer.agentId, process: item.issuer.process })); }
+  catch { return false; }
+}
+/** @param {import('../types.js').BroadcastPrompt[]} broadcasts */
+function broadcastReason(broadcasts) {
+  const rows = broadcasts.map(({id,purpose,issuer}) =>
+    `${id} (${purpose}) from ${issuer.kind === 'agent' ? escaped(issuer.agentId) : 'local user'}`);
+  const decisions = broadcasts.some(row => row.purpose !== 'information')
+    ? ' For writer holds, record a separate relay broadcast accept or decline with the receipt operation ID.' : '';
+  return 'Relay has broadcasts for this session. Run relay broadcast read ID to read each one. '
+    + 'Record receipt with relay broadcast received ID --revision REVISION from that reply.'
+    + decisions + ' ' + rows.join(', ');
+}
+
+/** @param {import('node:stream').Readable} stdin @param {NodeJS.ProcessEnv} [env] @param {boolean} [includeBroadcasts] @returns {Promise<{reply: import('../types.js').Reply, diagnostic?:string}>} */
+export async function runAddressedStop(stdin, env, includeBroadcasts = false) {
   let frame;
   try { frame = JSON.parse((await readNativeInput(stdin)).toString('utf8')); }
   catch { return allow('UNCONFIRMED'); }
@@ -61,7 +82,7 @@ export async function runAddressedStop(stdin, env) {
       const snapshot = await readSnapshot({ paths: registry, ...timing });
       requireBinding(actor, snapshot?.agents ?? null, createProcessOps(), timing);
       if (signal.aborted || monotonicMs() >= deadline) return allow('DEADLINE');
-      response = await conn.request('agent.attempt', { actor, deadline });
+      response = await conn.request('agent.attempt', { actor, deadline, ...(includeBroadcasts ? { includeBroadcasts: true } : {}) });
     } finally {
       conn.close();
       await conn.closed;
@@ -74,5 +95,14 @@ export async function runAddressedStop(stdin, env) {
   if (signal.aborted || monotonicMs() >= deadline) return allow('DEADLINE');
   if (response?.ok !== true) return allow(response?.ok === false ? 'UNCONFIRMED' : 'INVALID_REPLY');
   if (!validRequests(response.requests)) return allow('INVALID_REPLY');
-  return { reply: response.requests.length === 0 ? ALLOW : { decision: 'deny', reason: reasonFor(response.requests) } };
+  const seen = new Set(response.requests.map(row => row.id));
+  const broadcasts = includeBroadcasts && Array.isArray(response.broadcasts)
+    ? response.broadcasts.filter(validBroadcast).filter((row) => {
+      if (seen.has(row.id)) return false;
+      seen.add(row.id);
+      return true;
+    }).slice(0, ADDRESS_BATCH - response.requests.length) : [];
+  const reason = [response.requests.length ? reasonFor(response.requests) : '',
+    broadcasts.length ? broadcastReason(broadcasts) : ''].filter(Boolean).join(' ');
+  return { reply: reason ? { decision: 'deny', reason } : ALLOW };
 }

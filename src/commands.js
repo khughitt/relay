@@ -3,6 +3,13 @@
 // harness protocol depends on it) but takes option names, value sets, and help from here.
 import { HARNESSES } from './harnesses.js';
 
+const broadcastMutation = /** @type {import('./types.js').Flag[]} */ ([
+  { names: ['--revision'], value: 'int', required: true }, { names: ['--operation-id'], value: 'string' },
+]);
+const broadcastId = /** @type {import('./types.js').Argument[]} */ ([{ name: 'id', value: 'string', required: true }]);
+/** @param {string} verb @param {string} summary @param {import('./types.js').Flag[]} [options] @returns {import('./types.js').Command} */
+const broadcast = (verb, summary, options) => ({ path: ['broadcast',verb], summary, output: 'json',
+  ...(verb === 'lookup' ? {} : { args: broadcastId }), ...(options ? {options} : {}) });
 export const INSTALL_HARNESSES = ['claude-code', 'codex', 'opencode'];
 /** @type {import("./types.js").Command[]} */
 export const COMMANDS = [
@@ -33,6 +40,21 @@ export const COMMANDS = [
   { path: ['inbox', 'defer'], summary: 'Defer a pending question to the desktop', args: [{ name: 'id', value: 'string', required: true }] },
   { path: ['inbox', 'withdraw'], summary: 'Withdraw a pending question', args: [{ name: 'id', value: 'string', required: true }],
     options: [{ names: ['--reason'], value: 'enum', values: ['user', 'asker'] }] },
+  { path: ['broadcast'], summary: 'Send and reconcile local broadcasts', output: 'none' },
+  broadcast('open', 'Issue a broadcast from a proposal file', [{ names: ['--file'], value: 'path', required: true }]),
+  broadcast('lookup', 'Find broadcasts awaiting receipt by this session'),
+  broadcast('read', 'Read a broadcast addressed to this session'),
+  broadcast('received', 'Acknowledge receipt of a broadcast', broadcastMutation),
+  broadcast('accept', 'Accept a writer hold after receipt', [
+    ...broadcastMutation, { names: ['--receipt-id'], value: 'string', required: true },
+  ]),
+  broadcast('decline', 'Decline a writer hold after receipt', [
+    ...broadcastMutation, { names: ['--receipt-id'], value: 'string', required: true },
+    { names: ['--reason'], value: 'string', required: true },
+  ]),
+  broadcast('status', 'Inspect broadcast progress and coverage'),
+  broadcast('check', 'Ask HQ to verify a writer hold row', [...broadcastMutation, { names: ['--recipient'], value: 'path' }]),
+  broadcast('close', 'Withdraw a notice or request release of a writer hold', broadcastMutation),
   { path: ['quiet-host'], summary: 'Manage quiet-host holds', output: 'none' },
   { path: ['quiet-host', 'open'], summary: 'Open a local quiet-host hold', output: 'json',
     args: [{ name: 'id', value: 'string', required: true }],
@@ -81,7 +103,7 @@ export const COMMANDS = [
     args: [{ name: 'verb', value: 'enum', values: ['status', 'withdraw', 'take'], required: true },
       { name: 'id', value: 'string', required: true }] },
   { path: ['addressed', 'stop'], summary: 'Present queued addressed questions at an eligible Claude Code Stop',
-    protocol: 'relay guard: stdout is the reply' },
+    protocol: 'relay guard: stdout is the reply', options: [{ names: ['--include-broadcasts'], value: 'none' }] },
   { path: ['peer'], summary: 'Work with one other agent session on a task', output: 'none' },
   { path: ['peer', 'open'], summary: 'Open a run on a task as its lead', args: [{ name: 'task', value: 'string', required: true }] },
   { path: ['peer', 'join'], summary: "Join a task's run as its reviewer", args: [{ name: 'task', value: 'string', required: true }] },

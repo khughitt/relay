@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { Writable } from 'node:stream';
+import { main } from '../bin/relay.js';
 import net from "node:net";
 import { openInbox } from "../src/serve/inbox.js";
 import { serveSocket } from "../src/serve/socket.js";
@@ -185,6 +187,115 @@ test('addressed Stop uses one socket deadline and an earlier denial leaves the a
   assert.ok(!delivered.stdout.includes('PRIVATE_PROSE'));
   await inbox.addressed.receive(recipient, q.id, 'r1');
   assert.equal((await stop()).stdout, '');
+});
+
+test('the mixed subscriber keeps old replies and independently validates each broadcast', async (t) => {
+  const p = await tempPaths(t);
+  const home = join(p.stateDir, 'home');
+  await mkdir(home, {recursive:true,mode:0o700});
+  await symlink(new URL('../bin/relay.js', import.meta.url).pathname, join(p.stateDir, 'relay'));
+  const searchPath = [p.stateDir, ...TEST_SEARCH_PATH];
+  const ops = createProcessOps();
+  const member = { agentId: 'claude-code:sess', process: ops.handleOf(process.pid) };
+  const agents = addressedRegistry(member);
+  Object.assign(agents[member.agentId], { cwd: CWD, repoRoot: null, remote: null, projectKey: CWD,
+    project: 'fixture', state: 'working', updatedAt: Date.now() });
+  await writeFile(p.agentsPath, JSON.stringify({ schema:2,generation:randomUUID(),revision:1,agents }), {mode:0o600});
+  await writeSubscribers(p, [{ ...addressedStop, timeoutMs:3000, argv:[...addressedStop.argv,'--include-broadcasts'] }], {searchPath});
+  const deps = { env:{PATH:searchPath.join(':'), HOME:home, USER:'fixture', RELAY_STATE_DIR:p.stateDir,
+    GIT_CONFIG_GLOBAL:'/dev/null', GIT_CONFIG_NOSYSTEM:'1'}, apply:async()=>published };
+  const direct = { id:randomUUID(), sender:'claude-code:sender' };
+  const broadcast = { id:randomUUID(), purpose:'shared-subsystem', issuer:{kind:'local-user'} };
+  let extra = {};
+  const frames = [];
+  const server = net.createServer(conn => conn.once('data', line => {
+    const request = JSON.parse(line);
+    frames.push(request);
+    conn.end(JSON.stringify({reqId:request.reqId,ok:true,requests:[direct],...extra})+'\n');
+  }));
+  await new Promise(resolve => server.listen(join(p.stateDir,'serve.sock'), resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const stop = () => hook(p,{nativeEvent:'Stop',body:normalStop(),deps});
+  const old = JSON.parse((await stop()).stdout);
+  assert.equal(old.decision,'block');
+  assert.match(old.reason,new RegExp(direct.id));
+  assert.doesNotMatch(old.reason,/broadcast read/);
+  extra = {broadcasts:[{...broadcast,id:'invalid'},broadcast]};
+  const mixed = JSON.parse((await stop()).stdout);
+  assert.equal(mixed.decision,'block');
+  assert.match(mixed.reason,new RegExp(direct.id));
+  assert.match(mixed.reason,new RegExp(broadcast.id));
+  assert.doesNotMatch(mixed.reason,/invalid/);
+  assert.equal(frames.length,2);
+  for (const frame of frames) assert.equal(frame.includeBroadcasts,true);
+});
+
+test('mixed Stop delivers notice, hold and question, then names an issuer-lost hold on the first lookup', async (t) => {
+  const p = await tempPaths(t);
+  const home = join(p.stateDir, 'home');
+  await mkdir(home, {recursive:true,mode:0o700});
+  await symlink(new URL('../bin/relay.js', import.meta.url).pathname, join(p.stateDir, 'relay'));
+  const searchPath = [p.stateDir, ...TEST_SEARCH_PATH];
+  const ops = createProcessOps(), recipient = { agentId: 'claude-code:sess', process: ops.handleOf(process.pid) };
+  const now = Date.now();
+  const {q, sender} = addressedQuestion({createdAt:now,to:{kind:'agent',agentId:recipient.agentId},
+    body:{expiresAt:now+60_000}});
+  const agents = addressedRegistry(recipient, sender);
+  Object.assign(agents[recipient.agentId], {cwd:CWD, repoRoot:null, remote:null, projectKey:CWD,
+    project:'fixture',state:'working',updatedAt:now});
+  await writeFile(p.agentsPath, JSON.stringify({schema:2,generation:randomUUID(),revision:1,
+    agents:{[recipient.agentId]:agents[recipient.agentId]}}), {mode:0o600});
+  const processOps = {...ops, probe: handle => ({ status: handle.pid === HANDLE.pid && !agents[sender.agentId] ? 'dead' : 'alive' })};
+  const {inbox} = await openInbox({stateDir:p.stateDir, addressedAdmission:true, broadcastAdmission:true, processOps,
+    readAgents:async()=>agents, quietHost:{host:recipient.process.host,
+      readRegistry:async()=>({generation:'fixture',revision:1,agents}), verify:async request=>({request,authorized:true,configuration:'fixture'})}});
+  const service = await serveSocket({inbox,socketPath:join(p.stateDir,'serve.sock'),processOps,log:()=>{}});
+  t.after(()=>service.close());
+  const mixedStop = {...addressedStop, timeoutMs:3000, argv:[...addressedStop.argv,'--include-broadcasts']};
+  await writeSubscribers(p,[mixedStop],{searchPath});
+  const deps = {env:{PATH:searchPath.join(':'),HOME:home,USER:'fixture',RELAY_STATE_DIR:p.stateDir,
+    GIT_CONFIG_GLOBAL:'/dev/null',GIT_CONFIG_NOSYSTEM:'1'},apply:async()=>published};
+  const stop = () => hook(p,{nativeEvent:'Stop',body:normalStop(),deps});
+  const user = {kind:'local-user'}, deadline = now + 60_000;
+  const strong = {purpose:'shared-subsystem',deadline,scope:'records',exemption:null,externalGaps:[]};
+  const notify = {purpose:'information',deadline,text:'PRIVATE_NOTICE'};
+  const id = randomUUID(), noticeId = randomUUID();
+  await inbox.broadcast.open({id,actor:user,proposal:strong});
+  await inbox.broadcast.open({id:noticeId,actor:sender,proposal:notify});
+  await inbox.addressed.submit(sender,recipient,q);
+  const first = JSON.parse((await stop()).stdout);
+  assert.equal(first.decision,'block');
+  for (const expected of [id,noticeId,q.id]) assert.match(first.reason,new RegExp(expected));
+  assert.doesNotMatch(first.reason,/PRIVATE_NOTICE/);
+  assert.match(first.reason,/broadcast accept or decline/);
+  for (const requestId of [id,noticeId]) {
+    const view = await inbox.broadcast.read({id:requestId,actor:recipient});
+    await inbox.broadcast.received({id:requestId,actor:recipient,revision:view.revision,operationId:randomUUID()});
+  }
+  await inbox.addressed.receive(recipient,q.id,'r1');
+  await inbox.broadcast.open({id:randomUUID(),actor:sender,proposal:strong});
+  delete agents[sender.agentId];
+  const afterLoss = JSON.parse((await stop()).stdout);
+  assert.equal(afterLoss.decision,'block');
+  const [,discovered] = /([a-f0-9-]{36}) \(shared-subsystem\) from claude-code:s1/.exec(afterLoss.reason);
+  assert.match(afterLoss.reason,/relay broadcast read ID/);
+  async function recipientCli(args) {
+    let stdout = '', stderr = '';
+    const sink = append => new Writable({write:(chunk,_encoding,done)=>{append(chunk.toString());done();}});
+    const code = await main(args,{env:deps.env,whoami:async()=>({status:'resolved',harness:'claude-code',agent:agents[recipient.agentId]}),
+      stdout:sink(chunk=>{stdout+=chunk;}),stderr:sink(chunk=>{stderr+=chunk;})});
+    assert.equal(code,0,stderr);
+    return JSON.parse(stdout);
+  }
+  const view = await recipientCli(['broadcast','read',discovered]);
+  assert.deepEqual(view.issuer,{kind:'agent',...sender});
+  assert.equal(view.row.received,null);
+  const receipt = await recipientCli(['broadcast','received',discovered,'--revision',String(view.revision)]);
+  assert.equal(receipt.received,true);
+  assert.match(receipt.operationId,/^[a-f0-9-]{36}$/);
+  assert.equal((await recipientCli(['broadcast','accept',discovered,'--revision',String(view.revision),'--receipt-id',receipt.operationId])).accepted,true);
+  const released = await inbox.broadcast.close({id:discovered,actor:user,revision:view.revision,operationId:randomUUID()});
+  assert.equal(released.close.reason,'explicit');
 });
 
 test('a missing optional budget or failed supervisor close cannot override mandatory outcomes', async (t) => {

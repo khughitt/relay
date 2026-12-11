@@ -3,6 +3,7 @@ import { relayError, readJson } from '../interaction/support.js';
 import * as fs from 'node:fs/promises';
 import { join } from 'node:path';
 import { inboxVisible as publicEntry } from './public-entry.js';
+import { createBroadcast } from './broadcast/index.js';
 import { createQuietHost } from './quiet-host/index.js';
 import { createAddressed } from './addressed.js';
 import { boundedQuestion } from '../routes/index.js';
@@ -17,12 +18,12 @@ import {validateOwner} from '../interaction/codex-contract.js';
 // the clock is applied to an entry before any write to it, and listeners hear each persisted
 // change after the store has it.
 const MODES = ['here', 'away'];
-/** @param {{stateDir: string, clock?: () => number, io?: typeof fs, expectAnswers: typeof import("../routes/index.js").expectAnswers, onCommit?: (entry: import("../types.js").Entry) => void, addressedAdmission?: boolean,
+/** @param {{stateDir: string, clock?: () => number, io?: typeof fs, expectAnswers: typeof import("../routes/index.js").expectAnswers, onCommit?: (entry: import("../types.js").Entry) => void, addressedAdmission?: boolean, broadcastAdmission?: boolean,
  *  readAgents?: (timing?: import("../types.js").Deadline) => Promise<Record<string, import("../types.js").Agent>|null>,
  *  quietHost?: import('./quiet-host/index.js').QuietHostOptions,
  *  probeBindings?: import("./binding/index.js").ProbeBindings,
  *  processOps?: Pick<import("../types.js").ProcessOps,'probe'>}} options */
-export async function openInbox({ stateDir, clock = Date.now, io = fs, expectAnswers, onCommit = () => {}, addressedAdmission = false, readAgents = async () => null, processOps = createProcessOps(),
+export async function openInbox({ stateDir, clock = Date.now, io = fs, expectAnswers, onCommit = () => {}, addressedAdmission = false, broadcastAdmission = false, readAgents = async () => null, processOps = createProcessOps(),
   probeBindings = checkBindings(readAgents, processOps), quietHost: quietHostOptions }) {
   const { store, rejected } = await loadStore(stateDir, { io, now: clock() });
   const presencePath = join(stateDir, 'presence.json');
@@ -140,6 +141,8 @@ export async function openInbox({ stateDir, clock = Date.now, io = fs, expectAns
   const get = (id) => { const entry = store.get(id); return publicEntry(entry) ? entry : null; };
   const inbox = {
     addressed,
+    broadcast: quietHostOptions ? createBroadcast({ store, serial, current, commit, clock, processOps },
+      { ...quietHostOptions, admission: broadcastAdmission }) : null,
     quietHost: quietHostOptions ? createQuietHost({ store, serial, current, commit, processOps, clock, subscribe: (fn) => { listeners.add(fn); return () => listeners.delete(fn); } }, quietHostOptions) : null,
     /** @param {import('../types.js').QuestionMessage} message @param {{handback:boolean,waiter:import('../types.js').Handle|null}} route */
     ask:async(message,route)=>{if(message.body.native?.harness==='codex')throw relayError('UNSUPPORTED_ROUTE','Codex ownership is internal');return askWithRoute(message,route);},

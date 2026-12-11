@@ -241,6 +241,8 @@ test('addressed delivery is the dedicated last Claude Code Stop guard', () => {
     harnesses: ['claude-code'], nativeEvents: ['Stop'], argv: ['relay', 'addressed', 'stop'], timeoutMs: 750 };
   const config = validateSubscribers(subscriberConfig([mandatory, optional]));
   assert.equal(config.subscribers[1].purpose, 'addressed-delivery');
+  const mixed = { ...optional, argv: [...optional.argv, '--include-broadcasts'] };
+  assert.deepEqual(validateSubscribers(subscriberConfig([mandatory, mixed])).subscribers[1].argv, mixed.argv);
   for (const list of [
     [optional, mandatory], [optional, { ...optional, name: 'other' }],
     [{ ...optional, role: 'observer', registry: 'occurrence' }],

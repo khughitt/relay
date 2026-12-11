@@ -1,6 +1,6 @@
 // @ts-check
 import { ensurePrivateDir, relayError } from '../interaction/support.js';
-import { validateMember } from '../identity/addressed.js';
+import { ADDRESS_BATCH, validateMember } from '../identity/addressed.js';
 import { validateHandle } from '../handle.js';
 import net from 'node:net';
 import * as fs from 'node:fs/promises';
@@ -36,6 +36,12 @@ const quietFields = Object.fromEntries(Object.entries({
   wait: 'actor id attachmentId process', detach: 'actor id attachmentId process releasedRevision',
   enter: 'id launcher label', leave: 'id',
 }).map(([op, fields]) => [`quiet-host.${op}`, fields.split(' ')]));
+const broadcastFields = Object.fromEntries(Object.entries({
+  open: 'actor id proposal', lookup: 'actor', read: 'actor id', status: 'actor id',
+  received: 'actor id revision operationId', close: 'actor id revision operationId',
+  decide: 'actor id revision operationId receiptId decision reason', check: 'actor id revision operationId recipient',
+  enter: 'actor id revision scope',
+}).map(([op, fields]) => [`broadcast.${op}`, fields.split(' ')]));
 /** @param {{inbox: import("../types.js").Inbox, socketPath: string, processOps: import("../types.js").ProcessOps, reattachMs?: number, log: (line: string) => void}} options */
 export async function serveSocket({ inbox, socketPath, processOps, reattachMs = 10000, log }) {
   checkSocketPath(socketPath);
@@ -97,8 +103,21 @@ export async function serveSocket({ inbox, socketPath, processOps, reattachMs = 
     if (!inbox.quietHost) throw relayError('VERIFIER_UNAVAILABLE', 'quiet-host service is unavailable');
     return inbox.quietHost;
   };
+  const broadcast = () => {
+    if (!inbox.broadcast) throw relayError('VERIFIER_UNAVAILABLE', 'broadcast service is unavailable');
+    return inbox.broadcast;
+  };
   /** @type {Record<string, (req: Record<string, any>, socket: ServiceSocket) => unknown>} */
   const handlers = {
+    'broadcast.open': (req) => broadcast().open(req),
+    'broadcast.lookup': (req) => broadcast().lookup(req),
+    'broadcast.read': (req) => broadcast().read(req),
+    'broadcast.status': (req) => broadcast().status(req),
+    'broadcast.received': (req) => broadcast().received(req),
+    'broadcast.decide': (req) => broadcast().decide(req),
+    'broadcast.enter': (req) => broadcast().enter(req),
+    'broadcast.check': (req) => broadcast().check(req),
+    'broadcast.close': (req) => broadcast().close(req),
     'quiet-host.open': (req) => quietHost().open({ actor: req.actor, id: req.id, deadline: req.deadline, expiresAt: req.expiresAt, exemption: req.exemption }),
     'quiet-host.extend': (req) => quietHost().extend({ actor: req.actor, id: req.id, operationId: req.operationId, revision: req.revision, expiresAt: req.expiresAt }),
     'quiet-host.wait': async (req, socket) => {
@@ -208,9 +227,17 @@ export async function serveSocket({ inbox, socketPath, processOps, reattachMs = 
       () => inbox.addressed.watch(validateMember(req.actor), req.since === undefined ? 0 : req.since,
         (event) => { if (event.type === 'entry') send(socket, { type: 'agent.entry', entry: event.entry }, true); },
         () => { socket.destroy(); })),
-    'agent.attempt': (req) => {
+    'agent.attempt': async (req) => {
       if (!Number.isSafeInteger(req.deadline) || req.deadline <= 0) throw relayError('INVALID_INPUT', 'attempt needs a monotonic deadline');
-      return inbox.addressed.attempt(validateMember(req.actor), req.deadline);
+      const actor = validateMember(req.actor), deadline = req.deadline;
+      if (req.includeBroadcasts !== undefined && typeof req.includeBroadcasts !== 'boolean') throw relayError('INVALID_INPUT', 'includeBroadcasts must be boolean');
+      if (req.includeBroadcasts !== true) return inbox.addressed.attempt(actor, deadline);
+      const broadcasts = await inbox.broadcast?.attempt(actor, deadline, 1) ?? [];
+      const { requests } = await inbox.addressed.attempt(actor, deadline, ADDRESS_BATCH - broadcasts.length);
+      const remaining = ADDRESS_BATCH - broadcasts.length - requests.length;
+      if (remaining > 0 && inbox.broadcast) broadcasts.push(...await inbox.broadcast.attempt(actor, deadline, remaining,
+        new Set(broadcasts.map(row => row.id))));
+      return { requests, broadcasts };
     },
   };
   /** @param {ServiceSocket} socket @param {string} line */
@@ -224,16 +251,17 @@ export async function serveSocket({ inbox, socketPath, processOps, reattachMs = 
     if (!handler) return send(socket, { reqId, ok: false, error: { code: 'UNKNOWN_OP', message: `unknown op ${JSON.stringify(req.op)}` } });
     const addressed = req.op.startsWith('agent.');
     const quietOperation = req.op.startsWith('quiet-host.');
-    if (quietOperation) {
-      const allowed = quietFields[req.op];
+    const broadcastOperation = req.op.startsWith('broadcast.');
+    if (quietOperation || broadcastOperation) {
+      const allowed = quietOperation ? quietFields[req.op] : broadcastFields[req.op];
       if (!allowed || Object.keys(req).some((name) => !allowed.includes(name) && name !== 'reqId' && name !== 'op')) {
-        return send(socket, { reqId, ok: false, error: { code: 'INVALID_REQUEST', message: 'unexpected quiet-host input fields' } });
+        return send(socket, { reqId, ok: false, error: { code: 'INVALID_REQUEST', message: 'unexpected private operation input fields' } });
       }
     }
     const respond = async () => {
       try {
         const { error, ...result } = /** @type {{error?: import("../types.js").Refusal, entry?: import("../types.js").Entry|null} & Record<string, unknown>} */ (await handler(req, socket));
-        if (!error) return send(socket, { reqId, ok: true, ...result }, addressed);
+        if (!error) return send(socket, { reqId, ok: true, ...result }, addressed || broadcastOperation);
         const { code, message, ...detail } = error;
         return send(socket, { reqId, ok: false, error: { code, message: message ?? code }, entry: result.entry ?? null, ...detail }, addressed);
       } catch (caught) { const error = /** @type {import('../types.js').Failure} */ (caught);
@@ -245,7 +273,7 @@ export async function serveSocket({ inbox, socketPath, processOps, reattachMs = 
     // An addressed operation can yield for evidence first. Later lines on this socket
     // must wait for that operation before entering either path.
     const run = socket.barrier ? socket.barrier.then(respond) : respond();
-    if (addressed || quietOperation) {
+    if (addressed || quietOperation || broadcastOperation) {
       socket.barrier = run;
       try { await run; }
       finally { if (socket.barrier === run) delete socket.barrier; }

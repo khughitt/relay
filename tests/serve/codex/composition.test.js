@@ -35,6 +35,9 @@ test('exact terminal during first durable admission survives native idle and wri
  await until(()=>f.inbox.retained()[0]?.state==='withdrawn');assert.equal(f.inbox.retained()[0].route.terminal,true);assert.equal(f.inbox.retained()[0].withdrawal.reason,'asker-gone');assert.equal(responses(f).length,0);await until(()=>f.count('thread/unsubscribe')===1);
 });
 for(const initiallyWaiting of [true,false])test(`receipt-only recovery (${initiallyWaiting?'waiting':'idle'}) preserves another active thread and admits a new episode`,async t=>{
+ let connector;
+ // Stop the store writer before the fixture removes its inbox.
+ t.after(() => connector?.close());
  let now=Date.now();const f=await serverFixture(t,{clock:()=>now,status:initiallyWaiting?waiting:{type:'idle'}}),q=toQuestion(params,{id:randomUUID(),now,agentId:'codex:thread',cwd:'/repo'}),bound={...owner,rolloutPath:f.path};
  await f.inbox.codexAsk(q,bound);await f.inbox.answer(q.id,answerMessage(q,{values:{q1:{type:'choice',optionIds:['o1']}}}));await f.inbox.codexHanded(q.id,bound);now+=65000;await f.inbox.sweep();assert.equal(f.inbox.retained()[0].state,'unconfirmed');
  const other={...params,threadId:'other',itemId:'other-call'};f.rows.agents['codex:other']={...f.rows.agents['codex:thread'],id:'codex:other',sessionId:'other'};
@@ -48,7 +51,7 @@ for(const initiallyWaiting of [true,false])test(`receipt-only recovery (${initia
   if(m.method==='thread/resume'){f.push({id:91,method:'item/tool/requestUserInput',params:replay});return {thread:{...f.metadata},collaborationMode:{mode:'plan'}};}
   return handle(m);
  };
- await start(t,f);await until(()=>f.inbox.retained().some(e=>e.route.connector.tuple.threadId==='other'));await pause(120);
+ connector=await openCodexConnector(f.options);await until(()=>f.inbox.retained().some(e=>e.route.connector.tuple.threadId==='other'));await pause(120);
  assert.equal(f.sent.filter(m=>m.method==='thread/resume'&&m.params.threadId==='thread').length,0);assert.equal(f.count('initialize'),1);assert.equal(f.logs.includes('CODEX_CONNECTION'),false);assert.equal(responses(f).length,0);
  f.metadata.status={type:'idle'};f.push({method:'thread/status/changed',params:{threadId:'thread',status:{type:'idle'}}});await pause(30);
  replay={...params,turnId:'new-turn',itemId:'new-call'};await f.append(line('response_item',{type:'function_call',call_id:'new-call',name:'request_user_input'}));f.metadata.status=waiting;f.push({method:'thread/status/changed',params:{threadId:'thread',status:waiting}});
