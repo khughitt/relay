@@ -542,7 +542,12 @@ The service bounds a strong hold to 16 combined issuance and entrant rows,
 24 KiB of encoded JSON per row, 2 KiB per milestone or refresh slot, and
 128 KiB for entry fields and framing outside those rows. Encoded bytes
 include JSON escaping and delimiters. A capacity refusal names a coverage
-gap and permits no covered write. The entry registration reply records the
+gap and permits no covered write.
+Strong issuance also refuses with `HOLD_CAPACITY` when the registry cannot
+be read or a registered session has no verifiable process binding, since
+release is verified row by row. An entrant refused at capacity remains a
+coverage gap on the record but does not keep a closed hold from settling:
+Relay never bound that writer, and HQ keeps it at its own fence. The entry registration reply records the
 entrant; HQ still decides whether a write is authorized. A close is followed
 by an independent discharge check for each binding, including an idle
 recipient that never acknowledged. Releasing one request preserves other

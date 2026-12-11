@@ -2,13 +2,13 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import test from 'node:test';
-import { createProcessOps } from '../../src/index.js';
-import { monotonicMs } from '../../src/identity/addressed.js';
-import { openInbox } from '../../src/serve/inbox.js';
-import { serveSocket } from '../../src/serve/socket.js';
-import { connectSocket } from '../../src/serve/client.js';
-import { addressedQuestion, addressedRegistry, HANDLE, OTHER_HANDLE, NOW, noticeMessage } from '../fixtures/interaction.js';
-import { tempState } from '../fixtures/relay-state.js';
+import { createProcessOps } from '../../../src/index.js';
+import { monotonicMs } from '../../../src/identity/addressed.js';
+import { openInbox } from '../../../src/serve/inbox.js';
+import { serveSocket } from '../../../src/serve/socket.js';
+import { connectSocket } from '../../../src/serve/client.js';
+import { addressedQuestion, addressedRegistry, HANDLE, OTHER_HANDLE, NOW, noticeMessage } from '../../fixtures/interaction.js';
+import { tempState } from '../../fixtures/relay-state.js';
 
 const localUser = { kind: 'local-user' };
 const config = 'fixture:v1';
@@ -19,12 +19,12 @@ const proposal = (purpose, extra = {}) => ({
   ...extra,
 });
 
-async function setup(t, { admission = true, verify = authorizer, uncertain = new Set() } = {}) {
+async function setup(t, { admission = true, verify = authorizer, uncertain = new Set(), extra = [], registry = null } = {}) {
   const { stateDir } = await tempState(t);
   const socketPath = join(stateDir, 'serve.sock');
   const { sender, recipient } = addressedQuestion();
   const worker = { agentId: 'codex:worker', process: { ...HANDLE, pid: 9876 } };
-  const members = [sender, recipient, worker];
+  const members = [sender, recipient, worker, ...extra];
   const agents = addressedRegistry(...members);
   agents[worker.agentId].scope = 'worker';
   const ops = { ...createProcessOps(), probe: handle => ({ status: uncertain.has(handle.pid) ? 'unknown' : members.some(member => member.process === handle
@@ -32,7 +32,7 @@ async function setup(t, { admission = true, verify = authorizer, uncertain = new
   let now = NOW;
   const open = (broadcastAdmission = admission) => openInbox({ stateDir, clock: () => now, expectAnswers: () => null, processOps: ops,
     addressedAdmission: true, broadcastAdmission, readAgents: async () => agents,
-    quietHost: { host: HANDLE.host, readRegistry: async () => ({ generation: 'fixture', revision: 1, agents: { ...agents } }), verify } });
+    quietHost: { host: HANDLE.host, readRegistry: registry ?? (async () => ({ generation: 'fixture', revision: 1, agents: { ...agents } })), verify } });
   const { inbox } = await open();
   const server = await serveSocket({ inbox, socketPath, processOps: ops, log: () => {} });
   const conn = await connectSocket(socketPath);
@@ -320,7 +320,7 @@ test('external writers and unregistered entrants prevent complete coverage', asy
 
 test('a real hung strong verifier times out while ordinary questions remain responsive', {timeout:5000}, async t => {
   const {writeFile}=await import('node:fs/promises');
-  const {holdVerifier}=await import('../../src/serve/quiet-host/verifier.js');
+  const {holdVerifier}=await import('../../../src/serve/quiet-host/verifier.js');
   const p=await tempState(t), file=join(p.stateDir,'verifier');
   await writeFile(file,'#!/bin/sh\nexec /bin/sleep 20\n',{mode:0o700});
   const real=holdVerifier(file,{PATH:'/usr/bin:/bin',HOME:p.stateDir,USER:'fixture'});
@@ -521,4 +521,50 @@ test('a higher HQ scope revision survives reverse request start order', {timeout
   unverified=false;
   revision=6;
   assert.equal((await statusOf(conn,open.id)).verdict,'all-held');
+});
+
+test('strong issuance refuses an unreadable registry or a session without a verifiable binding', async t => {
+  const unreadable = await setup(t, { registry: async () => { throw new Error('registry unavailable'); } });
+  assert.equal((await unreadable.conn.request('broadcast.open', proposal('information'))).ok, true);
+  for (const purpose of ['shared-subsystem', 'save-for-shutdown']) {
+    assert.equal((await unreadable.conn.request('broadcast.open', proposal(purpose))).error.code, 'HOLD_CAPACITY');
+  }
+  const service = await setup(t);
+  service.agents['codex:ghost'] = { ...addressedRegistry({ agentId: 'codex:ghost', process: OTHER_HANDLE })['codex:ghost'], process: null };
+  const ghost = proposal('shared-subsystem');
+  const refused = await service.conn.request('broadcast.open', ghost);
+  assert.equal(refused.error.code, 'HOLD_CAPACITY', JSON.stringify(refused));
+  assert.equal((await statusOf(service.conn, ghost.id)).error.code, 'NOT_FOUND');
+  delete service.agents['codex:ghost'];
+  assert.equal((await service.conn.request('broadcast.open', ghost)).ok, true);
+});
+
+test('an entrant refused at capacity leaves a gap while held, and release still settles the hold', async t => {
+  const extra = Array.from({ length: 14 }, (_, i) => ({ agentId: `codex:extra-${i}`, process: { ...HANDLE, pid: 20_000 + i } }));
+  let version = 1;
+  const service = await setup(t, { extra, verify: async request => request.call === 'authorize' ? authorizer(request)
+    : request.call === 'coverage' ? coverage(request, service.now()) : observed(request, service.now(),
+      request.permitted === 'discharge' ? { revision: version++, park: null, resources: false, handoff: false, fence: null, discharged: true }
+        : { revision: version++ }) });
+  const { conn, agents, inbox } = service, late = extra.at(-1);
+  Object.assign(agents, addressedRegistry(...extra));
+  delete agents[late.agentId];
+  const open = proposal('shared-subsystem');
+  assert.equal((await conn.request('broadcast.open', open)).ok, true);
+  const opened = await statusOf(conn, open.id);
+  assert.equal(opened.rows.length, 16);
+  agents[late.agentId] = addressedRegistry(late)[late.agentId];
+  const entered = await conn.request('broadcast.enter', { id: open.id, actor: late, revision: 1, scope: 'records' });
+  assert.equal(entered.error.code, 'HOLD_CAPACITY');
+  const held = await statusOf(conn, open.id);
+  assert.equal(held.overflow, true);
+  assert.equal(held.verdict, 'incomplete');
+  assert.equal((await conn.request('broadcast.close', { id: open.id, actor: localUser, revision: 1, operationId: randomUUID() })).ok, true);
+  for (const row of opened.rows) {
+    const reply = await inbox.broadcast.check({ id: open.id, actor: localUser, recipient: { agentId: row.agentId, process: row.process }, revision: 2, operationId: randomUUID() });
+    assert.equal(reply.outcome, 'released', JSON.stringify(reply));
+  }
+  const released = await statusOf(conn, open.id);
+  assert.equal(released.overflow, true, 'the gap stays on the record');
+  assert.equal(released.verdict, 'released', 'settled by the same rule that stops quiet-host blocking');
 });

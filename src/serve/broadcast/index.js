@@ -234,6 +234,10 @@ export function createBroadcast({ store, serial, current, commit, clock, process
       if (purpose !== 'information' && (rows.length > STRONG_HOLD_LIMITS.rows || members.overflow)) {
         throw relayError('HOLD_CAPACITY', 'writer-hold cohort exceeds bounded capacity');
       }
+      // Release is verified row by row, so a cohort Relay cannot read or bind could never settle.
+      if (purpose !== 'information' && (members.inventoryUnavailable || rows.some(row => row.process === null))) {
+        throw relayError('HOLD_CAPACITY', 'writer-hold cohort includes a session without a verifiable binding');
+      }
       return serial(async (now) => {
         const prior = existingOpen(store.get(id), actor, proposal);
         if (prior) return prior;

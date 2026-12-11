@@ -171,7 +171,9 @@ export const owesContinuation = (row) => row.waited || row.observation?.stopped 
 export function holdTerminal(entry) {
   if (entry.purpose === 'information') return entry.state === 'closed';
   if (entry.purpose !== 'quiet-host') {
-    return entry.state === 'closed' && !entry.overflow && !entry.inventoryUnavailable
+    // Strong overflow records only entrants refused at capacity: Relay never bound them, and
+    // HQ keeps them at its own fence until it releases the request.
+    return entry.state === 'closed' && !entry.inventoryUnavailable
       && entry.rows.every((row) => row.released !== null);
   }
   return entry.state === 'closed' && !entry.overflow && !entry.inventoryUnavailable
