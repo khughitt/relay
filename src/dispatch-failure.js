@@ -34,12 +34,16 @@ export function retryEscapes(harness, nativeEvent) {
  * a parsed JSON object counts; anything else is missing or invalid, never true. The bytes are kept
  * for normal decoding, so stdin is read once.
  * @param {import("node:stream").Readable} stream @param {{harness: string, nativeEvent: string, clock?: () => number}} options
- * @returns {Promise<{raw: Buffer|null, retry: import("./types.js").Fact<boolean>, errorCode?: string}>}
+ * @returns {Promise<{raw: Buffer|null, retry: import("./types.js").Fact<boolean>, errorCode?: string, errorMessage?: string}>}
  */
 export async function readRecoveryInput(stream, { clock = performance.now.bind(performance) }) {
   let raw;
   try { raw = await readNativeInput(stream, { clock, deadline: clock() + RECOVERY_READ_MS }); }
-  catch (caught) { return { raw: null, retry: { status: 'missing' }, errorCode: String(/** @type {import("./types.js").Failure} */ (caught).code ?? 'INVALID_INPUT') }; }
+  catch (caught) {
+    const cause = /** @type {import("./types.js").Failure} */ (caught);
+    return { raw: null, retry: { status: 'missing' }, errorCode: String(cause.code ?? 'INVALID_INPUT'),
+      ...(cause.code === 'INPUT_TOO_LARGE' ? { errorMessage: cause.message } : {}) };
+  }
   let data;
   try { data = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(raw)); } catch { return { raw, retry: { status: 'invalid' } }; }
   if (data === null || typeof data !== 'object' || Array.isArray(data)) return { raw, retry: { status: 'invalid' } };
@@ -49,14 +53,16 @@ export async function readRecoveryInput(stream, { clock = performance.now.bind(p
 
 /**
  * The one native reply for a dispatch that did not end in a plain allow. An explicit policy denial
- * always refuses. agy Stop never encodes continue for relay's own failure. A retry-escaping Stop
- * refuses on its first attempt but not on a validated stopHookActive=true retry. Tools and prompts,
- * and every other refusal-capable event, fail closed. Elsewhere the failure is reported.
+ * always refuses. When validated configuration and budget establish zero guards for the route,
+ * INPUT_TOO_LARGE exits 0 with empty stdout and its diagnostic on stderr. agy Stop never encodes
+ * continue for relay's own failure. A retry-escaping Stop refuses on its first attempt but not on
+ * a validated stopHookActive=true retry. Tools and prompts, and every other refusal-capable event,
+ * fail closed. Elsewhere the failure is reported.
  * @param {{adapter: import("./types.js").Adapter, harness: string, nativeEvent: string, retry?: import("./types.js").Fact<boolean>|null,
- *   explicitDenial?: string|null, error?: import("./types.js").Failure|null, diagnostics: string[]}} options
+ *   explicitDenial?: string|null, error?: import("./types.js").Failure|null, guardlessInputTooLarge?: boolean, diagnostics: string[]}} options
  * @returns {import("./types.js").Output}
  */
-export function failureReply({ adapter, harness, nativeEvent, retry = null, explicitDenial = null, error = null, diagnostics }) {
+export function failureReply({ adapter, harness, nativeEvent, retry = null, explicitDenial = null, error = null, guardlessInputTooLarge = false, diagnostics }) {
   const extra = diagnostics.map((line) => `${line}\n`).join('');
   // A native refusal keeps its reason first on stderr; the dispatch's diagnostics follow it.
   /** @param {string} reason */
@@ -64,6 +70,7 @@ export function failureReply({ adapter, harness, nativeEvent, retry = null, expl
   if (explicitDenial !== null) return refuse(explicitDenial);
   const cause = error ?? relayError('IO_ERROR', 'relay failed');
   const report = `${extra}${describe(cause)}\n`;
+  if (guardlessInputTooLarge && cause.code === 'INPUT_TOO_LARGE') return { stdout: '', stderr: report, exitCode: 0 };
   if (harness === 'agy' && nativeEvent === 'Stop') return { stdout: '', stderr: report, exitCode: 0 };
   if (retryEscapes(harness, nativeEvent) && retry?.status === 'valid' && retry.value === true) return { stdout: '', stderr: report, exitCode: 0 };
   if (adapter.replies[nativeEvent]?.refuse) return refuse(refusalReason(cause));

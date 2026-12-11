@@ -23,7 +23,9 @@ export async function run(ctx) {
   if (have !== lock) return { status: 'error', reason: `jsonc-parser ${have} does not match the lock's ${lock}`, observations: {} };
   cpSync(from, join(ctx.clone, 'node_modules/jsonc-parser'), { recursive: true });
   const { files, excluded } = suiteFiles(ctx.clone);
-  const r = await ctx.t.run('node', ['--test', '--test-reporter=tap', ...files], { cwd: ctx.clone, env: ctx.env, timeoutMs: 900000 });
+  const r = await ctx.t.run('node', [
+    '--test', '--test-concurrency=4', '--test-timeout=60000', '--test-reporter=tap', ...files,
+  ], { cwd: ctx.clone, env: ctx.env, timeoutMs: 900000 });
   ctx.log(r.stdout); ctx.log(r.stderr);
   const summary = parseTap(r.stdout);
   return { status: 'ran', observations: { exit: r.exit, excluded_files: excluded, summary: { tests: summary.tests, pass: summary.pass, fail: summary.fail, skipped: summary.skipped, todo: summary.todo }, failures: summary.failures } };

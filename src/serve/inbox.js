@@ -224,6 +224,7 @@ export async function openInbox({ stateDir, clock = Date.now, io = fs, expectAns
     },
     idle: () => serial(async () => {}),
   };
+  await inbox.quietHost?.recover();
   await inbox.sweep();
   return { inbox, rejected };
 }

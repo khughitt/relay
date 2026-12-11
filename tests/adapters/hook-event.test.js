@@ -245,6 +245,34 @@ test('envelopes carry private fields only to guards and explicitly selecting obs
   assert.deepEqual(projectEnvelope(post, ordinary, ready).registry, ready);
 });
 
+test('projectEnvelope projects guard privateFields while keeping omitted guards and notices full', () => {
+  const config = validateSubscribers(subscriberConfig([
+    { name: 'full', role: 'guard', kinds: ['before-tool'], harnesses: ['claude-code'], argv: ['true'], timeoutMs: 100 },
+    { name: 'none', role: 'guard', kinds: ['before-tool'], harnesses: ['claude-code'], privateFields: [], argv: ['true'], timeoutMs: 100 },
+    { name: 'cmd', role: 'guard', kinds: ['before-tool', 'prompt'], harnesses: ['claude-code'],
+      privateFields: [{ nativeEvent: 'PreToolUse', fields: ['command'] }], argv: ['true'], timeoutMs: 100 },
+    { name: 'multi-stop', role: 'guard', kinds: ['turn-end'], harnesses: ['claude-code', 'codex'],
+      privateFields: [{ nativeEvent: 'Stop', fields: ['backgroundTasks'] }], argv: ['true'], timeoutMs: 100 },
+    { name: 'note', role: 'notice', kinds: ['prompt'], harnesses: ['claude-code'], argv: ['true'], timeoutMs: 100 },
+  ]));
+  const [full, none, cmd, multiStop, note] = config.subscribers;
+  const access = { status: 'not-requested' };
+  const bash = claude('PreToolUse', { tool_name: 'Bash', tool_input: { command: 'ls', extra: 1 } });
+  const write = claude('PreToolUse', { tool_name: 'Write', tool_input: { file_path: '/tmp/a', content: 'hi' } });
+  const prompt = claude('UserPromptSubmit', { prompt: 'hello' });
+  const claudeStop = claude('Stop', { background_tasks: [{ type: 'shell', status: 'running' }], session_crons: [{ id: 'c1', prompt: 'p' }] });
+  const codexStop = normalizeHookEvent('codex', 'Stop', JSON.stringify({ session_id: 's', cwd: '/repo' }), opts);
+
+  assert.deepEqual(projectEnvelope(bash, full, access).event.private, bash.private);
+  assert.deepEqual(projectEnvelope(bash, none, access).event.private, {});
+  assert.deepEqual(projectEnvelope(bash, cmd, access).event.private, { command: V('ls') });
+  assert.deepEqual(projectEnvelope(write, cmd, access).event.private, { command: M });
+  assert.deepEqual(projectEnvelope(prompt, cmd, access).event.private, {}, 'unlisted matched event receives empty private object');
+  assert.deepEqual(projectEnvelope(claudeStop, multiStop, access).event.private, { backgroundTasks: V([{ type: 'shell', status: 'running' }]) });
+  assert.deepEqual(projectEnvelope(codexStop, multiStop, access).event.private, {}, 'keys for another harness are omitted, not synthesized');
+  assert.deepEqual(projectEnvelope(prompt, note, access).event.private, { prompt: V('hello') });
+});
+
 test('the package root exports the hook event contract', () => {
   for (const name of ['normalizeHookEvent', 'registryEventFor', 'projectEnvelope']) assert.equal(typeof relay[name], 'function', name);
 });

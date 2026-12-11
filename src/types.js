@@ -30,7 +30,7 @@
  * @typedef {'session-start'|'prompt'|'before-tool'|'after-tool'|'tool-error'|'activity'|'idle'|'needs-input'|'needs-approval'|'turn-end'|'turn-error'|'session-end'|'child-start'|'child-stop'|'model-change'|'compact-start'|'compact-end'} HookKind
  * @typedef {{kind: HookKind, registry: boolean}} HookEventEntry
  * @typedef {{nativeEvent: string, fields: string[]}} PrivateSelection
- * @typedef {{name: string, role: 'guard'|'notice'|'observer', kinds: (HookKind|'reconcile')[], harnesses: Harness[]|null, tools: string[]|null, nativeEvents: string[]|null, argv: string[], timeoutMs: number, purpose?: 'addressed-delivery', registry?: 'occurrence'|'snapshot', privateFields?: PrivateSelection[]}} Subscriber
+ * @typedef {{name: string, role: 'guard'|'notice'|'observer', kinds: (HookKind|'reconcile')[], harnesses: Harness[]|null, tools: string[]|null, nativeEvents: string[]|null, argv: string[], timeoutMs: number, purpose?: 'addressed-delivery', registry?: 'occurrence'|'snapshot', privateFields?: PrivateSelection[]}} Subscriber -- on role 'guard', omitted privateFields means all applicable fields while [] means none
  * @typedef {{schema: 3, searchPath: string[], subscribers: Subscriber[]}} Subscribers
  * @typedef {{agentId: string, sessionId: string, root?: string}} HookIdentity
  * @typedef {{schema: 2, kind: HookKind, harness: Harness, nativeEvent: string, cwd: string, identity: Fact<HookIdentity>, facts: Record<string, Fact<any>>, tool: null|{name: Fact<string>, id: Fact<string>}, private: Record<string, Fact<any>>}} HookEvent
@@ -127,7 +127,9 @@
  * @typedef {BroadcastFrame & {purpose:StrongHoldPurpose,scope:string,configuration:string,exemption:HoldExemption|null,acquisitionEnded:boolean,acquiredAt:number|null}} StrongHoldEntry
  * @typedef {InformationEntry|StrongHoldEntry} BroadcastEntry
  * @typedef {HoldEntry|BroadcastEntry} AnyHold
- * @typedef {QuestionEntry|NoticeEntry|AnyHold} Entry
+ * @typedef {{id:string, launcher:Handle, label:string}} LaunchInput
+ * @typedef {EntryFrame & LaunchInput & {kind:'launch', purpose:'quiet-host', state:'open'|'ended', live:'alive'|'gone'|'unknown', enteredAt:number, endedAt:number|null, end:'left'|'launcher gone'|null}} LaunchEntry
+ * @typedef {QuestionEntry|NoticeEntry|AnyHold|LaunchEntry} Entry
  * @typedef {Entry & {seq: number}} StoredEntry
  * @typedef {{code: string, message?: string, answer?: AnswerMessage|null, revision?: string}} Refusal
  */
@@ -188,7 +190,8 @@ export {};
  * @typedef {{'quiet-host.open':Awaited<ReturnType<QuietHost['open']>>, 'quiet-host.extend':Awaited<ReturnType<QuietHost['extend']>>, 'quiet-host.close':Awaited<ReturnType<QuietHost['close']>>,
  * 'quiet-host.lookup':Awaited<ReturnType<QuietHost['lookup']>>, 'quiet-host.status':Awaited<ReturnType<QuietHost['status']>>, 'quiet-host.watch':{seq:number},
  * 'quiet-host.received':Awaited<ReturnType<QuietHost['memberEvent']>>, 'quiet-host.check':Awaited<ReturnType<QuietHost['memberEvent']>>,
- * 'quiet-host.wait':QuietWaitReply, 'quiet-host.detach':Awaited<ReturnType<QuietHost['detach']>>}} QuietHostResponses
+ * 'quiet-host.wait':QuietWaitReply, 'quiet-host.detach':Awaited<ReturnType<QuietHost['detach']>>,
+ * 'quiet-host.enter':Awaited<ReturnType<QuietHost['enter']>>, 'quiet-host.leave':Awaited<ReturnType<QuietHost['leave']>>}} QuietHostResponses
  * @typedef {Record<'broadcast.open'|'broadcast.lookup'|'broadcast.read'|'broadcast.received'|'broadcast.decide'|'broadcast.status'|'broadcast.check'|'broadcast.close'|'broadcast.enter',Record<string,unknown>>} BroadcastResponses
  * @typedef {AddressedResponses & QuietHostResponses & BroadcastResponses & {ask: {entry: PublicQuestionEntry, passthrough?: false}|{passthrough: true, entry?: never}, handed: {entry: AnsweredEntry}, take: {entry: AnsweredEntry}, confirm: {entry: PublicQuestionEntry}, answer: {entry: PublicQuestionEntry}, defer: {entry: PublicQuestionEntry}, withdraw: {entry: PublicQuestionEntry}, notify: {entry: NoticeEntry}, seen: {entry: NoticeEntry}, list: {seq: number, entries: PublicStoredEntry[]}, get: {entry: PublicStoredEntry}, 'presence.get': {presence: {mode: string, updatedAt: number}}, 'presence.set': {presence: {mode: string, updatedAt: number}}, watch: {seq: number}}} SocketResponses
  * @typedef {{ok: false, error: Refusal & {message: string}, entry?: PublicEntry|null, passthrough?: never}} SocketFailure

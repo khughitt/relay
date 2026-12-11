@@ -239,6 +239,8 @@ the local user.
 | `watch` | `actor, id` | Aggregate access. Pushes use `type: "quiet-host.status"` and a `status` field. |
 | `received`, `check` | `actor, id` | Exact bound recipient |
 | `wait`, `detach` | `actor, id, attachmentId, process` | Exact bound recipient. After receiving a close, `detach` also takes its `releasedRevision`. |
+| `enter` | `id, launcher, label` | Any local client, like `lookup`. Admits or withholds a launch; see [Launch admission](#launch-admission). |
+| `leave` | `id` | Any local client. Ends an admitted launch. |
 
 A wait attach returns `id`, `attachmentId`, `expiresAt`, `outcome`, and
 `close`. After a held reply the socket can receive `type: "quiet-host.closed"`
@@ -254,6 +256,59 @@ is matched by harness name and status displays the shared-installer assumption,
 tested version, mode, configuration and gaps. Unknown liveness, uncovered
 routes and unavailable evidence remain visible. The exempt session's host-load
 checks judge the measurement itself.
+
+### Launch admission
+
+A launcher such as Band asks before it starts work that competes for the
+host, so a hold counts that work while it runs. A `kind: "launch"`,
+`purpose: "quiet-host"` entry records one admitted launch in the inbox store.
+Ordinary inbox, phone, addressed and peer reads have no access to launches,
+exactly as for holds. Its fields are the caller's `id` (a UUID reused on
+retry), `launcher` (the full process handle of a process that outlives the
+launched work, alive at `enter`) and `label` (1-256 bytes of display text, no
+control characters, carrying no authority), and Relay's `state` (`open` or
+`ended`), `live` (`alive`, `gone` or `unknown`, from the last probe of
+`launcher`), `enteredAt`, `endedAt` and `end` (`left` or `launcher gone`).
+
+`enter` validates its inputs and probes `launcher` first; a launcher not
+confirmed alive is `BINDING_UNCONFIRMED`. Then, in the same commit chain that
+commits hold openings:
+
+1. An `id` naming any other entry, or a launch with different `launcher` or
+   `label`, is `ID_CONFLICT`. The same inputs replay: `{outcome: "admitted",
+   id}` for an open launch, `{outcome: "ended", id, end}` for an ended one.
+2. Any active hold whose `expiresAt` has not passed withholds the launch:
+   `{outcome: "held", holds: [{id, expiresAt}, ...]}`, earliest expiry first.
+   Nothing is written.
+3. At 32 open launches, `CAPACITY`. Launches whose launcher is confirmed dead
+   are ended before counting.
+4. Otherwise the launch is recorded `open`, and only then does the reply say
+   `{outcome: "admitted", id}`.
+
+So every `enter` and every `open` are ordered: either the launch exists when
+the hold commits, or the hold exists when `enter` decides. Launches are never
+exempt, whatever a hold's exemption names, so a hold also withholds the
+launches its exempt session asks for.
+
+`leave` ends an open launch with `end: "left"` and replies `{id, state:
+"ended", end}`, also on replay; an unknown `id` is `NOT_FOUND`. A launcher that
+never calls `leave` reads as running until it dies. Wherever Relay reconciles
+hold membership (open, status, watch polling, lookup with active holds) and
+before `enter` counts capacity, it probes each open launch's `launcher`: a
+confirmed death ends the launch `launcher gone`, unknown liveness marks it
+`live: "unknown"`. Ended launches prune with the inbox's 30-day retention.
+
+Each active hold counts every open launch, since each was admitted before the
+hold opened. A launch whose launcher is alive is `busy` (`admitted launch
+running`) and makes the verdict `not quiet`; one with unknown liveness is
+`unverifiable` (`launcher liveness unknown`) and caps it at `quiet except
+unverifiable`. Aggregate status of an active hold lists them in `launches`
+(`id, label, enteredAt, live, state, reason`); a closed hold's `launches` is
+empty. Whenever a launch ends or its liveness changes, Relay in the same step
+closes any expired hold as expiry and re-saves every hold still active, so the
+recorded verdict, its acquisition and watch pushes follow. A service start
+repeats that re-save once. Relay judges launches itself: the HQ verifier is
+never asked about one.
 
 ### HQ verifier
 
@@ -301,6 +356,9 @@ a 1536-byte representation limit and wait handles a 680-byte limit before
 attachment framing. Coverage admits sixteen harness records. Text observations
 and references use at most 256 UTF-8 bytes each, with four references per list.
 Inventory overflow remains visible and preserves capacity to close and detach.
+Launches are bounded to 32 open at once, a 680-byte serialized `launcher`
+handle, a 256-byte `label` and sixteen log rows; a full table still admits
+`leave`.
 
 ## Peer runs
 

@@ -8,7 +8,7 @@ import { paths as defaultPaths } from './bus/paths.js';
 import { applyEvent, reapRegistry, readAuthoritative } from './bus/transaction.js';
 import { relayError } from './protocol.js';
 import { describe, refusalReason, retryEscapes, readRecoveryInput, failureReply, parseNoticeReply, combineContext } from './dispatch-failure.js';
-import { loadSubscribers, loadSubscribersFrom, matchSubscribers, checkBudget, budgetFor, RECONCILE } from './subscribers.js';
+import { loadSubscribers, loadSubscribersFrom, matchSubscribers, hasConfiguredGuard, checkBudget, budgetFor, RECONCILE } from './subscribers.js';
 import { CLEANUP_MS, SUPERVISOR_STARTUP_MS as STARTUP_MS } from './child.js';
 import { resolveExecutable } from './executable.js';
 import { createProcessOps } from './bus/proc.js';
@@ -128,6 +128,22 @@ export async function runObservers(observers, inputFor, { clock, workDeadline, l
 
 // Leave the subscriber time to close its socket and write a normal guard reply.
 const ADDRESSED_REPLY_RESERVE_MS = 100;
+/**
+ * Private keys this guard requires that failed their structural or size bound on this event.
+ * Stop and SubagentStop guards evaluate their own exemptions first, so relay delivers invalid Facts
+ * explicitly there instead of short-circuiting them.
+ * @param {import("./types.js").Subscriber} guard @param {import("./types.js").HookEvent} event @returns {string[]}
+ */
+function invalidRequiredFields(guard, event) {
+  if (event.kind === 'before-tool' && guard.privateFields === undefined) {
+    return event.private.toolInput?.status !== 'valid' ? ['toolInput'] : [];
+  }
+  if ((event.kind === 'before-tool' || event.kind === 'prompt') && guard.privateFields !== undefined) {
+    const fields = guard.privateFields.find((entry) => entry.nativeEvent === event.nativeEvent)?.fields ?? [];
+    return fields.filter((key) => Object.hasOwn(event.private, key) && event.private[key]?.status === 'invalid');
+  }
+  return [];
+}
 /** @param {import("./types.js").Subscriber[]} guards @param {import("./types.js").HookEvent} event @param {import("./types.js").Capability} capability
  * @param {{clock: () => number, workDeadline: number, optionalDeadline: number, launch: Launch, started: () => boolean, sessionHandle: () => import('./types.js').Handle|null}} deps @param {string[]} diagnostics */
 async function runGuards(guards, event, capability, { clock, workDeadline, optionalDeadline, launch, started, sessionHandle }, diagnostics) {
@@ -155,6 +171,11 @@ async function runGuards(guards, event, capability, { clock, workDeadline, optio
     } else if (clock() >= workDeadline) {
       error ??= relayError('DEADLINE_EXCEEDED', `guard ${guard.name} did not start before the deadline`);
       break;
+    }
+    const invalidFields = invalidRequiredFields(guard, event);
+    if (invalidFields.length > 0) {
+      recordFailure(relayError('INVALID_INPUT', `guard ${guard.name} requires invalid private field(s): ${invalidFields.join(', ')}`));
+      continue;
     }
     let input, result, selected;
     try {
@@ -250,8 +271,10 @@ async function dispatchOnce({ harness, nativeEvent, input, outerMs, subscribersP
   // A retry-escaping Stop reads its input first, with a fixed bound, so configuration, budget or
   // input failures can still see a validated retry flag and must not block that retry again.
   const recovery = retryEscapes(harness, nativeEvent) ? await readRecoveryInput(input, { harness, nativeEvent, clock }) : null;
+  let guardlessVerified = false;
   /** @param {import("./types.js").Failure} error */
-  const fail = (error) => failureReply({ adapter, harness, nativeEvent, retry: recovery?.retry ?? null, error, diagnostics: diagnosticsFor(diagnostics) });
+  const fail = (error) => failureReply({ adapter, harness, nativeEvent, retry: recovery?.retry ?? null, error,
+    guardlessInputTooLarge: guardlessVerified, diagnostics: diagnosticsFor(diagnostics) });
   /** @type {ReturnType<typeof budgetFor>} */
   let budget;
   try { budget = budgetFor({ harness, nativeEvent, outerMs }); }
@@ -295,9 +318,10 @@ async function dispatchOnce({ harness, nativeEvent, input, outerMs, subscribersP
       optionalFits = false;
       diagnostics.push(`ADDRESSED_DELIVERY_FAILED: ${nativeEvent} DEADLINE_EXCEEDED`);
     }
+    guardlessVerified = !hasConfiguredGuard(config, harness, hookEvent.kind, nativeEvent);
     let raw;
     if (recovery === null) raw = await readInput(input, { clock, deadline: Math.min(workDeadline, start + budget.inputMs) });
-    else if (recovery.raw === null) throw relayError(recovery.errorCode ?? 'INVALID_INPUT', 'native input could not be read within the recovery bound');
+    else if (recovery.raw === null) throw relayError(recovery.errorCode ?? 'INVALID_INPUT', recovery.errorMessage ?? 'native input could not be read within the recovery bound');
     else raw = recovery.raw;
     event = normalizeHookEvent(harness, nativeEvent, raw, { invokingCwd });
     // agy Stop reaches its policy even when registry identity is unusable; publication is then skipped
@@ -308,9 +332,6 @@ async function dispatchOnce({ harness, nativeEvent, input, outerMs, subscribersP
     if (registryEvent?.background === null) diagnostics.push('BACKGROUND_UNREADABLE: background_tasks is not a list of {type, status} entries');
     const matching = matchSubscribers(config, event);
     guards = matching.filter((subscriber) => subscriber.role === 'guard' && (optionalFits || subscriber.purpose === undefined));
-    // A guard decides on the tool input it is given; when that input crossed its bound, a matching
-    // guard is an infrastructure failure, never a manufactured refusal of an unguarded tool call.
-    if (guards.length && hookEvent.kind === 'before-tool' && event.private.toolInput?.status !== 'valid') throw relayError('INVALID_INPUT', 'native tool input exceeds its structural bound for a matching guard');
     notices = matching.filter((subscriber) => subscriber.role === 'notice');
     observers = matching.filter((subscriber) => subscriber.role === 'observer');
   } catch (caught) { return fail(/** @type {import('./types.js').Failure} */ (caught)); }
@@ -367,7 +388,10 @@ async function dispatchOnce({ harness, nativeEvent, input, outerMs, subscribersP
       for (const failure of failures) diagnostics.push(describe(failure));
       return failureReply({ adapter, harness, nativeEvent, explicitDenial: denial, diagnostics: [] });
     }
-    if (error) return failureReply({ adapter, harness, nativeEvent, retry: recovery?.retry ?? null, error, diagnostics: [] });
+    if (error) {
+      for (const failure of failures.slice(1)) diagnostics.push(describe(failure));
+      return failureReply({ adapter, harness, nativeEvent, retry: recovery?.retry ?? null, error, diagnostics: [] });
+    }
     if (optionalDenial !== null && (await finishSupervisor())?.cleanup === 'complete') {
       return failureReply({ adapter, harness, nativeEvent, explicitDenial: optionalDenial, diagnostics: [] });
     }

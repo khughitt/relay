@@ -95,8 +95,11 @@ function validateSubscriber(v, index) {
     nativeEvents: nativeEvents && [...nativeEvents], argv: [...v.argv], timeoutMs: v.timeoutMs, ...(v.purpose === undefined ? {} : { purpose: v.purpose }) };
   if (!observer) {
     if (Object.hasOwn(v, 'registry')) fail(`${where}: registry applies only to observers`);
-    if (Object.hasOwn(v, 'privateFields')) fail(`${where}: privateFields applies only to observers; a ${v.role} already receives its event's private fields`);
+    if (v.role === 'notice' && Object.hasOwn(v, 'privateFields')) fail(`${where}: privateFields applies only to guards and observers`);
     requireChannel(where, selector, v.role === 'guard' ? 'refuse' : 'context');
+    if (v.role === 'guard' && v.privateFields !== undefined) {
+      return { ...base, privateFields: validatePrivateFields(where, v.privateFields, selector) };
+    }
     return base;
   }
   if (!['occurrence', 'snapshot'].includes(v.registry)) fail(`${where}: an observer must declare registry "occurrence" or "snapshot"`);
@@ -176,6 +179,15 @@ export function matchSubscribers(config, event) {
 
 /** @param {import("./types.js").Subscribers} config */
 export const matchReconcile = (config) => config.subscribers.filter((subscriber) => subscriber.role === 'observer' && subscriber.registry === 'snapshot' && subscriber.kinds.includes(RECONCILE));
+
+/** Whether config defines any guard for (harness, kind, nativeEvent), ignoring tools.
+ * @param {import("./types.js").Subscribers} config @param {string} harness @param {string} kind @param {string} nativeEvent */
+export function hasConfiguredGuard(config, harness, kind, nativeEvent) {
+  return config.subscribers.some((subscriber) => subscriber.role === 'guard'
+    && (/** @type {string[]} */ (subscriber.kinds)).includes(kind)
+    && admits(subscriber, harness)
+    && selects(subscriber, nativeEvent));
+}
 
 /** @param {{harness?: string|null, nativeEvent?: string|null, outerMs?: number}} [options] @returns {import("./types.js").Budget} */
 export function budgetFor({ harness = null, nativeEvent = null, outerMs } = {}) {

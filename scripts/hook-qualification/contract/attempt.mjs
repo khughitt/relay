@@ -16,7 +16,7 @@ import { endSurvivors, pruneRuns, runDirOf, runsRoot, supervise } from './superv
  * @typedef {{env: NodeJS.ProcessEnv, now: () => Date, pid: number, processOps: import('./attempts.mjs').ProcessView,
  *   command: (run: {harness: string, mode: string, version: string, binary: string, runDir: string}) => string[],
  *   childEnv: (runDir: string) => Record<string, string>, deadlineMs: number, proc: string,
- *   notify: (alarm: import('./alarms.mjs').Alarm) => boolean, settingsFiles: (store: import("../../../src/types.js").ContractStore) => string[],
+ *   notify: (notice: import('./alarms.mjs').Notice) => boolean, settingsFiles: (store: import("../../../src/types.js").ContractStore) => string[],
  *   readSettings: (file: string) => string, committed: (harness: string) => any, platform: string, log: (line: string) => void,
  *   hostname: string, outsideHome: (file: string) => boolean, promoteTo: Record<string, string>}} Host
  */
@@ -24,7 +24,7 @@ import { endSurvivors, pruneRuns, runDirOf, runsRoot, supervise } from './superv
 /**
  * Raises the alarms a mode's state calls for, under the store lock: a drift alarm for each drift cell of the
  * block this attempt wrote, and a cannot-run alarm while the mode's latest counted attempt at this version
- * ended without completing (cleared once it completes). Notifies the alarms that are new.
+ * ended without completing (cleared once it completes). Notifies the alarms that are new, recording the notice.
  * @param {Host} host @param {{harness: string, version: string, mode: string, preflight: import('./attempts.mjs').Preflight, attempt?: string, block?: import("../../../src/types.js").ContractBlock}} options
  */
 export async function raiseAlarms(host, { harness, version, mode, preflight, attempt, block }) {
@@ -56,8 +56,24 @@ export async function raiseAlarms(host, { harness, version, mode, preflight, att
     if (upsertAlarm(store, alarm)) fresh.push(alarm);
     return store;
   });
-  for (const alarm of fresh) { host.notify(alarm); host.log(alarm.text); }
+  await notifyRaised(host, harness, fresh);
   return fresh;
+}
+
+/**
+ * Shows each newly raised alarm of one harness as a desktop notice and logs its text, then records
+ * `lastNotified` on those whose notice was delivered. An undelivered one stays unrecorded, so the next
+ * pass's summary covers it.
+ * @param {Host} host @param {string} harness @param {import('./alarms.mjs').Alarm[]} alarms
+ */
+export async function notifyRaised(host, harness, alarms) {
+  const at = host.now().toISOString(), shown = new Set();
+  for (const alarm of alarms) { if (host.notify(alarm)) shown.add(alarm.id); host.log(alarm.text); }
+  if (!shown.size) return;
+  await updateStore(storePath(harness, host.env), harness, (store) => {
+    for (const alarm of activeAlarms(store)) if (shown.has(alarm.id)) alarm.lastNotified = at;
+    return store;
+  });
 }
 
 /**

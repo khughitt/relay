@@ -254,3 +254,21 @@ test('quiet release sees a closed strong hold through restart and ignores inform
   const status = await inbox.quietHost.status({id:quiet.id,actor});
   assert.equal(status.rows[0].withheld,strong.id);
 });
+
+test('verdict counts open launches: a running launch is busy, unknown launcher liveness caps the verdict', async () => {
+  const { verdict, launchStatus } = await import('../../../src/serve/quiet-host/status.js');
+  const { makeHold } = await import('../../../src/interaction/hold.js');
+  const { makeLaunch, markLaunchLive } = await import('../../../src/interaction/launch.js');
+  const hold = { ...makeHold({ id: randomUUID(), openedAt: NOW, deadline: NOW + 50, expiresAt: NOW + 100, exemption: null,
+    host: HANDLE.host, snapshot: 'fixture', rows: [{ agentId: member.agentId, process: HANDLE, source: 'issuance', root: null,
+      live: 'alive', receivedAt: null, waits: [], waited: false, woke: false, observation, unavailable: false }] }), coverage: [route] };
+  const running = makeLaunch({ id: randomUUID(), launcher: OTHER_HANDLE, label: 'worker' }, NOW);
+  const unknown = markLaunchLive(running, NOW + 1, 'unknown');
+  assert.deepEqual(launchStatus(running), { state: 'busy', reason: 'admitted launch running' });
+  assert.deepEqual(launchStatus(unknown), { state: 'unverifiable', reason: 'launcher liveness unknown' });
+  assert.equal(verdict(hold, []), 'all quiet');
+  assert.equal(verdict(hold, [running]), 'not quiet');
+  assert.equal(verdict(hold, [unknown]), 'quiet except unverifiable');
+  assert.equal(verdict({ ...hold, coverage: null }, [unknown]), 'unknown');
+  assert.equal(verdict({ ...hold, close: { revision: 2, at: NOW + 1, actor, reason: 'explicit', operationId: randomUUID() } }, [running]), 'released');
+});

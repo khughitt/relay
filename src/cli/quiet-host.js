@@ -9,6 +9,7 @@ import { relayError } from '../protocol.js';
 import { connectSocket } from '../serve/client.js';
 import { servePaths } from '../serve/socket-path.js';
 import { resolveActor, readCliInput, unwrapReply } from './session.js';
+import { LAUNCH_EXITS, LEAVE_EXITS, enterLaunch, leaveLaunch } from './quiet-host-launch.js';
 
 /** @typedef {import('../types.js').Connection} Connection */
 /** @typedef {import('../types.js').QuietWaitReply} WaitReply */
@@ -96,7 +97,7 @@ function millis(value, flag, required = true) {
   if (value === undefined || !/^\d+$/.test(value) || !holdTime(number)) throw relayError('USAGE', `${flag} needs a nonnegative integer`);
   return number;
 }
-const verbs = /** @type {const} */ (['open','extend','close','lookup','status','watch','received','check','wait']);
+const verbs = /** @type {const} */ (['open','extend','close','lookup','status','watch','received','check','wait','enter','leave']);
 /** @param {string} action @param {string[]} args @param {import('./output.js').Flags} f
  * @param {import('./output.js').CliOutput} output @param {NodeJS.ProcessEnv} env
  * @param {() => Promise<import('../types.js').WhoamiResult>} whoami @param {NodeJS.ReadableStream} stdin */
@@ -120,6 +121,36 @@ export async function cliQuietHost(action, args, f, { mode, out }, env, whoami, 
       await write({ state: 'unknown', obligations: [] });
     }
     return 0;
+  }
+  // Launch admission needs no agent session: a standalone launcher calls it too.
+  if (verb === 'leave') {
+    const result = await leaveLaunch(socketPath, id);
+    await write(result);
+    return LEAVE_EXITS[result.state];
+  }
+  if (verb === 'enter') {
+    const pid = f['--pid'], label = f['--label'];
+    if (pid === undefined || !/^[1-9]\d*$/.test(pid) || !Number.isSafeInteger(Number(pid))) throw relayError('USAGE', '--pid needs a process ID');
+    if (label === undefined) throw relayError('USAGE', 'enter needs --label');
+    const waitMs = millis(f['--wait-ms'], '--wait-ms', false) ?? null;
+    let launcher = null;
+    try { launcher = createProcessOps().handleOf(Number(pid)); } catch { launcher = null; }
+    if (!launcher) {
+      await write({ state: 'refused', code: 'BINDING_UNCONFIRMED' });
+      return LAUNCH_EXITS.refused;
+    }
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    process.once('SIGINT', cancel);
+    process.once('SIGTERM', cancel);
+    try {
+      const result = await enterLaunch(socketPath, { id, launcher, label }, waitMs, controller.signal);
+      await write(result);
+      return LAUNCH_EXITS[result.state];
+    } finally {
+      process.removeListener('SIGINT', cancel);
+      process.removeListener('SIGTERM', cancel);
+    }
   }
   const agent = resolveActor(await whoami(), { allowUser: true, allowWorker: true, command: `quiet-host ${verb}` });
   if (agent && !agent.process) throw relayError('BINDING_UNCONFIRMED', 'quiet-host requires a full session process handle');

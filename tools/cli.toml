@@ -4098,6 +4098,19 @@ args = [{ name = "id", value = "string", required = true }]
 options = [{ names = ["--slice-ms"], value = "int" }, { names = ["--attachment-id"], value = "string" }]
 
 [[cli.relay.commands]]
+path = ["quiet-host", "enter"]
+summary = "Ask to start work that every active quiet-host hold counts as load"
+output = "json"
+args = [{ name = "id", value = "string", required = true }]
+options = [{ names = ["--pid"], value = "int", required = true }, { names = ["--label"], value = "string", required = true }, { names = ["--wait-ms"], value = "int" }]
+
+[[cli.relay.commands]]
+path = ["quiet-host", "leave"]
+summary = "End an admitted quiet-host launch"
+output = "json"
+args = [{ name = "id", value = "string", required = true }]
+
+[[cli.relay.commands]]
 path = ["addressed"]
 summary = "Exchange questions with a bound agent session"
 output = "none"

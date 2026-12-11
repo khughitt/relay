@@ -195,7 +195,7 @@ An event cwd that relay cannot use runs no subscriber; relay never substitutes a
 
 ### Subscriber output and private input
 
-Guards and notices receive every applicable private field, and an observer receives the ones it selects, so relay never forwards the raw stderr of a guard, a notice or a private-field observer, nor any malformed stdout, into its diagnostics or replies. It reports bounded metadata instead: subscriber, event, stable code, elapsed time and the selected executable. An ordinary observer's stderr lines are still forwarded. Diagnostics are capped at 64 KiB in aggregate. Valid reply text is intentionally returned: a guard's denial `reason` and a guard's or notice's `context` are trusted policy output, and relay cannot detect secrets in them.
+Notices and guards omitting `privateFields` receive every applicable private field, while guards declaring `privateFields` (including `[]`) and observers receive only their selected keys; relay never forwards the raw stderr of any guard (including one declaring `privateFields: []`), notice, or private-field observer, nor any malformed stdout, into its diagnostics or replies. It reports bounded metadata instead: subscriber, event, stable code, elapsed time and the selected executable. An ordinary observer's stderr lines are still forwarded. Diagnostics are capped at 64 KiB in aggregate. Valid reply text is intentionally returned: a guard's denial `reason` and a guard's or notice's `context` are trusted policy output, and relay cannot detect secrets in them.
 
 Policy owners migrating from the schema-1 envelope: a guard that explained a denial on stderr must put that explanation in its reply's `reason`; informational text for the model belongs in a valid `context`. Neither is a place to echo private input to restore debugging.
 
@@ -497,6 +497,8 @@ absolute UTC epoch milliseconds. Request, operation, and attachment IDs are UUID
 | `watch` | `ID`. Streams the aggregate status as newline-delimited JSON. |
 | `received`, `check` | `ID`. A bound recipient records receipt or asks HQ to refresh its own row. |
 | `wait` | `ID [--slice-ms MS] [--attachment-id UUID]`. Waits on this request, retaining its attachment ID on reconnect. A slice returns `still held`, `released`, `cancelled` or service unavailable. The maximum slice is ten minutes. |
+| `enter` | `ID --pid PID --label TEXT [--wait-ms MS]`. Asks to start work under the launch ID, bound to process `PID`, which must outlive the work. Prints one `state` object; see the table below. Needs no agent session. |
+| `leave` | `ID`. Ends the launch: `{state: "ended", end}` exits 0, also on replay; `{state: "refused", code}` for `NOT_FOUND` or invalid input exits 1; `{state: "unknown"}` exits 5. It does not retry. |
 
 Supply the same operation ID when retrying an extension. A successful wait
 reports release only from a correlated service close reply. If the service
@@ -504,13 +506,40 @@ remains unavailable at the last known expiry, the wait reports that outcome
 and exits 1. The next guard lookup determines whether an extension applies.
 See [the quiet-host socket contract](questions.md#quiet-host-socket-contract).
 
+`enter` outcomes keep `held` and `unknown` apart:
+
+| `state` | Meaning | Exit | The launcher |
+| --- | --- | --- | --- |
+| `admitted` | Recorded, with `id`; every later hold counts it | 0 | Starts the work and calls `leave` when it ends |
+| `held` | Active holds withhold it; `holds` lists `id` and `expiresAt` | 3 | Does not start |
+| `unknown` | No socket, a refused connection, a 5-second request timeout, a Relay without the operation, an invalid reply, or a service error other than the four below | 5 | May start, saying the hold state was unknown |
+| `refused` | Exactly `CAPACITY`, `BINDING_UNCONFIRMED`, `ID_CONFLICT` or `INVALID_INPUT`, in `code` | 1 | Does not start |
+| `ended` | The ID names a launch that already ended; `end` says how | 1 | Does not start; a new launch takes a new ID |
+| `cancelled` | `SIGINT` or `SIGTERM`; `leave` reports the ID's fate: `ended`, `not admitted` or `unknown` | 4 | Does not start |
+
+Usage errors exit 2. A process whose handle cannot be captured is `refused`
+with `BINDING_UNCONFIRMED` before any request. `--wait-ms MS` retries a `held`
+answer once a second; each retry is a fresh admission. An unavailable service
+before any `held` answer is `unknown` at once. After one, the wait returns
+`held` with the holds last told when its limit comes first, and `unknown` only
+once their latest expiry has passed with the service still unavailable. A
+signal during an `enter` request waits for its reply and sends `leave` when
+it may have been admitted.
+
+After an `unknown` enter, send `leave` for that ID when the launched work
+ends, or straight away if the launcher does not start it: the request may have
+been admitted, and `NOT_FOUND` means it was not. After `cancelled` with `leave:
+"unknown"`, retry `leave`. A launcher whose own checks fail after `admitted`
+calls `leave` without starting. Relay ends a launch whose launcher dies, so a
+lost `leave` costs a false busy no longer than the launcher lives.
+
 ## Error codes
 
 Errors are ordinary `Error` instances carrying `code` and optional internal `cause` (causes may retain OS errors internally but are not serialized into diagnostics).
 
 Storage, process, lock, dispatch, install, and model error codes:
 
-- `INVALID_INPUT`, `INPUT_TOO_LARGE`, `INPUT_TIMEOUT`, `UNSUPPORTED_EVENT`, `UNSUPPORTED_HARNESS`
+- `INVALID_INPUT` (malformed native payload, invalid handle/input, or a guard's required private field failing its structural or size bound; preflight guard diagnostics name only the guard and invalid key(s)), `INPUT_TOO_LARGE` (native input exceeds the 4 MiB outer read bound; emits a nonblocking exit `0` continuation with empty stdout and stderr diagnostic only after validated config and budget establish zero guards for `(harness, kind, nativeEvent)`, failing closed otherwise), `INPUT_TIMEOUT`, `UNSUPPORTED_EVENT`, `UNSUPPORTED_HARNESS`
 - `INVALID_SCHEMA`, `CORRUPT_STATE`, `REGISTRY_SUPERSEDED` (`REGISTRY_SUPERSEDED` also appears as a diagnostic when a mutation replaces a schema-1 registry)
 - `PROCESS_UNREADABLE`, `PROCESS_UNAVAILABLE`, `DEADLINE_EXCEEDED`
 - `LOCK_TIMEOUT`, `LOCK_IDENTITY_UNKNOWN`, `LOCK_REPAIR_REQUIRED`, `LOCK_CLEANUP_FAILED`, `LOCK_OWNERSHIP_LOST` (see [`registry-lock-repair.md`](runbooks/registry-lock-repair.md))

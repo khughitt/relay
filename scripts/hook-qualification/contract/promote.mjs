@@ -1,9 +1,10 @@
 // @ts-check
 // Promotion (design revision 9): the declared probing host copies its contract store's observations into
 // the shared observations file other hosts admit on. A failed promotion raises one alarm per harness that
-// repeats every pass until a promotion succeeds; promotion never edits the store's observations.
+// stays active until a promotion succeeds; promotion never edits the store's observations.
 import { promoteObservations, readStore, storePath, updateStore } from '../../../src/qualification/index.js';
 import { activeAlarms, clearAlarm, upsertAlarm } from './alarms.mjs';
+import { notifyRaised } from './attempt.mjs';
 
 /** @param {string} harness */
 export const promoteAlarmId = (harness) => `promote-failed-${harness}`;
@@ -11,11 +12,11 @@ export const promoteAlarmId = (harness) => `promote-failed-${harness}`;
 /**
  * Promotes every observation in the harness's store that the target lacks. On success it clears the
  * harness's promote-failed alarm; on a refusal or an I/O error it raises (or refreshes) that alarm,
- * notifying only when it is new and `notify` is set (a watch pass leaves the repeat to its re-raise step).
- * @param {import('./attempt.mjs').Host} host @param {{harness: string, target: string, notify?: boolean}} options
+ * notifying only when it is new (a watch pass's re-raise step covers it in the daily summary after that).
+ * @param {import('./attempt.mjs').Host} host @param {{harness: string, target: string}} options
  * @returns {Promise<{promoted: true, added: number, total: number}|{promoted: false, cause: string}>}
  */
-export async function promoteHarness(host, { harness, target, notify = true }) {
+export async function promoteHarness(host, { harness, target }) {
   const file = storePath(harness, host.env), id = promoteAlarmId(harness);
   /** @type {{promoted: true, added: number, total: number}|{promoted: false, cause: string}} */
   let result;
@@ -47,6 +48,6 @@ export async function promoteHarness(host, { harness, target, notify = true }) {
       + 'they keep waiting for what this host observed. Check the writer declaration (probing-hosts.json beside the file) and the file\'s directory.' };
   let fresh = false;
   await updateStore(file, harness, (store) => { fresh = upsertAlarm(store, alarm); return store; });
-  if (fresh && notify) { host.notify(alarm); host.log(alarm.text); }
+  if (fresh) await notifyRaised(host, harness, [alarm]);
   return result;
 }

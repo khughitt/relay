@@ -8,8 +8,12 @@ Node 22 and 26. Each job passed all 784 tests with zero reported skips and zero
 excluded modules. [Accepted hosted run](https://github.com/khughitt/relay/actions/runs/41063297144)
 
 Use `just test-one <file>` or `just test-one --test-name-pattern '<regex>' <file>`
-while implementing. Arguments pass intact to Node. Fast and full targets both
-run the entire npm test script; there is no affected-test selector.
+while implementing. Arguments pass intact to Node, including any runner flags
+placed before the file paths. Fast and full targets both run the entire npm test
+script, with at most four test files running concurrently and a 60-second Node
+test timeout. The Darwin probe's D2 suite uses the same limits for its explicit
+file list. On Node 26, a handle left open after a test has passed can still keep
+the process alive.
 
 A valid `.tt.toml` at the invoking checkout's Git root overrides the stage
 default. Without that file, the test wrapper uses the registered stage reported

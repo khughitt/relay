@@ -70,14 +70,15 @@ export function registryEventFor(event) {
 }
 
 /**
- * The stdin envelope for one subscriber. Guards and notices receive every applicable private field;
- * an observer receives only the private fields it selected for this native event.
+ * The stdin envelope for one subscriber. Notices and guards omitting privateFields receive every
+ * applicable private field; guards with privateFields (including []) and observers receive only
+ * the keys they selected for this native event.
  * @param {import("../types.js").HookEvent} event @param {import("../types.js").Subscriber} subscriber @param {import("../types.js").RegistryAccess} registry
  * @returns {import("../types.js").SubscriberEnvelope}
  */
 export function projectEnvelope(event, subscriber, registry) {
   let selected = event.private;
-  if (subscriber.role === 'observer') {
+  if (subscriber.role === 'observer' || (subscriber.role === 'guard' && subscriber.privateFields !== undefined)) {
     const fields = subscriber.privateFields?.find((entry) => entry.nativeEvent === event.nativeEvent)?.fields ?? [];
     selected = Object.fromEntries(fields.filter((key) => Object.hasOwn(event.private, key)).map((key) => [key, event.private[key]]));
   }

@@ -1,7 +1,7 @@
 // @ts-check
 // Contract probe alarms: drift and cannot-run alarms kept in the host contract store, the settings files whose
-// hook tables wire a drifted route with the cutover that would roll it back, the desktop notice, and the
-// recovered check that clears a drift alarm.
+// hook tables wire a drifted route with the cutover that would roll it back, the desktop notices (one when an
+// alarm is raised, then a daily summary while any stay active), and the recovered check that clears a drift alarm.
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -12,12 +12,15 @@ import { commandWords, routeOf } from '../hook-settings.mjs';
  * @typedef {import("../../../src/types.js").ContractStore} ContractStore
  * @typedef {{file: string, wired: boolean|null, error?: string}} Wiring
  * @typedef {{id: string, kind: 'drift'|'cannot-run'|'promote-failed', harness: string, version: string, mode: string, raised: string, lastRaised: string,
- *   cleared: {at: string, reason: string}|null, attempt: string, event?: string, role?: string, check?: string, evidence?: string[],
+ *   lastNotified?: string, cleared: {at: string, reason: string}|null, attempt: string, event?: string, role?: string, check?: string, evidence?: string[],
  *   files?: string[], outcome?: string, cause?: string|null, retry?: string, text: string}} Alarm
+ * @typedef {{kind: Alarm['kind']|'summary', text: string}} Notice
  */
 
 const slug = (/** @type {string} */ value) => value.replace(/[^A-Za-z0-9._-]+/g, '_');
 const EVIDENCE = 400;
+/** How long an active alarm goes without a desktop notice before a pass sends the summary. */
+export const REMIND_MS = 24 * 3600 * 1000;
 
 /** The words of a hook command: parsed when the generator's syntax allows, else split on whitespace with quotes dropped. @param {string} command */
 function words(command) {
@@ -108,7 +111,8 @@ export function driftText(alarm, wiring, cutovers) {
   }
   if (role === 'observer') lines.push('An observer route cannot block the harness; leaving it wired is the operator\'s choice.');
   lines.push(`Clears when no relay hook for ${event} remains in the declared settings files, the cutover targets and the files this alarm named`
-    + ` (once it has named one), or the installed ${harness} has ${check} observed: contract.mjs recovered --alarm ${alarm.id} --settings FILE...`);
+    + ` (once it has named one), when the installed ${harness} has ${check} observed, or when another installed ${harness} version's probe records ${check}`
+    + ` passed or not-applicable (or drift under that version's own active alarm): contract.mjs recovered --alarm ${alarm.id} --settings FILE...`);
   return lines.join('\n');
 }
 
@@ -132,7 +136,8 @@ export const activeAlarms = (store) => /** @type {Alarm[]} */ (store.alarms).fil
 
 /**
  * Adds the alarm when no active alarm has its id, else refreshes the active one's fields (keeping when it
- * was first raised and every file it has named). Returns whether it is new.
+ * was first raised, its last notice, which a raised alarm never carries, and every file it has named).
+ * Returns whether it is new.
  * @param {ContractStore} store @param {Alarm} alarm
  */
 export function upsertAlarm(store, alarm) {
@@ -143,6 +148,31 @@ export function upsertAlarm(store, alarm) {
   }
   store.alarms.push(alarm);
   return true;
+}
+
+/**
+ * Whether an active alarm is owed a notice: it has never been shown (raised before notices were tracked, or
+ * raised without one), or its last notice is a day old. @param {Alarm} alarm @param {Date} now
+ */
+export const reminderDue = (alarm, now) => !alarm.lastNotified || now.getTime() - Date.parse(alarm.lastNotified) >= REMIND_MS;
+
+/**
+ * The one notice that stands for every active alarm: how many, counted per harness, version, mode and kind,
+ * and where their full text is.
+ * @param {Alarm[]} alarms @returns {Notice}
+ */
+export function summaryNotice(alarms) {
+  /** @type {Map<string, Map<string, number>>} */
+  const groups = new Map();
+  for (const alarm of alarms) {
+    const key = `${alarm.harness} ${alarm.version} ${alarm.mode}`, kinds = groups.get(key) ?? new Map();
+    kinds.set(alarm.kind, (kinds.get(alarm.kind) ?? 0) + 1);
+    groups.set(key, kinds);
+  }
+  const counted = [...groups].map(([key, kinds]) => `${key}: ${[...kinds].map(([kind, n]) => `${n} ${kind}`).join(', ')}`).join('; ');
+  const one = alarms.length === 1;
+  return { kind: 'summary', text: `${alarms.length} relay contract alarm${one ? ' is' : 's are'} still active: ${counted}. `
+    + `Each was shown when raised; the full text is in journalctl --user -u relay-contract-watch and node scripts/hook-qualification/contract.mjs alarms.` };
 }
 
 /** @param {ContractStore} store @param {string} id @param {string} at @param {string} reason */
@@ -160,7 +190,11 @@ export function clearAlarm(store, id, at, reason) {
 export const namedFiles = (alarm, found) => [...new Set([...(alarm.files ?? []), ...found])];
 
 /**
- * Whether a drift alarm's route has recovered. Either the installed harness version has the check observed
+ * Whether a drift alarm's route has recovered. An alarm for a version the host no longer runs is superseded
+ * once the installed version's probe records the same check conclusively (passed or not-applicable, or drift
+ * while the installed version's own drift alarm for the route is active: `carried`), whatever settings files it
+ * names: it is this host's observation of a version it has left. A drift no active alarm carries (from the
+ * committed record, or under an alarm since cleared) leaves it in place. Otherwise either the installed harness version has the check observed
  * (passed or not-applicable at exactly that version and mode, in the committed record merged with the host
  * store), or the alarm has named at least one settings file and a fresh read of every file scanned (the
  * declared settings files, the cutover targets and the files the alarm named) shows no relay hook carrying
@@ -168,17 +202,21 @@ export const namedFiles = (alarm, found) => [...new Set([...(alarm.files ?? []),
  * means the scan missed the route's hook table, not that it was removed.
  * Version-based recovery is skipped when the alarm names a settings file in `shared`, one lying outside this
  * host's home: other hosts read that file too, and the version installed here says nothing about theirs, so
- * such an alarm clears only on the scan.
- * @param {{alarm: Alarm, wiring: Wiring[], installed: string|null, merged: import("../../../src/types.js").MergedQualification, platform: string, shared?: string[]}} options
+ * such an alarm at the installed version clears only on the scan.
+ * @param {{alarm: Alarm, wiring: Wiring[], installed: string|null, merged: import("../../../src/types.js").MergedQualification, platform: string, shared?: string[], carried: boolean}} options
  * @returns {{recovered: boolean, reason: string}}
  */
-export function recoveredCheck({ alarm, wiring, installed, merged, platform, shared = [] }) {
+export function recoveredCheck({ alarm, wiring, installed, merged, platform, shared = [], carried }) {
   const cell = installed === null ? null : merged.cells.find((o) => o.version === installed && o.sessionMode === alarm.mode && o.platform === platform
     && o.event === alarm.event && o.role === alarm.role && o.check === alarm.check);
   const observed = cell && ['passed', 'not-applicable'].includes(cell.cell.status);
   if (observed && !shared.length) return { recovered: true, reason: `the installed ${alarm.harness} ${installed} has ${alarm.check} observed ${cell.cell.status} (${cell.cell.at})` };
+  if (cell && installed !== alarm.version && (observed || (cell.cell.status === 'drift' && carried))) {
+    return { recovered: true, reason: `${alarm.harness} ${alarm.version} is no longer installed: ${installed} has ${alarm.check} ${cell.cell.status} for ${alarm.event} (${alarm.role}) in ${alarm.mode} mode (${cell.cell.at})`
+      + (cell.cell.status === 'drift' ? `, which ${installed}'s own active drift alarm carries` : '') };
+  }
   const version = shared.length
-    ? `the installed version does not clear it: ${shared.join(', ')} ${shared.length === 1 ? 'lies' : 'lie'} outside this host's home, so other hosts read ${shared.length === 1 ? 'it' : 'them'} and only removing the route clears the alarm`
+    ? `the installed version does not clear it: ${shared.join(', ')} ${shared.length === 1 ? 'lies' : 'lie'} outside this host's home, so other hosts read ${shared.length === 1 ? 'it' : 'them'}; only removing the route, or another installed version's probe recording ${alarm.check} passed or not-applicable (or drift under its own active alarm), clears the alarm`
     : `the installed ${alarm.harness} ${installed ?? 'version is unknown'}${cell ? ` has ${alarm.check} ${cell.cell.status}` : ` has no ${alarm.check} observation in ${alarm.mode} mode`}`;
   const read = wiring.map((entry) => entry.file).join(', ') || 'no file';
   if (!alarm.files?.length) {
@@ -215,9 +253,9 @@ export function mergedFor(harness, committed, store) {
  */
 export function desktopNotifier(env, run = spawnSync) {
   const bus = env.DBUS_SESSION_BUS_ADDRESS ?? (env.XDG_RUNTIME_DIR && existsSync(join(env.XDG_RUNTIME_DIR, 'bus')) ? `unix:path=${join(env.XDG_RUNTIME_DIR, 'bus')}` : null);
-  return (/** @type {Alarm} */ alarm) => {
+  return (/** @type {Notice} */ notice) => {
     if (bus === null) return false;
-    const result = run('notify-send', ['--app-name', 'relay', '--urgency', 'critical', `relay contract probe: ${alarm.kind}`, alarm.text],
+    const result = run('notify-send', ['--app-name', 'relay', '--urgency', 'critical', `relay contract probe: ${notice.kind}`, notice.text],
       { env: { PATH: env.PATH ?? '/usr/bin:/bin', HOME: env.HOME ?? '/nonexistent', DBUS_SESSION_BUS_ADDRESS: bus, ...(env.XDG_RUNTIME_DIR ? { XDG_RUNTIME_DIR: env.XDG_RUNTIME_DIR } : {}) },
         encoding: 'utf8', timeout: 10000 });
     return result.status === 0;

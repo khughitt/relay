@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chmod, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
-import { validateSubscribers, loadSubscribers, loadSubscribersFrom, matchSubscribers, matchReconcile, budgetFor, checkBudget, RECONCILE } from '../src/subscribers.js';
+import { validateSubscribers, loadSubscribers, loadSubscribersFrom, matchSubscribers, matchReconcile, hasConfiguredGuard, budgetFor, checkBudget, RECONCILE } from '../src/subscribers.js';
 import { adapterFor } from '../src/adapters/index.js';
 import { normalizeHookEvent } from '../src/adapters/hook-event.js';
 import { subscriberConfig, tempPaths, writeSubscribers } from './fixtures/relay-state.js';
@@ -178,7 +178,7 @@ test('Codex Stop and SubagentStop guards bind separately through hook kinds', ()
   assert.throws(() => validateSubscribers(subscriberConfig([guard({ kinds: ['child-stop'], harnesses: ['claude-code'], tools: null })])), { code: 'INVALID_CONFIG', message: /claude-code child-stop has no refusal channel/ });
 });
 
-test('roles: notices need a context channel, observers declare registry use, and only observers select private fields', () => {
+test('roles: notices need a context channel, observers declare registry use, and notices reject private fields', () => {
   const notice = (over = {}) => ({ name: 'notice', role: 'notice', kinds: ['prompt'], harnesses: ['claude-code'], argv: ['true'], timeoutMs: 100, ...over });
   const counter = (over = {}) => observer({ name: 'counter', registry: 'occurrence', kinds: ['after-tool', 'tool-error'], harnesses: ['claude-code'], tools: ['Bash'],
     privateFields: [{ nativeEvent: 'PostToolUse', fields: ['command', 'durationMs'] }], ...over });
@@ -187,7 +187,7 @@ test('roles: notices need a context channel, observers declare registry use, and
   assert.deepEqual(config.subscribers[1].privateFields, [{ nativeEvent: 'PostToolUse', fields: ['command', 'durationMs'] }]);
   const bad = [
     notice({ harnesses: undefined }), notice({ kinds: ['session-end'] }), notice({ kinds: ['turn-end'] }), notice({ registry: 'occurrence' }),
-    notice({ privateFields: [] }), guard({ registry: 'snapshot' }), guard({ privateFields: [{ nativeEvent: 'PreToolUse', fields: ['command'] }] }),
+    notice({ privateFields: [] }), notice({ privateFields: [{ nativeEvent: 'UserPromptSubmit', fields: ['prompt'] }] }), guard({ registry: 'snapshot' }),
     observer({ registry: undefined }), observer({ registry: 'both' }),
     counter({ privateFields: [{ nativeEvent: 'PostToolUse', fields: ['*'] }] }),
     counter({ privateFields: [{ nativeEvent: 'PostToolUse', fields: ['command', 'command'] }] }),
@@ -251,4 +251,62 @@ test('addressed delivery is the dedicated last Claude Code Stop guard', () => {
     [{ ...optional, purpose: 'advisory' }],
   ]) assert.throws(() => validateSubscribers(subscriberConfig(list)), { code: 'INVALID_CONFIG' });
   assert.equal(validateSubscribers(subscriberConfig([mandatory])).subscribers[0].purpose, undefined);
+});
+
+test('guard privateFields distinguishes omitted from empty and validates entries across harnesses', () => {
+  const omitted = validateSubscribers(subscriberConfig([guard()])).subscribers[0];
+  assert.equal(Object.hasOwn(omitted, 'privateFields'), false);
+  assert.equal(omitted.privateFields, undefined);
+
+  const empty = validateSubscribers(subscriberConfig([guard({ privateFields: [] })])).subscribers[0];
+  assert.deepEqual(empty.privateFields, []);
+
+  const valid = validateSubscribers(subscriberConfig([
+    guard({ name: 'cmd', privateFields: [{ nativeEvent: 'PreToolUse', fields: ['command'] }] }),
+    guard({ name: 'prompt-and-tool', kinds: ['before-tool', 'prompt'], tools: null, harnesses: ['claude-code', 'codex'],
+      privateFields: [{ nativeEvent: 'PreToolUse', fields: ['command', 'toolInput'] }, { nativeEvent: 'UserPromptSubmit', fields: ['prompt'] }] }),
+    guard({ name: 'multi-stop', kinds: ['turn-end'], tools: null, harnesses: ['claude-code', 'codex'],
+      privateFields: [{ nativeEvent: 'Stop', fields: ['backgroundTasks', 'sessionCrons'] }] }),
+    guard({ name: 'agy-cmd', harnesses: ['agy'], privateFields: [{ nativeEvent: 'PreToolUse', fields: ['command'] }] }),
+  ]));
+  assert.deepEqual(valid.subscribers[0].privateFields, [{ nativeEvent: 'PreToolUse', fields: ['command'] }]);
+  assert.deepEqual(valid.subscribers[2].privateFields, [{ nativeEvent: 'Stop', fields: ['backgroundTasks', 'sessionCrons'] }]);
+
+  const bad = [
+    guard({ privateFields: null }),
+    guard({ privateFields: 'command' }),
+    guard({ privateFields: [{ nativeEvent: 'PreToolUse', fields: [] }] }),
+    guard({ privateFields: [{ nativeEvent: 'PreToolUse', fields: ['*'] }] }),
+    guard({ privateFields: [{ nativeEvent: 'PreToolUse', fields: ['command', 'command'] }] }),
+    guard({ privateFields: [{ nativeEvent: 'PreToolUse', fields: ['prompt'] }] }),
+    guard({ privateFields: [{ nativeEvent: 'PreToolUse', fields: ['command'] }, { nativeEvent: 'PreToolUse', fields: ['toolInput'] }] }),
+    guard({ privateFields: [{ nativeEvent: 'PreToolUse', fields: ['command'], extra: 1 }] }),
+    guard({ privateFields: [{ nativeEvent: 'PreToolUse' }] }),
+    guard({ privateFields: [{ nativeEvent: 'UserPromptSubmit', fields: ['prompt'] }] }),
+    guard({ kinds: ['turn-end'], tools: null, harnesses: ['codex'], privateFields: [{ nativeEvent: 'Stop', fields: ['backgroundTasks'] }] }),
+    guard({ kinds: ['before-tool', 'prompt'], tools: null, harnesses: ['claude-code'], nativeEvents: ['PreToolUse'],
+      privateFields: [{ nativeEvent: 'UserPromptSubmit', fields: ['prompt'] }] }),
+  ];
+  for (const value of bad) assert.throws(() => validateSubscribers(subscriberConfig([value])), { code: 'INVALID_CONFIG' }, JSON.stringify(value));
+});
+
+test('hasConfiguredGuard matches configured guards by harness, kind and nativeEvent ignoring tools', () => {
+  assert.equal(hasConfiguredGuard(validateSubscribers(subscriberConfig([])), 'claude-code', 'before-tool', 'PreToolUse'), false);
+  const noGuards = validateSubscribers(subscriberConfig([
+    observer({ name: 'obs', kinds: ['before-tool', 'prompt', 'turn-end'] }),
+    { name: 'note', role: 'notice', kinds: ['prompt'], harnesses: ['claude-code'], argv: ['true'], timeoutMs: 100 },
+  ]));
+  assert.equal(hasConfiguredGuard(noGuards, 'claude-code', 'before-tool', 'PreToolUse'), false);
+  assert.equal(hasConfiguredGuard(noGuards, 'claude-code', 'prompt', 'UserPromptSubmit'), false);
+
+  const bashOnly = validateSubscribers(subscriberConfig([
+    guard({ name: 'bash', harnesses: ['claude-code'], tools: ['Bash'] }),
+    guard({ name: 'codex-stop', kinds: ['turn-end'], harnesses: ['codex'], tools: null, nativeEvents: ['Stop'] }),
+  ]));
+  assert.equal(hasConfiguredGuard(bashOnly, 'claude-code', 'before-tool', 'PreToolUse'), true, 'tools filter is ignored');
+  assert.equal(hasConfiguredGuard(bashOnly, 'codex', 'before-tool', 'PreToolUse'), false);
+  assert.equal(hasConfiguredGuard(bashOnly, 'claude-code', 'prompt', 'UserPromptSubmit'), false);
+  assert.equal(hasConfiguredGuard(bashOnly, 'codex', 'turn-end', 'Stop'), true);
+  assert.equal(hasConfiguredGuard(bashOnly, 'codex', 'turn-end', 'OtherStop'), false, 'nativeEvents filter is honored');
+  assert.equal(hasConfiguredGuard(bashOnly, 'codex', 'child-stop', 'SubagentStop'), false);
 });
