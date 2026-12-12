@@ -5,7 +5,8 @@ import { dirname, join } from 'node:path';
 import { tempState, tempPaths } from '../fixtures/relay-state.js';
 import { loadStore, inboxPaths, RETENTION_MS, writeDurable } from '../../src/interaction/store.js';
 import * as L from '../../src/interaction/lifecycle.js';
-import { questionMessage, answerMessage, HANDLE, NOW, withdrawalMessage, deferMessage, noticeMessage, addressedQuestion, addressedAnswer } from '../fixtures/interaction.js';
+import * as N from '../../src/interaction/addressed-notice.js';
+import { questionMessage, answerMessage, HANDLE, OTHER_HANDLE, NOW, withdrawalMessage, deferMessage, noticeMessage, addressedQuestion, addressedAnswer, addressedNotice } from '../fixtures/interaction.js';
 
 const entry = (q = questionMessage()) => L.createEntry(q, { handback: false, waiter: HANDLE, now: NOW });
 // An io wrapper whose rename fails once for a path matching `when`: a crash between two writes.
@@ -539,4 +540,51 @@ test('open launches are indexed, rebuilt on reload, and ended ones prune after r
   assert.deepEqual(await store.prune(NOW + 2 + RETENTION_MS - 1), []);
   assert.deepEqual(await store.prune(NOW + 2 + RETENTION_MS), [ended.id]);
   assert.deepEqual(store.openLaunches(), [first]);
+});
+
+test('the notice eligibility index equals a filtered scan per boundary, through every transition and reload', async (t) => {
+  const p = await tempState(t);
+  let { store } = await loadStore(p.stateDir, { now: NOW });
+  const { sender, recipient } = addressedNotice();
+  // Same session ID on a new process: a replacement, never the original binding.
+  const replaced = { ...recipient, process: { ...OTHER_HANDLE, pid: 5151 } };
+  const members = [recipient, replaced, sender];
+  const create = (to, at) => { const { n } = addressedNotice(); return N.createAddressedNotice(n, sender, to, at); };
+  const scan = (member, boundary) => store.all().filter((e) => N.isAddressedNotice(e) && e.state === 'pending'
+    && e.route[boundary === 'mid-turn' ? 'push' : 'fallback'] === null && JSON.stringify(e.route.recipient) === JSON.stringify(member))
+    .sort((a, b) => a.log[0].seq - b.log[0].seq).map((e) => e.id);
+  const agree = (label) => {
+    for (const member of members) for (const boundary of ['mid-turn', 'turn-end']) {
+      const ids = store.pendingNotices(member, boundary).map((e) => e.id);
+      assert.deepEqual(ids, scan(member, boundary), `${label}: ${member.process.pid} ${boundary}`);
+      assert.equal(store.hasPending(member, boundary), ids.length > 0, `${label}: hasPending ${member.process.pid} ${boundary}`);
+    }
+  };
+  agree('empty');
+  const put = async (entry, label) => { const saved = await store.put(entry); agree(label); return saved; };
+  let a = await put(create(recipient, NOW), 'create a');
+  let b = await put(create(recipient, NOW + 1), 'create b');
+  let c = await put(create(replaced, NOW + 2), 'create c');
+  let d = await put(create(recipient, NOW + 3), 'create d');
+  await put(entry(), 'unrelated question');
+  assert.deepEqual(store.pendingNotices(recipient, 'mid-turn').map((e) => e.id), [a.id, b.id, d.id]);
+  a = await put(N.applyNoticeSlot(a, 'push', { boundary: 'mid-turn', route: 'claude-code:PreToolUse' }, NOW + 10).entry, 'reserve push');
+  // Spending the push slot clears mid-turn eligibility and leaves turn-end as it was.
+  assert.deepEqual([store.pendingNotices(recipient, 'mid-turn').map((e) => e.id), store.pendingNotices(recipient, 'turn-end').map((e) => e.id)],
+    [[b.id, d.id], [a.id, b.id, d.id]]);
+  assert.equal(store.pendingNotices(recipient, 'turn-end')[0].route.push.at, NOW + 10);
+  a = await put(N.applyNoticeSlot(a, 'fallback', { boundary: 'turn-end', route: 'claude-code:Stop' }, NOW + 11).entry, 'reserve fallback');
+  b = await put(N.applyNoticeReceipt(b, NOW + 12).entry, 'receipt');
+  c = await put(N.applyNoticeWithdraw(c, 'sender', NOW + 13).entry, 'withdraw');
+  d = await put(N.applyNoticeClock(d, d.notice.body.expiresAt).entry, 'expire');
+  assert.equal(store.hasPending(recipient, 'mid-turn') || store.hasPending(recipient, 'turn-end') || store.hasPending(replaced, 'turn-end'), false);
+  // Load reads entry files in name order; these IDs put the newer notice first, so order must come from admission.
+  const named = (id, at) => { const { n } = addressedNotice({ id, correlationId: id }); return N.createAddressedNotice(n, sender, recipient, at); };
+  const e = await put(named('ffffffff-0000-4000-8000-000000000000', NOW + 20), 'create e');
+  const f = await put(named('00000000-0000-4000-8000-000000000000', NOW + 21), 'create f');
+  ({ store } = await loadStore(p.stateDir, { now: NOW + 22 }));
+  agree('reload');
+  assert.deepEqual(store.pendingNotices(recipient, 'turn-end').map((x) => x.id), [e.id, f.id]);
+  assert.throws(() => store.hasPending(recipient, 'idle'), { code: 'INVALID_INPUT' });
+  assert.throws(() => store.pendingNotices({ agentId: recipient.agentId }, 'mid-turn'), { code: 'INVALID_INPUT' });
 });
