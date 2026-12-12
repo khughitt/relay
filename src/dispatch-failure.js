@@ -93,13 +93,16 @@ export function parseNoticeReply(text, { limit = CONTEXT_LIMIT } = {}) {
 }
 
 /**
- * Guard context, then notice context, each in configuration order, newline-separated. Guards that
- * overflow the limit are a guard failure; a notice that no longer fits is dropped whole (its index
- * returned), never clipped. Lengths are JavaScript string lengths, as the native ceilings count.
- * @param {string[]} guardContexts @param {string[]} noticeContexts @param {{limit?: number}} [options]
- * @returns {{context?: string, dropped: number[]}}
+ * Guard context, then notice context, then optional presenter context, each in configuration order,
+ * newline-separated. Guards that overflow the limit are a guard failure; a notice that no longer fits
+ * is dropped whole (its index returned), never clipped. The presenters' list is the lowest priority:
+ * when it does not all fit it is dropped whole (every name returned), never refused. Lengths are
+ * JavaScript string lengths, as the native ceilings count.
+ * @param {string[]} guardContexts @param {string[]} noticeContexts
+ * @param {{limit?: number, optional?: {name: string, context: string}[]}} [options]
+ * @returns {{context?: string, dropped: number[], optionalDropped: string[]}}
  */
-export function combineContext(guardContexts, noticeContexts, { limit = CONTEXT_LIMIT } = {}) {
+export function combineContext(guardContexts, noticeContexts, { limit = CONTEXT_LIMIT, optional = [] } = {}) {
   let context = guardContexts.join('\n');
   if (context.length > limit) throw relayError('UNSUPPORTED_REPLY', `combined guard context exceeds ${limit} characters`);
   /** @type {number[]} */
@@ -108,5 +111,11 @@ export function combineContext(guardContexts, noticeContexts, { limit = CONTEXT_
     const next = context ? `${context}\n${text}` : text;
     if (next.length > limit) dropped.push(index); else context = next;
   });
-  return context ? { context, dropped } : { dropped };
+  /** @type {string[]} */
+  let optionalDropped = [];
+  if (optional.length > 0) {
+    const presented = [context, ...optional.map((entry) => entry.context)].filter(Boolean).join('\n');
+    if (presented.length > limit) optionalDropped = optional.map((entry) => entry.name); else context = presented;
+  }
+  return context ? { context, dropped, optionalDropped } : { dropped, optionalDropped };
 }

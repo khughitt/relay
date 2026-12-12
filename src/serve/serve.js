@@ -49,7 +49,7 @@ export async function runServe({ env = process.env, signal, io = fs, clock = Dat
     const bindings = bindingProbes(registryPaths);
     const verifierLifetime = new AbortController();
     const opened = await openInbox({ stateDir, io, clock, expectAnswers, processOps, probeBindings: injectedOps ? undefined : bindings.probe, addressedAdmission: config.addressedAdmission,
-      broadcastAdmission: config.broadcastAdmission,
+      noticeAdmission: config.noticeAdmission, broadcastAdmission: config.broadcastAdmission,
       quietHost: { host: hostname(), readRegistry: (timing) => readSnapshot({ paths: registryPaths, ...timing }),
         verify: holdVerifier(config.holdVerifier, env, verifierLifetime.signal) },
       readAgents: async (timing) => (await readSnapshot({ paths: registryPaths, ...timing }))?.agents ?? null,

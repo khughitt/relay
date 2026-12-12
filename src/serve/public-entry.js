@@ -1,10 +1,12 @@
 // @ts-check
 /** @param {import('../types.js').Entry|null} entry */
-// Quiet-host holds and launches are service state, never inbox, phone or addressed reads.
-export const inboxVisible = (entry) => entry?.kind !== 'hold' && entry?.kind !== 'launch' && !(entry?.kind === 'question' && entry.route.addressed);
+// Quiet-host holds and launches are service state, never inbox, phone or addressed reads; addressed questions and
+// notices are read only through the addressed operations.
+export const inboxVisible = (entry) => entry?.kind !== 'hold' && entry?.kind !== 'launch' && entry?.kind !== 'addressed-notice'
+  && !(entry?.kind === 'question' && entry.route.addressed);
 /** @param {import('../types.js').Entry|null} entry @returns {import('../types.js').PublicEntry|null} */
 export function publicEntry(entry) {
-  if (!inboxVisible(entry) || entry?.kind === 'hold' || entry?.kind === 'launch') return null;
+  if (!inboxVisible(entry) || entry?.kind === 'hold' || entry?.kind === 'launch' || entry?.kind === 'addressed-notice') return null;
   if (entry?.kind !== 'question') return entry;
   if(!entry.route.connector)return {...entry,route:entry.route};
   // This is a public capability view; the durable owner never becomes a hook waiter.

@@ -78,6 +78,9 @@
  * @typedef {{handback:boolean,waiter:Handle|null,connector?:never,terminal?:never,addressed?:never}|{handback:true,connector:CodexOwner,terminal:boolean,waiter?:never,addressed?:never}|AddressedRoute} QuestionRoute
  * @typedef {EntryFrame & {kind: 'question', question: QuestionMessage, state: QuestionState, presentation: 'inbox'|'desktop', route: QuestionRoute, answer: AnswerMessage|null, handedAt: number|null, observed: NativeAnswers|null, withdrawal: {reason: string}|null, supersededBy: string|null, messages: {at: number, message: Message}[], observations: {at: number, surface: string, answers: NativeAnswers}[]}} QuestionEntry
  * @typedef {EntryFrame & {kind: 'notice', notice: NoticeMessage, state: 'active'|'expired', seen: boolean}} NoticeEntry
+ * @typedef {{boundary: 'mid-turn'|'turn-end', route: string, at: number}} NoticeSlot
+ * @typedef {{sender: PeerMember, recipient: PeerMember, push: NoticeSlot|null, fallback: NoticeSlot|null, receivedAt: number|null, senderLost: {status: 'gone'|'replaced', at: number}|null}} NoticeRoute
+ * @typedef {EntryFrame & {kind: 'addressed-notice', notice: NoticeMessage, state: 'pending'|'received'|'withdrawn'|'expired', route: NoticeRoute, withdrawal: {reason: 'sender'|'user'}|null}} AddressedNoticeEntry
  * @typedef {'open'|'join'|'message'|'close'} PeerKind
  * @typedef {'lead'|'reviewer'} PeerRole
  * @typedef {NoticeEntry & {seq: number}} PeerEntry
@@ -129,7 +132,7 @@
  * @typedef {HoldEntry|BroadcastEntry} AnyHold
  * @typedef {{id:string, launcher:Handle, label:string}} LaunchInput
  * @typedef {EntryFrame & LaunchInput & {kind:'launch', purpose:'quiet-host', state:'open'|'ended', live:'alive'|'gone'|'unknown', enteredAt:number, endedAt:number|null, end:'left'|'launcher gone'|null}} LaunchEntry
- * @typedef {QuestionEntry|NoticeEntry|AnyHold|LaunchEntry} Entry
+ * @typedef {QuestionEntry|NoticeEntry|AddressedNoticeEntry|AnyHold|LaunchEntry} Entry
  * @typedef {Entry & {seq: number}} StoredEntry
  * @typedef {{code: string, message?: string, answer?: AnswerMessage|null, revision?: string}} Refusal
  */
@@ -184,7 +187,7 @@ export {};
 /**
  * The private socket is JSON on the wire; callers get an operation's response shape.
  * @typedef {PublicQuestionEntry & {answer: AnswerMessage}} AnsweredEntry
- * @typedef {{'agent.submit': AddressedStatus, 'agent.get': AddressedStatus, 'agent.status': AddressedStatus, 'agent.receive': AddressedStatus, 'agent.answer': AddressedStatus, 'agent.withdraw': AddressedStatus, 'agent.take': AddressedStatus, 'agent.list': {seq:number, entries:AddressedEntry[]}, 'agent.watch': {seq:number}, 'agent.attempt': {requests:AddressedPrompt[],broadcasts?:unknown}}} AddressedResponses
+ * @typedef {{'agent.submit': AddressedStatus, 'agent.get': AddressedStatus, 'agent.status': AddressedStatus, 'agent.receive': AddressedStatus, 'agent.answer': AddressedStatus, 'agent.withdraw': AddressedStatus, 'agent.take': AddressedStatus, 'agent.list': {seq:number, entries:AddressedEntry[]}, 'agent.watch': {seq:number}, 'agent.attempt': {requests:AddressedPrompt[],broadcasts?:unknown,notices?:unknown}, 'agent.pending': {pending?:unknown}}} AddressedResponses
  * @typedef {ReturnType<typeof import('./serve/quiet-host/index.js').createQuietHost>} QuietHost
  * @typedef {import('./serve/quiet-host/wait.js').WaitReply} QuietWaitReply
  * @typedef {{'quiet-host.open':Awaited<ReturnType<QuietHost['open']>>, 'quiet-host.extend':Awaited<ReturnType<QuietHost['extend']>>, 'quiet-host.close':Awaited<ReturnType<QuietHost['close']>>,

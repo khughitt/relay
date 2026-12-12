@@ -153,6 +153,15 @@ export function checkAddressedQuestion(message, sender, recipient) {
       || message.body.native !== null || message.body.class === 'authorization') fail('addressed questions require distinct agent parties, no native call, and a non-authorization class');
 }
 
+/** A notice addressed to one live session: both parties are agents, distinct, and those the binding names.
+ * @param {unknown} message @param {string} sender @param {string} recipient @returns {import("../types.js").NoticeMessage} */
+export function checkAddressedNotice(message, sender, recipient) {
+  const notice = validateMessage(message);
+  if (notice.kind !== 'notice' || notice.from.kind !== 'agent' || notice.to.kind !== 'agent' || sender === recipient
+      || notice.from.agentId !== sender || notice.to.agentId !== recipient) fail('addressed notices require distinct agent parties matching the binding');
+  return notice;
+}
+
 /** @param {import("../types.js").Question} q @param {import("../types.js").Answer} a */
 export function checkAnswer(q, a) {
   if ((q.artifact === null) !== (a.artifactRevision === null)) bad('artifactRevision must be present exactly when the question has an artifact');

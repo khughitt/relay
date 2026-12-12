@@ -14,7 +14,7 @@ import { serveHttp } from '../../src/serve/http.js';
 import { classify } from '../../src/serve/guard.js';
 import { serveConfig } from '../../src/serve/config.js';
 import { expectAnswers } from '../../src/routes/index.js';
-import { questionMessage, answerMessage, withdrawalMessage, HANDLE, uuid, addressedQuestion, addressedRegistry } from '../fixtures/interaction.js';
+import { questionMessage, answerMessage, withdrawalMessage, HANDLE, uuid, addressedQuestion, addressedRegistry, addressedNotice } from '../fixtures/interaction.js';
 import { until, nextCall, settledYet, turn } from '../fixtures/wait.js';
 
 const LOGIN = 'me@example.com', HOST = 'desk.tail1234.ts.net';
@@ -51,13 +51,13 @@ function call(port, { method = 'GET', path, headers = {}, body, rawBody }) {
 const answerBody = (patch = {}) => ({ answerId: uuid(), surface: 'cli', outcome: 'answered', artifactRevision: null, values: { q1: { type: 'choice', optionIds: ['o2'] } }, ...patch });
 
 test('config: off without a port; host and login together; port and paths checked', () => {
-  assert.deepEqual(serveConfig({}), { http: null, codex:null, addressedAdmission: false, broadcastAdmission: false, holdVerifier: null });
+  assert.deepEqual(serveConfig({}), { http: null, codex:null, addressedAdmission: false, noticeAdmission: false, broadcastAdmission: false, holdVerifier: null });
   assert.throws(() => serveConfig({ RELAY_SERVE_HOST: HOST, RELAY_SERVE_LOGIN: LOGIN }), { code: 'INVALID_CONFIG' });
   assert.throws(() => serveConfig({ RELAY_HTTP_PORT: '3340', RELAY_SERVE_HOST: HOST }), { code: 'INVALID_CONFIG', message: /RELAY_SERVE_LOGIN/ });
   assert.throws(() => serveConfig({ RELAY_HTTP_PORT: '3340', RELAY_SERVE_LOGIN: LOGIN }), { code: 'INVALID_CONFIG', message: /RELAY_SERVE_HOST/ });
   assert.throws(() => serveConfig({ RELAY_HTTP_PORT: '70000' }), { code: 'INVALID_CONFIG' });
   assert.throws(() => serveConfig({ RELAY_HTTP_PORT: '3340', RELAY_CLIENT_DIR: 'rel' }), { code: 'INVALID_CONFIG' });
-  assert.deepEqual(serveConfig({ RELAY_HTTP_PORT: '3340' }), { codex:null, addressedAdmission: false, broadcastAdmission: false, holdVerifier: null, http: { port: 3340, serveHost: null, serveLogin: null, clientDir: null } });
+  assert.deepEqual(serveConfig({ RELAY_HTTP_PORT: '3340' }), { codex:null, addressedAdmission: false, noticeAdmission: false, broadcastAdmission: false, holdVerifier: null, http: { port: 3340, serveHost: null, serveLogin: null, clientDir: null } });
 });
 test('guard: proxied needs exact login and host and no Funnel; local needs loopback host on the port', () => {
   const cfg = { port: 3340, serveHost: HOST, serveLogin: LOGIN };
@@ -479,12 +479,24 @@ test('addressed admission is off by default and requires an explicit service set
   assert.throws(() => serveConfig({ RELAY_ADDRESSED_ADMISSION: 'true' }), { code: 'INVALID_CONFIG' });
 });
 
-test('the phone surface cannot fetch, replay, answer or defer addressed questions or holds', async (t) => {
+test('notice admission is a separate default-off setting with the same validation', () => {
+  assert.equal(serveConfig({}).noticeAdmission, false);
+  assert.equal(serveConfig({ RELAY_ADDRESSED_NOTICE_ADMISSION: '0' }).noticeAdmission, false);
+  assert.equal(serveConfig({ RELAY_ADDRESSED_NOTICE_ADMISSION: '1' }).noticeAdmission, true);
+  // Question admission alone never turns notice admission on, nor the reverse.
+  assert.deepEqual([serveConfig({ RELAY_ADDRESSED_ADMISSION: '1' }).noticeAdmission, serveConfig({ RELAY_ADDRESSED_NOTICE_ADMISSION: '1' }).addressedAdmission], [false, false]);
+  for (const value of ['true', '', ' 1', '2']) assert.throws(() => serveConfig({ RELAY_ADDRESSED_NOTICE_ADMISSION: value }), { code: 'INVALID_CONFIG', message: /RELAY_ADDRESSED_NOTICE_ADMISSION/ });
+});
+
+test('the phone surface cannot fetch, replay, answer or defer addressed questions, notices or holds', async (t) => {
   const p = await tempState(t), now = Date.now();
   const { q, sender, recipient } = addressedQuestion({ createdAt: now, body: { expiresAt: now + 60_000 } });
+  // A distinct process per session: two registry rows on one process make both bindings ambiguous.
+  const noticeTo = { agentId: 'codex:s3', process: { ...HANDLE, pid: 4545 } };
+  const addressed = { ...addressedNotice({ to: { kind: 'agent', agentId: noticeTo.agentId }, createdAt: now, body: { expiresAt: now + 60_000 } }), recipient: noticeTo };
   const { inbox } = await openInbox({
-    stateDir: p.stateDir, expectAnswers, addressedAdmission: true, broadcastAdmission: true,
-    readAgents: async () => addressedRegistry(sender, recipient),
+    stateDir: p.stateDir, expectAnswers, addressedAdmission: true, noticeAdmission: true, broadcastAdmission: true,
+    readAgents: async () => addressedRegistry(sender, recipient, addressed.recipient),
     quietHost: { host: HANDLE.host, readRegistry: async () => null,
       verify: async ({ call }) => call === 'authorize' ? { authorized: true } : null },
     processOps: { probe: () => ({ status: 'alive' }) },
@@ -492,13 +504,14 @@ test('the phone surface cannot fetch, replay, answer or defer addressed question
   const srv = await serveHttp({ inbox, http: { port: 0, serveHost: HOST, serveLogin: LOGIN }, readSnapshot: async () => null, clock: Date.now, log: () => {} });
   t.after(() => srv.close());
   await inbox.addressed.submit(sender, recipient, q);
+  await inbox.addressed.submit(addressed.sender, addressed.recipient, addressed.n);
   const hold = { id: uuid(), actor: { kind: 'local-user' }, deadline: now + 60_000, expiresAt: now + 120_000, exemption: null };
   await inbox.quietHost.open(hold);
   const index = await call(srv.port, { path: '/v1/inbox?since=0', headers: phone });
   assert.deepEqual(index.json.entries, []);
   const notice = await inbox.broadcast.open({ id: uuid(), actor: hold.actor,
     proposal:{purpose:'information',deadline:now+60_000,text:'private broadcast'} });
-  for (const id of [q.id, hold.id, notice.id]) {
+  for (const id of [q.id, addressed.n.id, hold.id, notice.id]) {
     const base = `/v1/inbox/${id}`;
     assert.equal((await call(srv.port, { path: base, headers: phone })).status, 404);
     for (const op of ['answer', 'defer']) {
@@ -514,6 +527,7 @@ test('the phone surface cannot fetch, replay, answer or defer addressed question
   const stream = eventStream(t, srv.port, { path: '/v1/events?since=0' });
   await stream.count(1);
   await inbox.addressed.receive(recipient, q.id, 'r1');
+  await inbox.addressed.receive(addressed.recipient, addressed.n.id, null);
   await inbox.quietHost.close({ id: hold.id, actor: hold.actor, operationId: uuid() });
   await inbox.broadcast.open({ id: uuid(), actor: hold.actor,
     proposal:{purpose:'information',deadline:now+60_000,text:'not in the human event stream'} });

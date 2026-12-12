@@ -1,5 +1,7 @@
 // @ts-check
 import { holdTerminal } from './hold.js';
+import { isAddressedNotice, NOTICE_SLOTS } from './addressed-notice.js';
+import { validateMember } from '../identity/addressed.js';
 import { relayError, ensurePrivateDir, checkPrivate } from './support.js';
 import * as fs from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -111,9 +113,9 @@ export async function loadStore(stateDir, { io = fs, now = Date.now() } = {}) {
     const x = n.kind === 'question' && !isTerminal(n) ? n.question.body.supersedes : null;
     if (x === null || n.kind !== 'question') continue;
     const predecessor = store.get(x);
-    if (predecessor?.state === 'withdrawn' && predecessor.supersededBy === n.id
+    if (predecessor?.kind === 'question' && predecessor.state === 'withdrawn' && predecessor.supersededBy === n.id
       && sameAddressedParties(predecessor.route.addressed, n.route.addressed)) continue;
-    if (predecessor?.state === 'pending' && !checkSupersede(predecessor, n.question, n.route.addressed)) { await store.put(applySuperseded(predecessor, n.id, now).entry); continue; }
+    if (predecessor?.kind === 'question' && predecessor.state === 'pending' && !checkSupersede(predecessor, n.question, n.route.addressed)) { await store.put(applySuperseded(predecessor, n.id, now).entry); continue; }
     entries.delete(n.id);
     await quarantine(`${n.id}.json`, predecessor ? `predecessor ${x} is ${predecessor.state}` : `predecessor ${x} is missing`);
   }
@@ -133,6 +135,28 @@ function makeStore(p, entries, start, io) {
   // Quiet-host verdicts count every open launch; like holds, keep them indexed.
   const openLaunches = new Map([...entries.values()].filter((entry) => entry.kind === 'launch' && entry.state === 'open')
     .map((entry) => [entry.id, /** @type {import('../types.js').LaunchEntry} */ (entry)]));
+  // Hooks ask on every tool call whether one exact session binding has a notice for a boundary. Keep that answer
+  // indexed so a negative never scans the store: a notice is eligible for a boundary while it is pending and that
+  // boundary's slot is unused and its sender was not found lost. Expiry reaches the index when the inbox clock writes it, so a positive is a hint the
+  // caller revalidates at commit.
+  /** @typedef {import('../types.js').AddressedNoticeEntry & {seq:number}} StoredNotice */
+  /** @type {Map<string, Map<string, StoredNotice>>} */
+  const eligible = new Map();
+  /** @param {unknown} member @param {unknown} boundary */
+  const noticeKey = (member, boundary) => {
+    if (boundary !== 'mid-turn' && boundary !== 'turn-end') throw relayError('INVALID_INPUT', 'a notice boundary is mid-turn or turn-end');
+    return JSON.stringify([boundary, validateMember(member)]);
+  };
+  /** @param {StoredNotice} entry */
+  function indexNotice(entry) {
+    for (const [slot, boundary] of /** @type {['push'|'fallback', string][]} */ (Object.entries(NOTICE_SLOTS))) {
+      const key = noticeKey(entry.route.recipient, boundary), bucket = eligible.get(key);
+      if (entry.state === 'pending' && entry.route[slot] === null && entry.route.senderLost === null) {
+        if (bucket) bucket.set(entry.id, entry); else eligible.set(key, new Map([[entry.id, entry]]));
+      } else if (bucket?.delete(entry.id) && bucket.size === 0) eligible.delete(key);
+    }
+  }
+  for (const entry of entries.values()) if (isAddressedNotice(entry)) indexNotice(entry);
   /** @param {import("../types.js").Entry} entry */
   async function put(entry) {
     if (allocated === Number.MAX_SAFE_INTEGER) throw relayError('CORRUPT_STATE', 'inbox sequence exhausted');
@@ -144,6 +168,7 @@ function makeStore(p, entries, start, io) {
     entries.set(stamped.id, stamped);
     if (blocks(stamped)) blocking.set(stamped.id, stamped);
     else blocking.delete(stamped.id);
+    if (isAddressedNotice(stamped)) indexNotice(stamped);
     if (stamped.kind === 'launch') {
       if (stamped.state === 'open') openLaunches.set(stamped.id, stamped);
       else openLaunches.delete(stamped.id);
@@ -157,6 +182,12 @@ function makeStore(p, entries, start, io) {
     activeHolds: () => [...blocking.values()].filter((entry) => entry.purpose === 'quiet-host'),
     blockingHolds: () => [...blocking.values()],
     openLaunches: () => [...openLaunches.values()].sort((a, b) => a.enteredAt - b.enteredAt),
+    // Oldest first by service admission order, never the envelope's createdAt.
+    /** @param {import('../types.js').PeerMember} member @param {'mid-turn'|'turn-end'} boundary */
+    pendingNotices: (member, boundary) => [...(eligible.get(noticeKey(member, boundary))?.values() ?? [])]
+      .sort((a, b) => /** @type {number} */ (a.log[0].seq) - /** @type {number} */ (b.log[0].seq)),
+    /** @param {import('../types.js').PeerMember} member @param {'mid-turn'|'turn-end'} boundary */
+    hasPending: (member, boundary) => eligible.has(noticeKey(member, boundary)),
     all: () => [...entries.values()].sort((a, b) => a.seq - b.seq),
     seq: () => committed,
     put,

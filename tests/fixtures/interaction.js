@@ -47,6 +47,14 @@ export function addressedQuestion(patch = {}) {
   return { q, sender, recipient };
 }
 
+export function addressedNotice(patch = {}) {
+  const sender = { agentId: 'claude-code:s1', process: HANDLE };
+  const recipient = { agentId: 'codex:s2', process: OTHER_HANDLE };
+  const { body = {}, ...envelope } = patch;
+  const n = noticeMessage({ to: { kind: 'agent', agentId: recipient.agentId }, ...envelope });
+  return { n: { ...n, body: { ...n.body, title: 'Runaway test', text: 'pid 4242 is exhausting memory.', level: 'warn', ...body } }, sender, recipient };
+}
+
 export function addressedAnswer(q, patch = {}) {
   return { ...answerMessage(q, { surface: 'cli', artifactRevision: q.body.artifact.revision, ...patch }), from: q.to };
 }

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { questionMessage, noticeMessage } from '../fixtures/interaction.js';
 import { tempState } from '../fixtures/relay-state.js';
@@ -279,7 +280,7 @@ test('addressed CLI derives both parties, and recovery refuses session hints', {
 
 test('addressed watch reports a dropped connection with the last emitted cursor', async (t) => {
   const { createServer } = await import('node:net');
-  const { runAddressed } = await import('../../src/cli/addressed.js');
+  const { runAddressed } = await import('../../src/cli/addressed/index.js');
   const { addressedQuestion } = await import('../fixtures/interaction.js');
   const { Readable } = await import('node:stream');
   const p = await tempState(t), socketPath = join(p.stateDir, 'serve.sock');
@@ -300,7 +301,7 @@ test('addressed watch reports a dropped connection with the last emitted cursor'
 });
 
 test('addressed rejects an unknown action before resolving identity or opening a socket', async (t) => {
-  const { runAddressed } = await import('../../src/cli/addressed.js');
+  const { runAddressed } = await import('../../src/cli/addressed/index.js');
   const { Readable } = await import('node:stream');
   const p = await tempState(t);
   await assert.rejects(runAddressed({ action: 'unknown', args: ['11111111-1111-4111-8111-111111111111'],
@@ -310,7 +311,7 @@ test('addressed rejects an unknown action before resolving identity or opening a
 });
 
 test('addressed bounds message files and stdin before resolving identity', async (t) => {
-  const { runAddressed } = await import('../../src/cli/addressed.js');
+  const { runAddressed } = await import('../../src/cli/addressed/index.js');
   const { Readable } = await import('node:stream');
   const p = await tempState(t), file = join(p.stateDir, 'large.json');
   const chunk = Buffer.alloc(512 * 1024, ' ');
@@ -325,4 +326,144 @@ test('addressed bounds message files and stdin before resolving identity', async
       stdin: Readable.from(input()),
     }), { code: 'INPUT_TOO_LARGE' });
   }
+});
+
+test('addressed CLI carries a notice exchange from submit to receipt, withdrawal and recovery', { timeout: 30000 }, async (t) => {
+  const { main } = await import('../../bin/relay.js');
+  const { createProcessOps } = await import('../../src/index.js');
+  const { randomUUID } = await import('node:crypto');
+  const { Readable, Writable } = await import('node:stream');
+  const { addressedNotice, addressedRegistry } = await import('../fixtures/interaction.js');
+  const p = await tempState(t);
+  await serveCli(t, p, { RELAY_ADDRESSED_ADMISSION: '1', RELAY_ADDRESSED_NOTICE_ADMISSION: '1' });
+  const ops = createProcessOps(), now = Date.now();
+  const make = () => addressedNotice({ createdAt: now, body: { expiresAt: now + 60_000 } });
+  const { n, sender, recipient } = make();
+  // Both sessions bind to live processes: this test process and a sleeper it owns.
+  const sleeper = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' });
+  t.after(() => sleeper.kill());
+  const rows = addressedRegistry({ ...sender, process: ops.handleOf(process.pid) }, { ...recipient, process: ops.handleOf(sleeper.pid) });
+  for (const row of Object.values(rows)) Object.assign(row, {
+    cwd: '/w', repoRoot: null, remote: null, projectKey: '/w', project: 'w', state: 'working', updatedAt: now,
+  });
+  const publish = (agents) => writeFile(p.agentsPath, JSON.stringify({ schema: 2, generation: randomUUID(), revision: 1, agents }), { mode: 0o600 });
+  await publish(rows);
+  const run = async (who, args, input = '') => {
+    let stdout = '', stderr = '';
+    const sink = (write) => new Writable({ write(buf, _enc, done) { write(String(buf)); done(); } });
+    const code = await main(['addressed', ...args, '--json'], {
+      env: { HOME: p.stateDir, RELAY_STATE_DIR: p.stateDir },
+      whoami: async () => who, stdin: Readable.from([input]), stdout: sink((s) => { stdout += s; }), stderr: sink((s) => { stderr += s; }),
+    });
+    return { code, stdout, stderr, json: code === 0 ? JSON.parse(stdout) : JSON.parse(stderr) };
+  };
+  const as = (member) => ({ status: 'resolved', agent: rows[member.agentId] });
+  const local = { status: 'outside', nativeSession: false };
+  const submitted = await run(as(sender), ['submit', '--file', '-'], JSON.stringify(n));
+  assert.equal(submitted.code, 0, submitted.stderr);
+  assert.deepEqual([submitted.json.entry.kind, submitted.json.entry.route.recipient.process.pid], ['addressed-notice', sleeper.pid]);
+  assert.deepEqual((await run(as(recipient), ['list'])).json.entries.map((e) => e.id), [n.id]);
+  assert.equal((await run(as(recipient), ['get', n.id])).json.entry.route.receivedAt, null);
+  for (const [who, args] of [[as(recipient), ['answer', '--file', '-']], [as(sender), ['take', n.id]], [local, ['recover', 'take', n.id]]]) {
+    const answer = { schema: 1, id: randomUUID(), kind: 'answer', correlationId: n.id, from: n.to, to: n.from, createdAt: now, context: n.context,
+      body: { answerId: randomUUID(), surface: 'cli', outcome: 'declined', artifactRevision: null, values: {} } };
+    const refused = await run(who, args, JSON.stringify(answer));
+    assert.deepEqual([refused.code, refused.json.error.detail.split(':')[0]], [1, 'NOT_A_QUESTION'], args.join(' '));
+  }
+  const pinned = await run(as(recipient), ['receive', n.id, '--revision', 'r1']);
+  assert.deepEqual([pinned.code, pinned.json.error.detail.split(':')[0]], [1, 'INVALID_INPUT']);
+  const received = await run(as(recipient), ['receive', n.id]);
+  assert.deepEqual([received.code, received.json.entry.state], [0, 'received']);
+  assert.equal((await run(as(sender), ['status', n.id])).json.entry.route.receivedAt, received.json.entry.route.receivedAt);
+  const late = await run(as(sender), ['withdraw', n.id]);
+  assert.deepEqual([late.code, late.json.error.detail.split(':')[0]], [1, 'RECEIVED']);
+  const second = make().n, third = make().n;
+  for (const message of [second, third]) assert.equal((await run(as(sender), ['submit', '--file', '-'], JSON.stringify(message))).code, 0);
+  assert.deepEqual((await run(as(sender), ['withdraw', second.id])).json.entry.withdrawal, { reason: 'sender' });
+  assert.equal((await run(local, ['recover', 'status', third.id])).json.entry.state, 'pending');
+  assert.deepEqual((await run(local, ['recover', 'withdraw', third.id])).json.entry.withdrawal, { reason: 'user' });
+  // A retry whose reply was lost: the recipient left the registry, so the CLI sends no recipient and the service replays.
+  await publish({ [sender.agentId]: rows[sender.agentId] });
+  const retry = await run(as(sender), ['submit', '--file', '-'], JSON.stringify(n));
+  assert.deepEqual([retry.code, retry.json.entry.id, retry.json.entry.state], [0, n.id, 'received']);
+  const changed = await run(as(sender), ['submit', '--file', '-'], JSON.stringify({ ...n, body: { ...n.body, text: 'changed' } }));
+  assert.deepEqual([changed.code, changed.json.error.detail.split(':')[0]], [1, 'ID_CONFLICT']);
+  const fresh = await run(as(sender), ['submit', '--file', '-'], JSON.stringify(make().n));
+  assert.deepEqual([fresh.code, fresh.json.error.detail.split(':')[0]], [1, 'BINDING_UNCONFIRMED']);
+});
+
+test('submit retry after lost reply sends whatever recipient the CLI resolved and never refuses locally', async (t) => {
+  const { createServer } = await import('node:net');
+  const { runAddressed } = await import('../../src/cli/addressed/index.js');
+  const { addressedNotice, addressedRegistry, HANDLE } = await import('../fixtures/interaction.js');
+  const { Readable } = await import('node:stream');
+  const p = await tempState(t), socketPath = join(p.stateDir, 'serve.sock');
+  const { n, sender, recipient } = addressedNotice();
+  const requests = [];
+  const fixture = createServer((conn) => conn.once('data', (data) => {
+    const request = JSON.parse(data.toString());
+    requests.push(request);
+    conn.end(`${JSON.stringify({ reqId: request.reqId, ok: true, entry: { id: n.id } })}\n`);
+  }));
+  await new Promise((resolve) => fixture.listen(socketPath, resolve));
+  t.after(() => new Promise((resolve) => fixture.close(resolve)));
+  const replacement = { ...recipient, process: { ...HANDLE, pid: 6666 } };
+  const cases = [
+    ['recipient exited', addressedRegistry(sender, recipient), recipient],
+    ['recipient replaced', addressedRegistry(sender, replacement), replacement],
+    ['recipient absent', addressedRegistry(sender), undefined],
+    ['registry unreadable', null, undefined],
+  ];
+  for (const [label, rows, expected] of cases) {
+    const written = [];
+    await runAddressed({ action: 'submit', args: [], file: '-', socketPath,
+      whoami: async () => ({ status: 'resolved', agent: { id: sender.agentId, process: sender.process, scope: 'session' } }),
+      readAgents: async () => rows, processOps: { probe: () => ({ status: 'dead' }) },
+      stdin: Readable.from([JSON.stringify(n)]), write: async (value) => { written.push(value); } });
+    const request = requests.at(-1);
+    assert.deepEqual([request.op, request.message, request.recipient], ['agent.submit', n, expected], label);
+    assert.deepEqual(written.map((value) => /** @type {any} */ (value).entry), [{ id: n.id }], label);
+  }
+  // Recipient listing and watching opt into notices. The fixture closes each connection, which ends a watch.
+  for (const action of ['list', 'watch']) {
+    const listed = runAddressed({ action, args: [], socketPath,
+      whoami: async () => ({ status: 'resolved', agent: { id: recipient.agentId, process: recipient.process, scope: 'session' } }),
+      readAgents: async () => null, processOps: {}, stdin: Readable.from([]), write: async () => {} });
+    if (action === 'watch') await assert.rejects(listed, { code: 'WATCH_INTERRUPTED' }); else await listed;
+    assert.deepEqual([requests.at(-1).op, requests.at(-1).kinds], [`agent.${action}`, ['question', 'notice']]);
+  }
+});
+
+test('addressed usage and message errors name notices', async (t) => {
+  const { runAddressed } = await import('../../src/cli/addressed/index.js');
+  const { addressedNotice } = await import('../fixtures/interaction.js');
+  const { Readable } = await import('node:stream');
+  const p = await tempState(t);
+  const base = { socketPath: join(p.stateDir, 'serve.sock'), whoami: async () => { assert.fail('unexpected identity lookup'); } };
+  for (const action of ['get', 'status', 'withdraw', 'receive']) {
+    await assert.rejects(runAddressed({ ...base, action, args: ['not-a-uuid'], stdin: Readable.from([]) }), { code: 'USAGE', message: /question or notice UUID/ });
+  }
+  const { n } = addressedNotice();
+  await assert.rejects(runAddressed({ ...base, action: 'submit', args: [], file: '-', stdin: Readable.from([JSON.stringify({ ...n, to: { kind: 'user' } })]) }),
+    { code: 'INVALID_MESSAGE', message: /agent-addressed question or notice/ });
+});
+
+test('addressed context allows silently outside an eligible mid-turn tool call', async () => {
+  const { main } = await import('../../bin/relay.js');
+  const { Readable, Writable } = await import('node:stream');
+  const run = async (input) => {
+    let stdout = '', stderr = '';
+    const sink = (write) => new Writable({ write(buf, _enc, done) { write(String(buf)); done(); } });
+    const code = await main(['addressed', 'context'], { env: { HOME: '/nonexistent', RELAY_STATE_DIR: '/nonexistent' },
+      stdin: Readable.from([input]), stdout: sink((s) => { stdout += s; }), stderr: sink((s) => { stderr += s; }) });
+    return { code, stdout, stderr };
+  };
+  const stopFrame = { schema: 2, type: 'event', event: { harness: 'claude-code', kind: 'turn-end', nativeEvent: 'Stop',
+    identity: { status: 'valid', value: { agentId: 'claude-code:s', sessionId: 's' } }, facts: { stopHookActive: { status: 'valid', value: false } } } };
+  assert.deepEqual(await run(JSON.stringify(stopFrame)), { code: 0, stdout: '{"decision":"allow"}\n', stderr: '' });
+  assert.deepEqual(await run('not json'), { code: 0, stdout: '{"decision":"allow"}\n', stderr: 'ADDRESSED_LOOKUP_FAILED: UNCONFIRMED\n' });
+  // An identity whose agent ID is not the harness session it names is never bound.
+  const mismatched = { schema: 2, type: 'event', deliveryDeadline: 1, sessionHandle: null, event: { harness: 'codex', kind: 'before-tool', nativeEvent: 'PreToolUse',
+    identity: { status: 'valid', value: { agentId: 'claude-code:s', sessionId: 's' } }, facts: {} } };
+  assert.deepEqual(await run(JSON.stringify(mismatched)), { code: 0, stdout: '{"decision":"allow"}\n', stderr: 'ADDRESSED_LOOKUP_FAILED: UNCONFIRMED\n' });
 });

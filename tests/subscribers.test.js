@@ -243,6 +243,13 @@ test('addressed delivery is the dedicated last Claude Code Stop guard', () => {
   assert.equal(config.subscribers[1].purpose, 'addressed-delivery');
   const mixed = { ...optional, argv: [...optional.argv, '--include-broadcasts'] };
   assert.deepEqual(validateSubscribers(subscriberConfig([mandatory, mixed])).subscribers[1].argv, mixed.argv);
+  for (const flags of [['--include-notices'], ['--include-broadcasts', '--include-notices'], ['--include-notices', '--include-broadcasts']]) {
+    const withNotices = { ...optional, argv: [...optional.argv, ...flags] };
+    assert.deepEqual(validateSubscribers(subscriberConfig([mandatory, withNotices])).subscribers[1].argv, withNotices.argv);
+  }
+  for (const flags of [['--include-notices', '--include-notices'], ['--include-notices', 'extra'], ['--include-notices', '--include-broadcasts', 'extra']]) {
+    assert.throws(() => validateSubscribers(subscriberConfig([mandatory, { ...optional, argv: [...optional.argv, ...flags] }])), { code: 'INVALID_CONFIG' }, flags.join(' '));
+  }
   for (const list of [
     [optional, mandatory], [optional, { ...optional, name: 'other' }],
     [{ ...optional, role: 'observer', registry: 'occurrence' }],
@@ -309,4 +316,33 @@ test('hasConfiguredGuard matches configured guards by harness, kind and nativeEv
   assert.equal(hasConfiguredGuard(bashOnly, 'codex', 'turn-end', 'Stop'), true);
   assert.equal(hasConfiguredGuard(bashOnly, 'codex', 'turn-end', 'OtherStop'), false, 'nativeEvents filter is honored');
   assert.equal(hasConfiguredGuard(bashOnly, 'codex', 'child-stop', 'SubagentStop'), false);
+});
+
+test('addressed delivery admits each notice route row and the legacy Stop forms, one presenter per boundary', () => {
+  const mandatory = { name: 'claim-guard', role: 'guard', kinds: ['before-tool'], harnesses: ['claude-code', 'codex'],
+    argv: ['tasks', 'hook', 'claim-guard'], timeoutMs: 500 };
+  const context = (harness, over = {}) => ({ name: `context-${harness}`, role: 'guard', purpose: 'addressed-delivery', kinds: ['before-tool'],
+    harnesses: [harness], nativeEvents: ['PreToolUse'], argv: ['relay', 'addressed', 'context'], privateFields: [], timeoutMs: 750, ...over });
+  const stop = { name: 'addressed', role: 'guard', purpose: 'addressed-delivery', kinds: ['turn-end'],
+    harnesses: ['claude-code'], nativeEvents: ['Stop'], argv: ['relay', 'addressed', 'stop', '--include-notices'], timeoutMs: 750 };
+  const config = validateSubscribers(subscriberConfig([mandatory, context('claude-code'), context('codex'), stop]));
+  assert.deepEqual(config.subscribers.filter((s) => s.purpose).map((s) => [s.harnesses[0], s.nativeEvents[0], s.argv.join(' '), s.privateFields]),
+    [['claude-code', 'PreToolUse', 'relay addressed context', []], ['codex', 'PreToolUse', 'relay addressed context', []],
+      ['claude-code', 'Stop', 'relay addressed stop --include-notices', undefined]]);
+  for (const legacy of [[], ['--include-broadcasts']]) {
+    assert.equal(validateSubscribers(subscriberConfig([{ ...stop, argv: ['relay', 'addressed', 'stop', ...legacy] }])).subscribers[0].purpose, 'addressed-delivery');
+  }
+  for (const [label, list] of [
+    ['other harness', [context('agy')]], ['two harnesses', [context('claude-code', { harnesses: ['claude-code', 'codex'] })]],
+    ['other event', [context('claude-code', { kinds: ['prompt'], nativeEvents: ['UserPromptSubmit'] })]],
+    ['kind the event does not carry', [context('claude-code', { kinds: ['turn-end'] })]],
+    ['other argv', [context('claude-code', { argv: ['relay', 'addressed', 'context', 'extra'] })]],
+    ['stop argv mid-turn', [context('claude-code', { argv: ['relay', 'addressed', 'stop'] })]],
+    ['context argv at Stop', [{ ...stop, argv: ['relay', 'addressed', 'context'] }]],
+    ['no privateFields', [context('claude-code', { privateFields: undefined })]],
+    ['tools filter', [context('claude-code', { tools: ['Bash'] })]],
+    ['two presenters on one boundary', [context('codex'), context('codex', { name: 'second' })]],
+    ['two Stop presenters', [stop, { ...stop, name: 'second' }]],
+  ]) assert.throws(() => validateSubscribers(subscriberConfig(list.map((s) => Object.fromEntries(Object.entries(s).filter(([, v]) => v !== undefined))))),
+    { code: 'INVALID_CONFIG' }, label);
 });

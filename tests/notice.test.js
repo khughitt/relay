@@ -36,9 +36,9 @@ test('notice replies are exactly {} or one nonempty context; anything else is re
 test('context combines guards then notices in order; a notice that does not fit is dropped whole', () => {
   assert.equal(combineContext(['g'], ['n'.repeat(9998), 'dropped'], { limit: 10000 }).context.length, 10000);
   assert.deepEqual(combineContext(['g'], ['n'.repeat(9998), 'dropped'], { limit: 10000 }).dropped, [1]);
-  assert.deepEqual(combineContext(['a', 'b'], ['c', 'd'], { limit: 10000 }), { context: 'a\nb\nc\nd', dropped: [] });
-  assert.deepEqual(combineContext([], ['x'.repeat(10001), 'small'], { limit: 10000 }), { context: 'small', dropped: [0] });
-  assert.deepEqual(combineContext([], [], { limit: 10000 }), { dropped: [] });
+  assert.deepEqual(combineContext(['a', 'b'], ['c', 'd'], { limit: 10000 }), { context: 'a\nb\nc\nd', dropped: [], optionalDropped: [] });
+  assert.deepEqual(combineContext([], ['x'.repeat(10001), 'small'], { limit: 10000 }), { context: 'small', dropped: [0], optionalDropped: [] });
+  assert.deepEqual(combineContext([], [], { limit: 10000 }), { dropped: [], optionalDropped: [] });
   // Limits count JavaScript string length (UTF-16 code units), as the native ceilings do.
   assert.equal(combineContext([], ['é'.repeat(10000)], { limit: 10000 }).context.length, 10000);
   assert.deepEqual(combineContext([], ['😀'.repeat(5000), 'z'], { limit: 10000 }).dropped, [1]);

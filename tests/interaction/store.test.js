@@ -5,7 +5,8 @@ import { dirname, join } from 'node:path';
 import { tempState, tempPaths } from '../fixtures/relay-state.js';
 import { loadStore, inboxPaths, RETENTION_MS, writeDurable } from '../../src/interaction/store.js';
 import * as L from '../../src/interaction/lifecycle.js';
-import { questionMessage, answerMessage, HANDLE, NOW, withdrawalMessage, deferMessage, noticeMessage, addressedQuestion, addressedAnswer } from '../fixtures/interaction.js';
+import * as N from '../../src/interaction/addressed-notice.js';
+import { questionMessage, answerMessage, HANDLE, OTHER_HANDLE, NOW, withdrawalMessage, deferMessage, noticeMessage, addressedQuestion, addressedAnswer, addressedNotice } from '../fixtures/interaction.js';
 
 const entry = (q = questionMessage()) => L.createEntry(q, { handback: false, waiter: HANDLE, now: NOW });
 // An io wrapper whose rename fails once for a path matching `when`: a crash between two writes.
@@ -539,4 +540,103 @@ test('open launches are indexed, rebuilt on reload, and ended ones prune after r
   assert.deepEqual(await store.prune(NOW + 2 + RETENTION_MS - 1), []);
   assert.deepEqual(await store.prune(NOW + 2 + RETENTION_MS), [ended.id]);
   assert.deepEqual(store.openLaunches(), [first]);
+});
+
+test('the notice eligibility index equals a filtered scan per boundary, through every transition and reload', async (t) => {
+  const p = await tempState(t);
+  let { store } = await loadStore(p.stateDir, { now: NOW });
+  const { sender, recipient } = addressedNotice();
+  // Same session ID on a new process: a replacement, never the original binding.
+  const replaced = { ...recipient, process: { ...OTHER_HANDLE, pid: 5151 } };
+  const members = [recipient, replaced, sender];
+  const create = (to, at) => { const { n } = addressedNotice(); return N.createAddressedNotice(n, sender, to, at); };
+  const scan = (member, boundary) => store.all().filter((e) => N.isAddressedNotice(e) && e.state === 'pending' && e.route.senderLost === null
+    && e.route[boundary === 'mid-turn' ? 'push' : 'fallback'] === null && JSON.stringify(e.route.recipient) === JSON.stringify(member))
+    .sort((a, b) => a.log[0].seq - b.log[0].seq).map((e) => e.id);
+  const agree = (label) => {
+    for (const member of members) for (const boundary of ['mid-turn', 'turn-end']) {
+      const ids = store.pendingNotices(member, boundary).map((e) => e.id);
+      assert.deepEqual(ids, scan(member, boundary), `${label}: ${member.process.pid} ${boundary}`);
+      assert.equal(store.hasPending(member, boundary), ids.length > 0, `${label}: hasPending ${member.process.pid} ${boundary}`);
+    }
+  };
+  agree('empty');
+  const put = async (entry, label) => { const saved = await store.put(entry); agree(label); return saved; };
+  let a = await put(create(recipient, NOW), 'create a');
+  let b = await put(create(recipient, NOW + 1), 'create b');
+  let c = await put(create(replaced, NOW + 2), 'create c');
+  let d = await put(create(recipient, NOW + 3), 'create d');
+  await put(entry(), 'unrelated question');
+  assert.deepEqual(store.pendingNotices(recipient, 'mid-turn').map((e) => e.id), [a.id, b.id, d.id]);
+  a = await put(N.applyNoticeSlot(a, 'push', { boundary: 'mid-turn', route: 'claude-code:PreToolUse' }, NOW + 10).entry, 'reserve push');
+  // Spending the push slot clears mid-turn eligibility and leaves turn-end as it was.
+  assert.deepEqual([store.pendingNotices(recipient, 'mid-turn').map((e) => e.id), store.pendingNotices(recipient, 'turn-end').map((e) => e.id)],
+    [[b.id, d.id], [a.id, b.id, d.id]]);
+  assert.equal(store.pendingNotices(recipient, 'turn-end')[0].route.push.at, NOW + 10);
+  a = await put(N.applyNoticeSlot(a, 'fallback', { boundary: 'turn-end', route: 'claude-code:Stop' }, NOW + 11).entry, 'reserve fallback');
+  b = await put(N.applyNoticeReceipt(b, NOW + 12).entry, 'receipt');
+  c = await put(N.applyNoticeWithdraw(c, 'sender', NOW + 13).entry, 'withdraw');
+  d = await put(N.applyNoticeClock(d, d.notice.body.expiresAt).entry, 'expire');
+  // A lost sender drops an otherwise eligible notice from both boundaries.
+  let g = await put(create(recipient, NOW + 14), 'create g');
+  g = await put(N.applyNoticeSenderLost(g, 'gone', NOW + 15).entry, 'sender lost');
+  assert.equal(g.state, 'pending');
+  assert.equal(store.hasPending(recipient, 'mid-turn') || store.hasPending(recipient, 'turn-end') || store.hasPending(replaced, 'turn-end'), false);
+  // Load reads entry files in name order; these IDs put the newer notice first, so order must come from admission.
+  const named = (id, at) => { const { n } = addressedNotice({ id, correlationId: id }); return N.createAddressedNotice(n, sender, recipient, at); };
+  const e = await put(named('ffffffff-0000-4000-8000-000000000000', NOW + 20), 'create e');
+  const f = await put(named('00000000-0000-4000-8000-000000000000', NOW + 21), 'create f');
+  ({ store } = await loadStore(p.stateDir, { now: NOW + 22 }));
+  agree('reload');
+  assert.deepEqual(store.pendingNotices(recipient, 'turn-end').map((x) => x.id), [e.id, f.id]);
+  assert.throws(() => store.hasPending(recipient, 'idle'), { code: 'INVALID_INPUT' });
+  assert.throws(() => store.pendingNotices({ agentId: recipient.agentId }, 'mid-turn'), { code: 'INVALID_INPUT' });
+});
+
+test('notice-capable reader round-trips mixed store', async (t) => {
+  const { openInbox } = await import('../../src/serve/inbox.js');
+  const { expectAnswers } = await import('../../src/routes/index.js');
+  const { makeHold } = await import('../../src/interaction/hold.js');
+  const p = await tempState(t);
+  // Questions, a quiet-host hold, notices with spent and unused slots, and an information broadcast, as the service writes them.
+  let { store } = await loadStore(p.stateDir, { now: NOW });
+  await store.put(entry());
+  const { q, sender, recipient } = addressedQuestion();
+  await store.put(L.applyAddressedAttempt(L.createAddressedEntry(q, sender, recipient, NOW), NOW + 1).entry);
+  await store.put(makeHold({ id: '73fc91e0-2c05-45a5-a048-1768fb18099b', openedAt: NOW, deadline: NOW + 50, expiresAt: NOW + 100,
+    exemption: null, host: HANDLE.host, snapshot: 'fixture', rows: [] }));
+  const spent = addressedNotice(), read = addressedNotice();
+  let n = N.createAddressedNotice(spent.n, spent.sender, spent.recipient, NOW);
+  n = N.applyNoticeSlot(n, 'push', { boundary: 'mid-turn', route: 'codex:PreToolUse' }, NOW + 1).entry;
+  await store.put(n);
+  await store.put(N.applyNoticeReceipt(N.createAddressedNotice(read.n, read.sender, read.recipient, NOW), NOW + 2).entry);
+  const registry = Object.fromEntries([sender, recipient].map((m) => [m.agentId, { agentId: m.agentId, process: m.process }]));
+  const { inbox } = await openInbox({ stateDir: p.stateDir, expectAnswers, clock: () => NOW + 3, broadcastAdmission: true,
+    processOps: { probe: () => ({ status: 'alive' }) },
+    quietHost: { host: HANDLE.host, readRegistry: async () => ({ generation: 'fixture', revision: 1, agents: registry }),
+      verify: async (request) => ({ request, authorized: true, configuration: 'fixture' }) } });
+  const opened = await inbox.broadcast?.open({ id: '11111111-1111-4111-8111-111111111111', actor: { kind: 'local-user' },
+    proposal: { purpose: 'information', deadline: NOW + 60_000, text: 'fixture' } });
+  assert.equal(opened?.error ?? null, null);
+
+  const paths = inboxPaths(p.stateDir);
+  const bytes = async (dir) => Object.fromEntries(await Promise.all((await fs.readdir(dir)).sort().map(async (name) => [name, await fs.readFile(join(dir, name), 'utf8')])));
+  const before = await bytes(paths.entriesDir), seq = await fs.readFile(paths.seqPath, 'utf8');
+  ({ store } = await loadStore(p.stateDir, { now: NOW + 4 }));
+  const loaded = store.all();
+  assert.deepEqual(loaded.map((e) => e.kind === 'hold' ? `hold:${e.purpose}` : e.kind).sort(),
+    ['addressed-notice', 'addressed-notice', 'hold:information', 'hold:quiet-host', 'question', 'question']);
+  // Loading rewrites nothing.
+  assert.deepEqual(await bytes(paths.entriesDir), before);
+  // Writing every loaded entry the way put does reproduces the original bytes, and a fresh load sees the same entries.
+  const copy = await tempState(t), out = inboxPaths(copy.stateDir);
+  await loadStore(copy.stateDir, { now: NOW + 4 });
+  await writeDurable(out.seqPath, seq);
+  for (const e of loaded) await writeDurable(join(out.entriesDir, `${e.id}.json`), `${JSON.stringify(e)}\n`);
+  assert.deepEqual(await bytes(out.entriesDir), before);
+  const { store: reloaded, rejected } = await loadStore(copy.stateDir, { now: NOW + 4 });
+  assert.deepEqual(rejected, []);
+  assert.deepEqual(reloaded.all(), loaded);
+  assert.deepEqual(reloaded.pendingNotices(spent.recipient, 'turn-end').map((e) => e.id), [spent.n.id]);
+  assert.deepEqual(reloaded.pendingNotices(spent.recipient, 'mid-turn'), []);
 });

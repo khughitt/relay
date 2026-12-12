@@ -189,10 +189,18 @@ export async function main(rawArgs, { env = process.env,
     if (cmdName === 'reap') return await (await import('../src/cli/registry.js')).reap(parse(rest, { harness: false }), output, reap);
     if (cmdName === 'serve') return await (await import('../src/cli/service.js')).serve(rest, env);
     if (cmdName === 'ask') return await (await import('../src/cli/service.js')).ask(rest, output, env, stdin);
+    if (cmdName === 'addressed-context') {
+      flags(rest, cmd);
+      const { runAddressedContext } = await import('../src/cli/addressed/index.js');
+      const result = await runAddressedContext(stdin, env);
+      await out(`${JSON.stringify(result.reply)}\n`);
+      if (result.diagnostic) await err(`ADDRESSED_LOOKUP_FAILED: ${result.diagnostic}\n`);
+      return 0;
+    }
     if (cmdName === 'addressed-stop') {
       const f = flags(rest, cmd);
-      const { runAddressedStop } = await import('../src/cli/addressed-stop.js');
-      const result = await runAddressedStop(stdin, env, Boolean(f['--include-broadcasts']));
+      const { runAddressedStop } = await import('../src/cli/addressed/index.js');
+      const result = await runAddressedStop(stdin, env, { broadcasts: Boolean(f['--include-broadcasts']), notices: Boolean(f['--include-notices']) });
       await out(`${JSON.stringify(result.reply)}\n`);
       if (result.diagnostic) await err(`ADDRESSED_LOOKUP_FAILED: ${result.diagnostic}\n`);
       return 0;
@@ -201,7 +209,7 @@ export async function main(rawArgs, { env = process.env,
       const args = /** @type {string[]} */ ([]), f = flags(rest, cmd, args);
       const [family, action] = cmd.path;
       if (family === 'inbox') return await (await import('../src/cli/desk.js')).cliInbox(action, args, f, output, env);
-      if (family === 'addressed') return await (await import('../src/cli/addressed.js')).cliAddressed(action, args, f, output, env, whoami, stdin);
+      if (family === 'addressed') return await (await import('../src/cli/addressed/index.js')).cliAddressed(action, args, f, output, env, whoami, stdin);
       if (family === 'broadcast') return await (await import('../src/cli/broadcast.js')).cliBroadcast(action, args, f, output, env, whoami, stdin);
       if (family === 'quiet-host') return await (await import('../src/cli/quiet-host.js')).cliQuietHost(action, args, f, output, env, whoami, stdin);
       if (family === 'peer') return await (await import('../src/cli/peer.js')).cliPeer(action, args, f, output, env, whoami, stdin);

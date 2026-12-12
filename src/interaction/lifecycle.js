@@ -5,9 +5,10 @@ import { validateLaunch } from './launch.js';
 import { validateHandle } from '../handle.js';
 import { isDeepStrictEqual } from 'node:util';
 import {validateOwner,parseAnswers,nativeAnswers as codexAnswers} from './codex-contract.js';
+import { keep, refuse, move, annotate } from './transition.js';
+import { applyNoticeClock, noticeDeadline, noticeTerminal, validateAddressedNotice } from './addressed-notice.js';
 import { checkAddressedQuestion, checkAnswer, isUuid, validateMessage, LOCAL_SURFACES, WITHDRAWAL_REASONS } from './message.js';
-// The question lifecycle as pure functions (docs/questions.md, "Lifecycle"). Each returns { entry, changed, error };
-// new log rows carry seq: null, which the store stamps when it persists the entry.
+// The question lifecycle as pure functions (docs/questions.md, "Lifecycle"), built from ./transition.js results.
 export const CONFIRM_WINDOW_MS = 60000;
 export const QUESTION_STATES = Object.freeze(['pending', 'answered', 'handed', 'consumed', 'unconfirmed', 'undeliverable', 'released', 'withdrawn', 'expired']);
 export const ANSWER_HOLDING = Object.freeze(['answered', 'handed', 'consumed', 'unconfirmed', 'undeliverable']);
@@ -15,18 +16,9 @@ const TERMINAL = ['consumed', 'unconfirmed', 'undeliverable', 'released', 'withd
 /** @type {Record<string, string>} */
 const CLOSED = { withdrawn: 'WITHDRAWN', expired: 'EXPIRED', released: 'RELEASED', undeliverable: 'UNDELIVERABLE' };
 /** @param {import("../types.js").Entry} entry */
-export const isTerminal = (entry) => entry.kind === 'hold' ? holdTerminal(entry) : entry.kind === 'launch' ? entry.state === 'ended' : entry.kind === 'notice' ? entry.state === 'expired' : TERMINAL.includes(entry.state);
+export const isTerminal = (entry) => entry.kind === 'hold' ? holdTerminal(entry) : entry.kind === 'launch' ? entry.state === 'ended'
+  : entry.kind === 'notice' ? entry.state === 'expired' : entry.kind === 'addressed-notice' ? noticeTerminal(entry) : TERMINAL.includes(entry.state);
 
-/** @template {import("../types.js").Entry} E @param {E} entry @returns {import("../types.js").Result<E>} */
-const keep = (entry) => ({ entry, changed: false, error: null });
-/** @template {import("../types.js").Entry} E @param {E} entry @param {string} code @param {Partial<import("../types.js").Refusal>} [extra] @returns {import("../types.js").Result<E>} */
-const refuse = (entry, code, extra = {}) => ({ entry, changed: false, error: { code, ...extra } });
-/** @param {import("../types.js").Entry} entry @param {number} now @param {string} state @param {string} cause */
-const row = (entry, now, state, cause) => [...entry.log, { seq: null, at: now, state, cause }];
-/** @template {import("../types.js").Entry} E @param {E} entry @param {number} now @param {E["state"]} state @param {string} cause @param {Partial<E>} [patch] @returns {import("../types.js").Result<E>} */
-const move = (entry, now, state, cause, patch = {}) => ({ entry: { ...entry, ...patch, state, updatedAt: now, log: row(entry, now, state, cause) }, changed: true, error: null });
-/** @template {import("../types.js").Entry} E @param {E} entry @param {number} now @param {string} cause @param {Partial<E>} patch @returns {import("../types.js").Result<E>} */
-const annotate = (entry, now, cause, patch) => ({ entry: { ...entry, ...patch, updatedAt: now, log: row(entry, now, entry.state, cause) }, changed: true, error: null });
 /** @param {import("../types.js").Handle|null} a @param {import("../types.js").Handle|null} b */
 const sameHandle = (a, b) => a !== null && b !== null && isDeepStrictEqual(a, b);
 /** @param {import("../types.js").Party} a @param {import("../types.js").Party} b */
@@ -211,6 +203,7 @@ export function applyClock(entry, now) {
   // A launch ends only by leave or a dead launcher, never by time.
   if (entry.kind === 'launch') return keep(entry);
   if (entry.kind === 'notice') return entry.state === 'active' && now >= entry.notice.body.expiresAt ? move(entry, now, 'expired', 'expiry') : keep(entry);
+  if (entry.kind === 'addressed-notice') return /** @type {import('../types.js').Result<E>} */ (applyNoticeClock(entry, now));
   if (entry.state === 'pending' && now >= entry.question.body.expiresAt) return move(entry, now, 'expired', 'expiry');
   // Native handoff expires here; detached answers remain available through take until pruning.
   if (entry.state === 'answered' && !isAddressed(entry) && now >= entry.question.body.expiresAt) return move(entry, now, 'undeliverable', 'expiry');
@@ -229,6 +222,7 @@ export function nextDeadline(entry) {
   }
   if (entry.kind === 'launch') return null;
   if (entry.kind === 'notice') return entry.state === 'active' ? entry.notice.body.expiresAt : null;
+  if (entry.kind === 'addressed-notice') return noticeDeadline(entry);
   if (entry.state === 'pending' || (entry.state === 'answered' && !isAddressed(entry))) return entry.question.body.expiresAt;
   if (entry.state === 'handed') return (/** @type {number} */ (entry.handedAt)) + CONFIRM_WINDOW_MS;
   return null;
@@ -424,6 +418,7 @@ export function validateEntry(v) {
     if (v.kind === 'hold') validateHold(framed);
     else if (v.kind === 'launch') validateLaunch(framed);
     else if (v.kind === 'notice') validateNotice(framed);
+    else if (v.kind === 'addressed-notice') validateAddressedNotice(framed);
     else validateQuestion(framed);
     return /** @type {import("../types.js").StoredEntry} */ (v);
   } catch (caught) { const error = /** @type {import('../types.js').Failure} */ (caught);

@@ -213,6 +213,129 @@ The private socket trusts same-UID clients to apply that local identity
 check. Human inbox, native connector, joined-pair notice and HTTP routes
 exclude addressed entries, including point lookups and replay.
 
+### Addressed notices
+
+An addressed notice is a one-way message from one live agent session to
+another, bound to both sessions' exact registry incarnations. It needs no peer
+run. The message is a `notice` envelope with `from: {kind: "agent", agentId}`
+and `to: {kind: "agent", agentId}` naming two distinct sessions, and a
+`NoticeBody`. The service stores it as its own entry kind:
+
+```ts
+type Slot = { boundary: 'mid-turn' | 'turn-end'; route: string; at: number }; // route is "<harness>:<native event>"
+type AddressedNoticeEntry = EntryFrame & {
+  kind: 'addressed-notice';
+  notice: Message;
+  state: 'pending' | 'received' | 'withdrawn' | 'expired';
+  route: { sender: PeerMember; recipient: PeerMember; push: Slot | null; fallback: Slot | null; receivedAt: number | null;
+    senderLost: { status: 'gone' | 'replaced'; at: number } | null };
+  withdrawal: { reason: 'sender' | 'user' } | null;
+};
+```
+
+**Lifecycle.** A notice is pending until the recipient acknowledges it
+(`received`), the sender or the local user withdraws it (`withdrawn`), or its
+`expiresAt` passes (`expired`). The clock is applied first, so a notice past
+its deadline is expired whatever else is asked of it. The first terminal write
+wins: a later receipt or withdrawal returns the saved entry with `RECEIVED`,
+`WITHDRAWN` or `EXPIRED`, and repeating the same action returns the first
+outcome. Reading a notice never acknowledges it. A terminal notice is kept for
+the same 30 days as other entries. Each `log` row names its cause: `notice` (creation),
+`slot:push`, `slot:fallback`, `sender:gone`, `sender:replaced`, `receipt`,
+`withdrawal:sender`, `withdrawal:user` or `expiry`. A load quarantines an entry whose log does
+not replay to its stored state.
+
+**Presentation slots.** Each notice has two slots, each used at most once
+across retries, reconnects and service restarts. The `push` slot belongs to a
+mid-turn boundary and the `fallback` slot to the turn end. A slot is reserved
+durably before the reply that carries its pointer, so a caller that hangs up
+after sending its attempt still spends the slot. A second reservation of a spent slot
+is refused inside the service with `SLOT_USED`, and the notice is left out of
+that reply. No operation returns that code. Once both slots are spent,
+or the boundary a slot needs has no route, the notice waits for a manual
+read. Receipt or withdrawal stops both slots. A reservation needs fresh
+`alive` evidence for both the recipient and the sender. An uncertain answer
+reserves nothing and the attempt returns no notices for that place. When an
+attempt finds the sender's exact binding `gone` or `replaced`, it records
+that in `route.senderLost` with a `sender:gone` or `sender:replaced` log row.
+That binding never returns, so the notice leaves both slots' eligibility for
+good. It stays pending: the recipient can still read and acknowledge it, and
+the sender or the local user can still withdraw it. The store keeps an
+in-memory index, by exact recipient binding and boundary, of pending notices
+whose slot for that boundary is unused and whose sender is not marked lost.
+An expired notice stays in it until the inbox clock writes its expiry, so a
+positive answer is a hint. A lookup that finds nothing never reads the
+registry or probes a process.
+
+**Admission.** A new notice needs both `RELAY_ADDRESSED_ADMISSION=1` and
+`RELAY_ADDRESSED_NOTICE_ADMISSION=1`. Each defaults to `0`. Either one unset
+refuses a new notice with `ADMISSION_DISABLED`, and question admission alone
+never admits a notice. First admission also requires a bound sender, an exact
+live recipient, `expiresAt` in the future, and `createdAt` no more than one
+second ahead of the service clock. The entry is persisted before the reply.
+Replay compares only the stored sender binding and the message. An identical
+resend by the still-bound sender returns the saved entry whatever has happened
+to the recipient since, even with admission off. A notice is never retargeted
+to a replacement process. Different content under the same ID is
+`ID_CONFLICT`.
+
+**Rollback readers.** A reader that predates notices quarantines
+`addressed-notice` entries. Keep notice admission off while such a reader
+could open the same store. With admission turned off again, the
+notice-capable reader still reads, acknowledges, withdraws and expires
+existing notices, and round-trips a store that mixes questions, broadcasts,
+holds and notices without rewriting it. Once notices exist, roll back only to
+a notice-capable reader, or to a restored backup reconciled with every write
+made since it was taken
+([inbox-service runbook](runbooks/inbox-service.md#addressed-admission)).
+
+**Isolation.** Only the two bound parties and the local user see a notice.
+The recipient reads and acknowledges it, and the sender checks status or
+withdraws it. The local user can recover status or withdraw from an outside
+terminal. Anyone else gets `NOT_FOUND`. The human inbox, phone fetch,
+`notify`, `seen`, native connectors and HTTP routes never show notices.
+`agent.list` and `agent.watch` return them only when the caller opts in with
+`kinds`, including on replay from `since`. Their `states` filter takes
+the notice states as well as the question states. `agent.take` and `agent.answer` on
+a notice refuse `NOT_A_QUESTION`.
+
+| Operation | Notice inputs beyond `actor` | Caller and result |
+| --- | --- | --- |
+| `agent.submit` | Notice `message`; `recipient` (optional on replay) | Bound sender. The saved `entry` and its status. |
+| `agent.get` | `id` | Bound recipient. The `entry`, with no receipt effect. |
+| `agent.receive` | `id`, `revision: null` | Bound recipient. Acknowledges the notice. A revision is `INVALID_INPUT`. |
+| `agent.status`, `agent.withdraw` | `id` | Bound sender or local recovery. `entry`, `bindings` and `routeEvidence`. |
+| `agent.list`, `agent.watch` | `kinds` (a subset of `question` and `notice`); omitted means questions only | Bound recipient. |
+| `agent.attempt` | `notices: {boundary}` (optional) | A recipient presenter. See below. |
+| `agent.pending` | `boundary` (`mid-turn` or `turn-end`) | Dispatch's mid-turn lookup. `{pending: boolean}` from the index alone. |
+
+`agent.attempt` without `notices` keeps its reply exactly as before. With
+`notices: {boundary: "turn-end"}`, questions and broadcasts are selected
+first. Notices then fill the places left, up to four items in all and the
+8192-byte reply ceiling. A notice row that would not fit ends the batch with
+its slot unused. With `notices: {boundary: "mid-turn"}`, the reply is
+`{notices}` only. No question or broadcast is selected or charged an attempt,
+and `includeBroadcasts` is `INVALID_INPUT`. Each notice row is `{id, sender}`;
+text never enters a hook reply. `agent.pending` is a hint: a positive answer
+is revalidated when the attempt commits.
+
+Simultaneous attempts at both boundaries spend each slot once. They can make
+the turn-end attempt's question binding check stale twice, and that attempt
+then refuses `BINDING_UNCONFIRMED`, as described above. The Stop presenter
+treats that as a failed lookup and allows the stop. The questions and any
+unspent fallback slots are offered again at the next Stop.
+
+`status` reports route evidence per recipient harness and boundary
+([adapters.md](adapters.md#addressed-notice-routes)). No route reports
+`waiting for boundary` yet, because readiness must come from a matched
+qualification record (relay-6ec765). A spent slot appears only as
+`entry.route.push` or `entry.route.fallback` (boundary, route and time), and
+never means the notice was displayed. **The blocked-wait incident is not
+solved.** A session blocked in a long tool call or a native wait reaches no
+boundary, so a notice to it waits until that call returns. Serve-initiated
+busy routes are owned by relay-a8d664. Manual coordination stays available
+throughout.
+
 ## Quiet-host socket contract
 
 A `kind: "hold"`, `purpose: "quiet-host"` entry uses the inbox's durable
@@ -438,7 +561,8 @@ For `relay ask`, an `undeliverable` entry (including one replayed on waiter reat
 | Codes | Meaning |
 | --- | --- |
 | `ALREADY_ANSWERED`, `ANSWERED` | A saved answer won; it is retained on `error.entry` / HTTP `409`. |
-| `WITHDRAWN`, `EXPIRED`, `RELEASED`, `UNDELIVERABLE` | The requested lifecycle action cannot run in that terminal state. |
+| `WITHDRAWN`, `EXPIRED`, `RELEASED`, `UNDELIVERABLE`, `RECEIVED` | The requested lifecycle action cannot run in that terminal state; `RECEIVED` is an acknowledged addressed notice. |
+| `ADMISSION_DISABLED` | A new addressed question, addressed notice or broadcast while its service admission setting is off. |
 | `STALE`, `INVALID_ANSWER`, `LOCAL_ONLY` | Artifact revision mismatch (`refusal:STALE` logged), invalid item values, or remote authorization answer. |
 | `NOT_WAITER`, `NOT_ANSWERED`, `NOT_HANDED`, `NOT_SUPERSEDABLE` | Waiter handle mismatch on `ask`/`handed`, pending `take`, or transition precondition failure. |
 | `ID_CONFLICT`, `NOT_FOUND`, `NOT_A_QUESTION` | Conflicting message content for an existing ID, missing entry/call, or wrong entry kind. |

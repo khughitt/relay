@@ -132,7 +132,7 @@ whoami(options?: WhoamiOptions): Promise<WhoamiResult>;
 
 // R4 named root exports (src/index.js):
 parseNoticeReply(text: string, options?: { limit?: number }): { context?: string };
-combineContext(guardContexts: string[], noticeContexts: string[], options?: { limit?: number }): { context?: string; dropped: number[] };
+combineContext(guardContexts: string[], noticeContexts: string[], options?: { limit?: number; optional?: { name: string; context: string }[] }): { context?: string; dropped: number[]; optionalDropped: string[] };
 ```
 
 `normalizeEvent` and `applyEvent` keep the schema-1 registry `Event`. Subscribers receive the schema-2 `HookEvent` instead: `normalizeHookEvent` decodes every event an adapter's `hookEvents` table lists, `registryEventFor` returns the registry `Event` an event publishes (or `null` for policy metadata such as `PostToolUse`) and accepts only an object `normalizeHookEvent` returned, and `projectEnvelope` builds one subscriber's stdin. `HookEvent`, `Fact`, `RegistryAccess` and `SubscriberEnvelope` are defined in [adapters.md](adapters.md#hook-events).
@@ -165,7 +165,7 @@ matching event name when supplied, and `tool_name`/`tool_input` for `PreToolUse`
 It shares `readNativeInput`'s 4 MiB limit (`INPUT_TOO_LARGE`) and rejects malformed
 input with `INVALID_INPUT`.
 
-`parseNoticeReply` and `combineContext` are the notice reply rules dispatch applies ([adapters.md](adapters.md#notice-protocol)), exported so a bridge that runs notices outside `relay hook` parses and combines them identically. `parseReply` is the guard parser and refuses a notice reply. Both functions count `limit` (default `CONTEXT_LIMIT`) in JavaScript string length (UTF-16 code units). `parseNoticeReply` takes the stdout of a notice that exited `0` within its bounds, decoded as UTF-8; the process rules (exit status, timeout, output overflow, containment) stay with the caller, as the [notice protocol](adapters.md#notice-protocol) states. It accepts a JSON value, with surrounding whitespace allowed, that is exactly `{}` (returning `{}`) or `{"context": text}` with text that is neither empty nor whitespace only and at most `limit` long; anything else, including invalid JSON, throws `INVALID_REPLY`. `combineContext` joins guard contexts, then notice contexts, each in the order given, with newlines under `limit`: guard contexts that together exceed it throw `UNSUPPORTED_REPLY`, and a notice context that no longer fits is skipped whole, its index into `noticeContexts` listed in `dropped`. `context` is absent when nothing was kept.
+`parseNoticeReply` and `combineContext` are the notice reply rules dispatch applies ([adapters.md](adapters.md#notice-protocol)), exported so a bridge that runs notices outside `relay hook` parses and combines them identically. `parseReply` is the guard parser and refuses a notice reply. Both functions count `limit` (default `CONTEXT_LIMIT`) in JavaScript string length (UTF-16 code units). `parseNoticeReply` takes the stdout of a notice that exited `0` within its bounds, decoded as UTF-8; the process rules (exit status, timeout, output overflow, containment) stay with the caller, as the [notice protocol](adapters.md#notice-protocol) states. It accepts a JSON value, with surrounding whitespace allowed, that is exactly `{}` (returning `{}`) or `{"context": text}` with text that is neither empty nor whitespace only and at most `limit` long; anything else, including invalid JSON, throws `INVALID_REPLY`. `combineContext` joins guard contexts, then notice contexts, each in the order given, with newlines under `limit`: guard contexts that together exceed it throw `UNSUPPORTED_REPLY`, and a notice context that no longer fits is skipped whole, its index into `noticeContexts` listed in `dropped`. Optional presenter contexts (`optional`, from `addressed-delivery` guards) come last as one list: when they do not all fit after the guard and notice contexts, the whole list is skipped and every name is listed in `optionalDropped`, never thrown. `context` is absent when nothing was kept.
 
 `whoami()` resolves to the same schema-1 result as the CLI for `resolved`,
 `outside` and `unresolved`. Where the CLI returns `failed` and exits 1, the API
@@ -369,6 +369,33 @@ service reports `SERVE_UNAVAILABLE`. An already-answered refusal carrying a
 saved answer includes the winning entry in JSON stderr and summarizes the
 winning answer in pretty stderr. See the [addressed socket protocol](questions.md#addressed-socket-operations).
 
+### Addressed notices
+
+The same commands carry one-way notices between two bound agent sessions
+([addressed notices](questions.md#addressed-notices)).
+
+| Command | Caller and effect |
+| --- | --- |
+| `relay addressed submit --file PATH` | Send a `notice` envelope to the exact agent ID in `to`. Replay the same envelope to recover a lost reply. |
+| `relay addressed list [--since N]`, `watch [--since N]` | List or stream the invoking recipient's questions and notices. |
+| `relay addressed get ID` | Read the notice as the recipient. Reading does not acknowledge it. |
+| `relay addressed receive ID` | Acknowledge the notice. `--revision` is refused for a notice. |
+| `relay addressed status ID`, `withdraw ID` | Inspect delivery, receipt and route evidence, or withdraw the notice, as the sender. |
+| `relay addressed recover status\|withdraw ID` | Recover the notice from an outside local terminal. |
+
+`take` and `answer` refuse a notice with `NOT_A_QUESTION`. The service needs
+both admission settings ([inbox service runbook](runbooks/inbox-service.md#addressed-admission))
+to admit a new notice.
+
+Two guards present pointers to queued notices; they are hook subscribers,
+not commands to run by hand. `relay addressed stop --include-notices` adds
+notices to the Claude Code Stop batch after questions and broadcasts.
+`relay addressed context` presents them as context before the next tool call
+of a Claude Code or Codex session. Both write only notice IDs and sender
+identities into the hook reply, never notice text. They allow silently, with
+`ADDRESSED_LOOKUP_FAILED: <code>` on stderr, when the service or binding
+cannot be confirmed. See [addressed notice routes](adapters.md#addressed-notice-routes).
+
 ### Registry consumers: `relay list --json`
 
 `relay list --json` emits one `Listing`, with `snapshot: null` when no registry
@@ -558,7 +585,8 @@ Interaction error codes (`relay serve`, `relay ask`, `relay inbox`, `relay prese
 | Codes | Meaning |
 | --- | --- |
 | `ALREADY_ANSWERED`, `ANSWERED` | A saved answer won; it is retained with the response. |
-| `WITHDRAWN`, `EXPIRED`, `RELEASED`, `UNDELIVERABLE` | The requested lifecycle action cannot run in that state. |
+| `WITHDRAWN`, `EXPIRED`, `RELEASED`, `UNDELIVERABLE`, `RECEIVED` | The requested lifecycle action cannot run in that state; `RECEIVED` is an acknowledged addressed notice. |
+| `ADMISSION_DISABLED` | A new addressed question, addressed notice or broadcast while its service admission setting is off. |
 | `STALE`, `INVALID_ANSWER`, `LOCAL_ONLY` | Revision mismatch, invalid item values, or remote authorization answer. |
 | `NOT_WAITER`, `NOT_ANSWERED`, `NOT_HANDED`, `NOT_SUPERSEDABLE` | Route ownership or transition precondition failed. |
 | `ID_CONFLICT`, `NOT_FOUND`, `NOT_A_QUESTION` | Conflicting message identity, missing entry/native call, or wrong entry kind. |
