@@ -8,6 +8,11 @@ import { NOTICE_ROUTES } from './routes/notice-routes.js';
 
 /** @typedef {'pending'|'empty'|'unavailable'|'deadline'} LookupOutcome */
 
+/** The longest a mid-turn lookup may hold a tool call: the warm serial p95 bound over the baseline that a relayed
+ * route must meet (docs/adapters.md, "Route qualification"). A service slower than this is treated as unavailable for this event; the
+ * notice keeps its slots for the next tool call or the turn end. */
+export const LOOKUP_MS = 100;
+
 /** The notice route row an event offers a presenter, or null when the event is not eligible: a valid identity on a
  * routed harness and native event, and at Stop only the initial, non-retry turn end.
  * @param {import('./types.js').HookEvent} event */

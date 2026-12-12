@@ -13,6 +13,7 @@ import { randomUUID } from 'node:crypto';
 import { createProcessOps } from '../src/bus/proc.js';
 import { relayError } from '../src/protocol.js';
 import { monotonicMs } from "../src/identity/addressed.js";
+import { LOOKUP_MS } from '../src/dispatch-presenter.js';
 import { TEST_SEARCH_PATH, tempPaths, writeSubscribers } from './fixtures/relay-state.js';
 import { CWD, guard, observer, strip, hook, payload, published } from './fixtures/dispatch.js';
 
@@ -485,7 +486,7 @@ test('an empty mid-turn lookup spawns no presenter; a positive one does; the man
     for (const outcome of ['pending', 'empty', 'unavailable', 'deadline']) {
       const seen = [], lookups = [];
       const result = await hook(p, { nativeEvent: 'PreToolUse', deps: { ...config, apply: async () => published,
-        lookupPending: async (request) => { lookups.push(request); return outcome; },
+        lookupPending: async (request) => { lookups.push({ ...request, at: monotonicMs() }); return outcome; },
         run: async (_argv, input) => {
           const { subscriber } = JSON.parse(input);
           seen.push(subscriber);
@@ -502,7 +503,8 @@ test('an empty mid-turn lookup spawns no presenter; a positive one does; the man
       assert.deepEqual(seen, outcome === 'pending' ? ['required', 'addressed'] : ['required'], label);
       assert.equal(lookups.length, 1, label);
       assert.deepEqual([lookups[0].actor.agentId, lookups[0].boundary], ['claude-code:sess', 'mid-turn'], label);
-      assert.ok(lookups[0].deadline > monotonicMs() - 60_000, label);
+      // The lookup is capped at the published warm delta, whatever slack the hook budget leaves.
+      assert.ok(lookups[0].deadline > lookups[0].at && lookups[0].deadline - lookups[0].at <= LOOKUP_MS, `${label} ${lookups[0].deadline - lookups[0].at}`);
       assert.equal(result.exitCode, 0, label);
       if (outcome === 'pending') assert.doesNotMatch(result.stderr, /ADDRESSED_DELIVERY_SKIPPED/, label);
       else assert.match(result.stderr, new RegExp(`ADDRESSED_DELIVERY_SKIPPED: PreToolUse ${outcome}`), label);

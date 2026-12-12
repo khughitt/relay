@@ -14,7 +14,7 @@ import { resolveExecutable } from './executable.js';
 import { createProcessOps } from './bus/proc.js';
 import { monotonicMs } from './identity/addressed.js';
 import { prepareClaudeProvenance, PROVENANCE_MS } from './provenance.js';
-import { admitPresenter, lookupPending, presenterRoute } from './dispatch-presenter.js';
+import { admitPresenter, LOOKUP_MS, lookupPending, presenterRoute } from './dispatch-presenter.js';
 import { servePaths } from './serve/socket-path.js';
 import { join } from 'node:path';
 import * as fs from 'node:fs/promises';
@@ -177,8 +177,8 @@ async function runGuards(guards, event, capability, { clock, workDeadline, optio
         continue;
       }
       // A mid-turn presenter spawns only after a positive in-process lookup, which may spend only the slack the
-      // presenter's own run, startup and cleanup leave before the optional deadline.
-      const slack = optionalDeadline - clock() - guard.timeoutMs - CLEANUP_MS - startup;
+      // presenter's own run, startup and cleanup leave before the optional deadline, and never more than LOOKUP_MS.
+      const slack = Math.min(optionalDeadline - clock() - guard.timeoutMs - CLEANUP_MS - startup, LOOKUP_MS);
       if (!await admitPresenter({ route, nativeEvent: event.nativeEvent, diagnostics, lookup: () => lookup(monotonicMs() + slack) })) continue;
       if (unfit()) {
         diagnostics.push(`ADDRESSED_DELIVERY_FAILED: ${guard.name} ${event.nativeEvent} DEADLINE_EXCEEDED`);
