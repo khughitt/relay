@@ -1,5 +1,5 @@
 // @ts-check
-// The addressed question CLI binds each operation to its invoking session.
+// The addressed question and notice CLI binds each operation to its invoking session.
 import { relayError } from '../protocol.js';
 import { isUuid, validateMessage } from '../interaction/message.js';
 import { requireBinding, validateMember } from '../identity/addressed.js';
@@ -11,6 +11,9 @@ import { servePaths } from '../serve/socket-path.js';
 
 /** @param {string} message */
 const usage = (message) => relayError('USAGE', message);
+
+/** Recipient listings opt into both addressed entry kinds. */
+const ADDRESSED_KINDS = ['question', 'notice'];
 
 /** @param {string} file @param {NodeJS.ReadableStream} stdin */
 async function inputMessage(file, stdin) {
@@ -40,12 +43,12 @@ export async function runAddressed({ action, args, file, revision, since, socket
   const [id] = args;
   if (messageAction ? !file || args.length !== 0 : listing ? args.length !== 0 : args.length !== 1 || !isUuid(id)) {
     throw usage(messageAction ? `addressed ${action} requires --file PATH or -`
-      : listing ? `addressed ${action} takes no positional arguments` : `addressed ${action} needs a question UUID`);
+      : listing ? `addressed ${action} takes no positional arguments` : `addressed ${action} needs a question or notice UUID`);
   }
   if (since !== undefined && (!/^\d+$/.test(since) || !Number.isSafeInteger(Number(since)))) throw usage('--since must be a nonnegative safe integer');
   const message = messageAction ? await inputMessage(/** @type {string} */ (file), stdin) : null;
-  if (action === 'submit' && (message?.kind !== 'question' || message.to.kind !== 'agent')) {
-    throw relayError('INVALID_MESSAGE', 'submit needs an agent-addressed question');
+  if (action === 'submit' && (!(message?.kind === 'question' || message?.kind === 'notice') || message.to.kind !== 'agent')) {
+    throw relayError('INVALID_MESSAGE', 'submit needs an agent-addressed question or notice');
   }
   if (action === 'answer' && message?.kind !== 'answer') throw relayError('INVALID_MESSAGE', 'answer needs an answer message');
 
@@ -71,7 +74,7 @@ export async function runAddressed({ action, args, file, revision, since, socket
         }).catch((error) => { outputError = error; conn.close(); });
       });
       try {
-        unwrapReply(await conn.request('agent.watch', { actor, since: lastEmitted }));
+        unwrapReply(await conn.request('agent.watch', { actor, since: lastEmitted, kinds: ADDRESSED_KINDS }));
         await conn.closed;
         await output;
         if (outputError) throw outputError;
@@ -88,9 +91,15 @@ export async function runAddressed({ action, args, file, revision, since, socket
       requireBinding(recipient, rows, processOps);
       fields = { actor, recipient, message };
     }
+    if (message?.kind === 'notice' && message.to.kind === 'agent') {
+      // A notice sends whatever recipient the registry still names, or none: the service decides
+      // a retry from the stored sender and content, so an exited or replaced recipient never refuses here.
+      const row = (await readAgents())?.[message.to.agentId];
+      fields = { actor, message, ...(row?.process ? { recipient: validateMember({ agentId: row.id, process: row.process }) } : {}) };
+    }
     if (message?.kind === 'answer') fields = { actor, message };
     if (action === 'receive') fields.revision = revision ?? null;
-    if (action === 'list') fields.since = since === undefined ? undefined : Number(since);
+    if (action === 'list') Object.assign(fields, { since: since === undefined ? undefined : Number(since), kinds: ADDRESSED_KINDS });
     const { ok, ...response } = unwrapReply(await conn.request(`agent.${operation}`, fields));
     await write(response);
   });
