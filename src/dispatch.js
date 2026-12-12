@@ -14,6 +14,8 @@ import { resolveExecutable } from './executable.js';
 import { createProcessOps } from './bus/proc.js';
 import { monotonicMs } from './identity/addressed.js';
 import { prepareClaudeProvenance, PROVENANCE_MS } from './provenance.js';
+import { admitPresenter, lookupPending, presenterRoute } from './dispatch-presenter.js';
+import { servePaths } from './serve/socket-path.js';
 import { join } from 'node:path';
 import * as fs from 'node:fs/promises';
 
@@ -145,8 +147,9 @@ function invalidRequiredFields(guard, event) {
   return [];
 }
 /** @param {import("./types.js").Subscriber[]} guards @param {import("./types.js").HookEvent} event @param {import("./types.js").Capability} capability
- * @param {{clock: () => number, workDeadline: number, optionalDeadline: number, launch: Launch, started: () => boolean, sessionHandle: () => import('./types.js').Handle|null}} deps @param {string[]} diagnostics */
-async function runGuards(guards, event, capability, { clock, workDeadline, optionalDeadline, launch, started, sessionHandle }, diagnostics) {
+ * @param {{clock: () => number, workDeadline: number, optionalDeadline: number, launch: Launch, started: () => boolean, sessionHandle: () => import('./types.js').Handle|null,
+ *  lookup: (deadline: number) => Promise<import('./dispatch-presenter.js').LookupOutcome>}} deps @param {string[]} diagnostics */
+async function runGuards(guards, event, capability, { clock, workDeadline, optionalDeadline, launch, started, sessionHandle, lookup }, diagnostics) {
   const contexts = []; let denial = null, error = null, optionalDenial = null;
   /** @type {{name: string, context: string}[]} Presenter context, kept apart as the lowest-priority list. */
   const optionalContexts = [];
@@ -165,11 +168,19 @@ async function runGuards(guards, event, capability, { clock, workDeadline, optio
     };
     let deliveryDeadline;
     if (optional) {
-      const retry = event.facts.stopHookActive;
-      if (event.harness !== 'claude-code' || event.nativeEvent !== 'Stop' || event.kind !== 'turn-end'
-        || event.identity.status !== 'valid' || retry?.status !== 'valid' || retry.value !== false) continue;
+      const route = presenterRoute(event);
+      if (route === null) continue;
       const startup = started() ? 0 : STARTUP_MS;
-      if (clock() + guard.timeoutMs + CLEANUP_MS + startup > optionalDeadline || guard.timeoutMs <= ADDRESSED_REPLY_RESERVE_MS) {
+      const unfit = () => clock() + guard.timeoutMs + CLEANUP_MS + startup > optionalDeadline || guard.timeoutMs <= ADDRESSED_REPLY_RESERVE_MS;
+      if (unfit()) {
+        diagnostics.push(`ADDRESSED_DELIVERY_FAILED: ${guard.name} ${event.nativeEvent} DEADLINE_EXCEEDED`);
+        continue;
+      }
+      // A mid-turn presenter spawns only after a positive in-process lookup, which may spend only the slack the
+      // presenter's own run, startup and cleanup leave before the optional deadline.
+      const slack = optionalDeadline - clock() - guard.timeoutMs - CLEANUP_MS - startup;
+      if (!await admitPresenter({ route, nativeEvent: event.nativeEvent, diagnostics, lookup: () => lookup(monotonicMs() + slack) })) continue;
+      if (unfit()) {
         diagnostics.push(`ADDRESSED_DELIVERY_FAILED: ${guard.name} ${event.nativeEvent} DEADLINE_EXCEEDED`);
         continue;
       }
@@ -244,7 +255,7 @@ async function runNotices(notices, event, { clock, workDeadline, launch, since }
 }
 
 /** @typedef {(argv: string[], input: string, options: any) => Promise<import("./types.js").ChildResult>} Runner */
-/** @typedef {{clock?: () => number, loadConfig?: typeof loadSubscribers, loadConfigFrom?: typeof loadSubscribersFrom, run?: Runner, supervise?: Supervise, apply?: typeof applyEvent, readInput?: typeof readNativeInput, applyOptions?: import("./types.js").RegistryOptions, paths?: import("./types.js").Paths, env?: NodeJS.ProcessEnv, invokingCwd?: string, provenance?: typeof prepareClaudeProvenance, launched?: import('node:child_process').ChildProcess|null}} DispatchDeps */
+/** @typedef {{clock?: () => number, loadConfig?: typeof loadSubscribers, loadConfigFrom?: typeof loadSubscribersFrom, run?: Runner, supervise?: Supervise, apply?: typeof applyEvent, readInput?: typeof readNativeInput, applyOptions?: import("./types.js").RegistryOptions, paths?: import("./types.js").Paths, env?: NodeJS.ProcessEnv, invokingCwd?: string, provenance?: typeof prepareClaudeProvenance, launched?: import('node:child_process').ChildProcess|null, lookupPending?: typeof lookupPending}} DispatchDeps */
 /** @typedef {{harness: string, nativeEvent: string, input: import("node:stream").Readable, outerMs?: number, subscribersPath?: string|null}} DispatchRequest */
 // A supervisor started early by `relay hook` (deps.launched) is adopted by the first subscriber, or
 // released unused before the reply.
@@ -371,6 +382,15 @@ async function dispatchOnce({ harness, nativeEvent, input, outerMs, subscribersP
     cachedSessionHandle = handle;
     return handle;
   };
+  /** The in-process pending lookup for this event's exact binding; injectable for tests.
+   * @param {number} deadline @returns {Promise<import('./dispatch-presenter.js').LookupOutcome>} */
+  const lookup = async (deadline) => {
+    const handle = sessionHandle(), identity = event.identity.status === 'valid' ? event.identity.value : null;
+    if (handle === null || identity === null) return 'unavailable';
+    let socketPath;
+    try { socketPath = servePaths((paths ??= statePaths()).stateDir).socketPath; } catch { return 'unavailable'; }
+    return (deps.lookupPending ?? lookupPending)({ socketPath, actor: { agentId: identity.agentId, process: handle }, boundary: 'mid-turn', deadline });
+  };
   const { launch, close, started } = launcher({ cwd: event.cwd, searchPath, env: launchEnv, clock, workDeadline, supervise, sessionHandle, diagnostics,
     recordDir: () => { try { return join((paths ??= statePaths()).stateDir, 'children'); } catch { return null; } } });
   /** @type {import("./types.js").Output} */
@@ -390,7 +410,7 @@ async function dispatchOnce({ harness, nativeEvent, input, outerMs, subscribersP
   /** @returns {Promise<import("./types.js").Output>} */
   async function deliver() {
     const { denial, optionalDenial, error, contexts: guardContexts, optionalContexts, failures } = await runGuards(guards, event, capability,
-      { clock, workDeadline, optionalDeadline: workDeadline - budget.registryMs, launch, started, sessionHandle }, diagnostics);
+      { clock, workDeadline, optionalDeadline: workDeadline - budget.registryMs, launch, started, sessionHandle, lookup }, diagnostics);
     if (denial !== null) {
       for (const failure of failures) diagnostics.push(describe(failure));
       return failureReply({ adapter, harness, nativeEvent, explicitDenial: denial, diagnostics: [] });

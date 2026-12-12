@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createProcessOps } from '../src/bus/proc.js';
 import { relayError } from '../src/protocol.js';
+import { monotonicMs } from "../src/identity/addressed.js";
 import { TEST_SEARCH_PATH, tempPaths, writeSubscribers } from './fixtures/relay-state.js';
 import { CWD, guard, observer, strip, hook, published } from './fixtures/dispatch.js';
 
@@ -452,4 +453,59 @@ test('stop presenter failure leaves mandatory denial and context intact', async 
     optional: [{ name: 'a', context: 'short' }, { name: 'b', context: 'y'.repeat(30) }] });
   assert.deepEqual(dropped, { context: 'mandatory\nnotice', dropped: [], optionalDropped: ['a', 'b'] });
   assert.deepEqual(combineContext([], [], { optional: [] }), { dropped: [], optionalDropped: [] });
+});
+
+test('fast path never gates the Stop guard', async (t) => {
+  // No notice is pending, yet the queued question is still presented at Stop.
+  const { inbox, n, q, recipient, configure, stop } = await noticeStop(t);
+  await inbox.addressed.receive(recipient, n.id, null);
+  await configure();
+  const shown = JSON.parse((await stop()).stdout);
+  assert.ok(shown.reason.includes(q.id));
+  assert.ok(!shown.reason.includes(n.id));
+});
+
+// A mid-turn presenter row as Task 8's allowlist will admit it, injected past today's Stop-only validation.
+async function midTurnConfig(p, mandatory) {
+  await writeSubscribers(p, [...mandatory, addressedStop], { searchPath: [p.stateDir, ...TEST_SEARCH_PATH] });
+  const { loadSubscribersFrom } = await import('../src/subscribers.js');
+  const loaded = await loadSubscribersFrom(p.subscribersPath ?? join(p.stateDir, 'subscribers.json'));
+  const config = { ...loaded, subscribers: loaded.subscribers.map((s) => s.purpose !== 'addressed-delivery' ? s
+    : { ...s, kinds: ['before-tool'], nativeEvents: ['PreToolUse'], argv: ['relay', 'addressed', 'context'], privateFields: [] }) };
+  return { loadConfig: async () => config, loadConfigFrom: async () => config };
+}
+
+test('an empty mid-turn lookup spawns no presenter; a positive one does; the mandatory guard is unaffected', async (t) => {
+  const p = await tempPaths(t);
+  await mkdir(p.stateDir, { recursive: true, mode: 0o700 });
+  await symlink(new URL('../bin/relay.js', import.meta.url).pathname, join(p.stateDir, 'relay'));
+  for (const verdict of ['allow', 'deny']) {
+    const mandatory = strip(guard('required', verdict, { kinds: ['before-tool'], harnesses: ['claude-code'] }));
+    const config = await midTurnConfig(p, [mandatory]);
+    for (const outcome of ['pending', 'empty', 'unavailable', 'deadline']) {
+      const seen = [], lookups = [];
+      const result = await hook(p, { nativeEvent: 'PreToolUse', deps: { ...config, apply: async () => published,
+        lookupPending: async (request) => { lookups.push(request); return outcome; },
+        run: async (_argv, input) => {
+          const { subscriber } = JSON.parse(input);
+          seen.push(subscriber);
+          if (subscriber === 'required') return guardExit(verdict === 'deny' ? { decision: 'deny', reason: 'Required reason' } : { decision: 'allow' });
+          return guardExit({ decision: 'allow' });
+        } } });
+      const label = `${verdict}/${outcome}`;
+      if (verdict === 'deny') {
+        // R5: after a mandatory denial no lookup runs and no presenter launches.
+        assert.deepEqual([seen, lookups.length], [['required'], 0], label);
+        assert.match(result.stdout, /Required reason/, label);
+        continue;
+      }
+      assert.deepEqual(seen, outcome === 'pending' ? ['required', 'addressed'] : ['required'], label);
+      assert.equal(lookups.length, 1, label);
+      assert.deepEqual([lookups[0].actor.agentId, lookups[0].boundary], ['claude-code:sess', 'mid-turn'], label);
+      assert.ok(lookups[0].deadline > monotonicMs() - 60_000, label);
+      assert.equal(result.exitCode, 0, label);
+      if (outcome === 'pending') assert.doesNotMatch(result.stderr, /ADDRESSED_DELIVERY_SKIPPED/, label);
+      else assert.match(result.stderr, new RegExp(`ADDRESSED_DELIVERY_SKIPPED: PreToolUse ${outcome}`), label);
+    }
+  }
 });

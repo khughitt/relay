@@ -454,3 +454,34 @@ test('status reports the recipient harness route matrix and binding evidence ind
   const slots = Object.fromEntries(inbox.retained().map((e) => [e.id, [e.route.push?.route ?? null, e.route.fallback]]));
   assert.deepEqual([slots[piNotice.id], slots[n.id]], [[null, null], ['codex:PreToolUse', null]]);
 });
+
+test('agent.pending answers from the index alone and a positive hint is revalidated at commit', async (t) => {
+  const { p, sender, recipient, state, open, serve, notice } = await stopWorld(t);
+  const inbox = await open(), attempt = await serve(inbox);
+  const client = await connectSocket(join(p.stateDir, 'serve-1.sock')); t.after(() => client.close());
+  const pending = async (boundary, actor = recipient) => (await client.request('agent.pending', { actor, boundary }));
+  const reads = state.reads;
+  assert.deepEqual(await pending('mid-turn'), { reqId: 1, ok: true, pending: false });
+  // A submission racing an empty lookup is eligible at the next boundary.
+  const n = notice();
+  await inbox.addressed.submit(sender, recipient, n);
+  const readsBefore = state.reads;
+  assert.equal((await pending('mid-turn')).pending, true);
+  assert.equal((await pending('turn-end')).pending, true);
+  assert.equal((await pending('mid-turn', third)).pending, false);
+  assert.equal(state.reads, readsBefore, 'a lookup does no registry read');
+  assert.ok(reads <= readsBefore);
+  // Each boundary has its own answer: a spent push slot leaves the turn-end fallback pending.
+  assert.deepEqual(ids((await attempt(MID_TURN)).notices), [n.id]);
+  assert.deepEqual([(await pending('mid-turn')).pending, (await pending('turn-end')).pending], [false, true]);
+  // The hint can be stale: the notice is withdrawn after a positive lookup, and the attempt reserves nothing.
+  assert.equal((await pending('turn-end')).pending, true);
+  await inbox.addressed.withdraw(sender, n.id);
+  assert.deepEqual(ids((await attempt(TURN_END)).notices), []);
+  assert.equal((await pending('turn-end')).pending, false);
+  for (const boundary of ['idle', undefined]) {
+    const reply = await client.request('agent.pending', { actor: recipient, boundary });
+    assert.deepEqual([reply.ok, reply.error.code], [false, 'INVALID_INPUT']);
+  }
+  assert.equal((await client.request('agent.pending', { actor: { agentId: 'nope' }, boundary: 'mid-turn' })).ok, false);
+});

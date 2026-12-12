@@ -1,0 +1,56 @@
+// @ts-check
+// Optional addressed presenters in dispatch: which notice route an event offers, and the in-process negative fast
+// path that keeps frequent mid-turn hooks from spawning a presenter when nothing is pending (records
+// relay/docs/specs/addressed-session-notices.md, "Delivery and evidence"). The Stop presenter is never gated here.
+import { connectSocket } from './serve/client.js';
+import { monotonicMs } from './identity/addressed.js';
+import { NOTICE_ROUTES } from './routes/notice-routes.js';
+
+/** @typedef {'pending'|'empty'|'unavailable'|'deadline'} LookupOutcome */
+
+/** The notice route row an event offers a presenter, or null when the event is not eligible: a valid identity on a
+ * routed harness and native event, and at Stop only the initial, non-retry turn end.
+ * @param {import('./types.js').HookEvent} event */
+export function presenterRoute(event) {
+  if (event.identity.status !== 'valid') return null;
+  const route = NOTICE_ROUTES.find((row) => row.harness === event.harness && row.nativeEvent === event.nativeEvent) ?? null;
+  if (route?.boundary === 'turn-end') {
+    const retry = event.facts.stopHookActive;
+    if (event.kind !== 'turn-end' || retry?.status !== 'valid' || retry.value !== false) return null;
+  }
+  return route;
+}
+
+/** Ask the service whether an exact binding has a notice eligible at a boundary. The answer is a hint the attempt
+ * revalidates at commit; it never reads the registry or writes. Bounded by the monotonic deadline.
+ * @param {{socketPath: string, actor: import('./types.js').PeerMember, boundary: 'mid-turn'|'turn-end', deadline: number}} request
+ * @returns {Promise<LookupOutcome>} */
+export async function lookupPending({ socketPath, actor, boundary, deadline }) {
+  const remaining = deadline - monotonicMs();
+  if (remaining <= 0) return 'deadline';
+  const signal = AbortSignal.timeout(remaining);
+  let conn;
+  try {
+    conn = await connectSocket(socketPath, { signal, maxReplyBytes: 1024 });
+    const reply = await Promise.race([conn.request('agent.pending', { actor, boundary }),
+      new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))]);
+    if (monotonicMs() >= deadline) return 'deadline';
+    if (reply?.ok !== true || typeof reply.pending !== 'boolean') return 'unavailable';
+    return reply.pending ? 'pending' : 'empty';
+  } catch {
+    return signal.aborted || monotonicMs() >= deadline ? 'deadline' : 'unavailable';
+  } finally {
+    if (conn) { conn.close(); await conn.closed; }
+  }
+}
+
+/** Whether to launch an optional presenter: the Stop presenter always may; a mid-turn presenter only after a
+ * positive lookup, otherwise the skip is recorded.
+ * @param {{route: {boundary: 'mid-turn'|'turn-end'}, nativeEvent: string, lookup: () => Promise<LookupOutcome>, diagnostics: string[]}} gate */
+export async function admitPresenter({ route, nativeEvent, lookup, diagnostics }) {
+  if (route.boundary !== 'mid-turn') return true;
+  const outcome = await lookup();
+  if (outcome === 'pending') return true;
+  diagnostics.push(`ADDRESSED_DELIVERY_SKIPPED: ${nativeEvent} ${outcome}`);
+  return false;
+}

@@ -233,6 +233,7 @@ export async function serveSocket({ inbox, socketPath, processOps, reattachMs = 
       () => inbox.addressed.watch(validateMember(req.actor), req.since === undefined ? 0 : req.since,
         (event) => { if (event.type === 'entry') send(socket, { type: 'agent.entry', entry: event.entry }, true); },
         () => { socket.destroy(); }, req.kinds)),
+    'agent.pending': (req) => ({ pending: inbox.addressed.pendingNotices(validateMember(req.actor), checkNoticeSelector({ boundary: req.boundary })) }),
     'agent.attempt': async (req) => {
       if (!Number.isSafeInteger(req.deadline) || req.deadline <= 0) throw relayError('INVALID_INPUT', 'attempt needs a monotonic deadline');
       const actor = validateMember(req.actor), deadline = req.deadline;

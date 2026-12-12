@@ -122,6 +122,9 @@ export function createAddressedNotices({ store, probed, commit, bindings, requir
     /** A notice has no answer to produce or collect: refuse the otherwise authorized caller by kind (R4).
      * @param {Actor} actor @param {string} id @param {Role} role */
     wrongKind: (actor, id, role) => on(actor, id, role, (entry) => ({ entry, changed: false, error: { code: 'NOT_A_QUESTION' } })),
+    /** A hint from the eligibility index alone: no registry read, binding probe or write.
+     * @param {Member} actor @param {'turn-end'|'mid-turn'} boundary */
+    pending: (actor, boundary) => store.hasPending(actor, boundary),
     /** Reserve the boundary's slot for the oldest eligible notices, each only on a fresh alive result for both exact
      * bindings (F23). Each reservation is durable before its row joins the reply; an uncertain binding abstains.
      * @param {Member} actor @param {'turn-end'|'mid-turn'} boundary @param {number} deadline @param {number} limit

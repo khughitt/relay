@@ -188,6 +188,8 @@ export function createAddressed({store, probed, commit, current, persist, list, 
     },
     /** Reserve notice slots at one boundary; see ./addressed-notice.js. */
     attemptNotices: notices.attempt,
+    /** Whether a notice is eligible for an exact binding at a boundary; a hint the attempt revalidates. */
+    pendingNotices: notices.pending,
     /** @param {Member} actor @param {number} deadline @param {number} [limit] */
     attempt: async (actor, deadline, limit = ADDRESS_BATCH) => {
       /** @type {import('../types.js').AddressedPrompt[]} */
