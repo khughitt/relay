@@ -78,6 +78,9 @@
  * @typedef {{handback:boolean,waiter:Handle|null,connector?:never,terminal?:never,addressed?:never}|{handback:true,connector:CodexOwner,terminal:boolean,waiter?:never,addressed?:never}|AddressedRoute} QuestionRoute
  * @typedef {EntryFrame & {kind: 'question', question: QuestionMessage, state: QuestionState, presentation: 'inbox'|'desktop', route: QuestionRoute, answer: AnswerMessage|null, handedAt: number|null, observed: NativeAnswers|null, withdrawal: {reason: string}|null, supersededBy: string|null, messages: {at: number, message: Message}[], observations: {at: number, surface: string, answers: NativeAnswers}[]}} QuestionEntry
  * @typedef {EntryFrame & {kind: 'notice', notice: NoticeMessage, state: 'active'|'expired', seen: boolean}} NoticeEntry
+ * @typedef {{boundary: 'mid-turn'|'turn-end', route: string, at: number}} NoticeSlot
+ * @typedef {{sender: PeerMember, recipient: PeerMember, push: NoticeSlot|null, fallback: NoticeSlot|null, receivedAt: number|null}} NoticeRoute
+ * @typedef {EntryFrame & {kind: 'addressed-notice', notice: NoticeMessage, state: 'pending'|'received'|'withdrawn'|'expired', route: NoticeRoute, withdrawal: {reason: 'sender'|'user'}|null}} AddressedNoticeEntry
  * @typedef {'open'|'join'|'message'|'close'} PeerKind
  * @typedef {'lead'|'reviewer'} PeerRole
  * @typedef {NoticeEntry & {seq: number}} PeerEntry
@@ -129,7 +132,7 @@
  * @typedef {HoldEntry|BroadcastEntry} AnyHold
  * @typedef {{id:string, launcher:Handle, label:string}} LaunchInput
  * @typedef {EntryFrame & LaunchInput & {kind:'launch', purpose:'quiet-host', state:'open'|'ended', live:'alive'|'gone'|'unknown', enteredAt:number, endedAt:number|null, end:'left'|'launcher gone'|null}} LaunchEntry
- * @typedef {QuestionEntry|NoticeEntry|AnyHold|LaunchEntry} Entry
+ * @typedef {QuestionEntry|NoticeEntry|AddressedNoticeEntry|AnyHold|LaunchEntry} Entry
  * @typedef {Entry & {seq: number}} StoredEntry
  * @typedef {{code: string, message?: string, answer?: AnswerMessage|null, revision?: string}} Refusal
  */

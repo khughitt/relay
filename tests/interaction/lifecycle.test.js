@@ -501,3 +501,23 @@ test('addressed answers can acknowledge atomically, and withdrawal seals an unan
   assert.equal(step(L.applyClock(e, q.body.expiresAt)).state, 'expired');
   assert.throws(() => L.createAddressedEntry({ ...q, body: { ...q.body, class: 'authorization' } }, sender, recipient, NOW), {code:'INVALID_MESSAGE'});
 });
+
+test('lifecycle dispatches addressed notices to their own clock, deadline and validation', async () => {
+  const { createAddressedNotice, applyNoticeReceipt } = await import('../../src/interaction/addressed-notice.js');
+  const { addressedNotice } = await import('../fixtures/interaction.js');
+  const { n, sender, recipient } = addressedNotice();
+  const e = createAddressedNotice(n, sender, recipient, NOW);
+  assert.equal(L.isTerminal(e), false);
+  assert.equal(L.nextDeadline(e), n.body.expiresAt);
+  assert.equal(L.applyClock(e, n.body.expiresAt - 1).changed, false);
+  const expired = step(L.applyClock(e, n.body.expiresAt));
+  assert.equal(expired.state, 'expired');
+  assert.equal(L.isTerminal(expired), true);
+  assert.equal(L.nextDeadline(expired), null);
+  const received = step(applyNoticeReceipt(e, T));
+  assert.equal(L.isTerminal(received), true);
+  assert.equal(L.nextDeadline(received), null);
+  for (const entry of [e, expired, received]) assert.deepEqual(roundtrip(entry), stamped(entry));
+  assert.throws(() => L.validateEntry({ ...stamped(received), route: { ...received.route, receivedAt: null } }), { code: 'INVALID_ENTRY' });
+  assert.throws(() => L.validateEntry({ ...stamped(e), kind: 'question' }), { code: 'INVALID_ENTRY' });
+});

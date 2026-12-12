@@ -111,9 +111,9 @@ export async function loadStore(stateDir, { io = fs, now = Date.now() } = {}) {
     const x = n.kind === 'question' && !isTerminal(n) ? n.question.body.supersedes : null;
     if (x === null || n.kind !== 'question') continue;
     const predecessor = store.get(x);
-    if (predecessor?.state === 'withdrawn' && predecessor.supersededBy === n.id
+    if (predecessor?.kind === 'question' && predecessor.state === 'withdrawn' && predecessor.supersededBy === n.id
       && sameAddressedParties(predecessor.route.addressed, n.route.addressed)) continue;
-    if (predecessor?.state === 'pending' && !checkSupersede(predecessor, n.question, n.route.addressed)) { await store.put(applySuperseded(predecessor, n.id, now).entry); continue; }
+    if (predecessor?.kind === 'question' && predecessor.state === 'pending' && !checkSupersede(predecessor, n.question, n.route.addressed)) { await store.put(applySuperseded(predecessor, n.id, now).entry); continue; }
     entries.delete(n.id);
     await quarantine(`${n.id}.json`, predecessor ? `predecessor ${x} is ${predecessor.state}` : `predecessor ${x} is missing`);
   }
