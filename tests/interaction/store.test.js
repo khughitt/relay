@@ -550,7 +550,7 @@ test('the notice eligibility index equals a filtered scan per boundary, through 
   const replaced = { ...recipient, process: { ...OTHER_HANDLE, pid: 5151 } };
   const members = [recipient, replaced, sender];
   const create = (to, at) => { const { n } = addressedNotice(); return N.createAddressedNotice(n, sender, to, at); };
-  const scan = (member, boundary) => store.all().filter((e) => N.isAddressedNotice(e) && e.state === 'pending'
+  const scan = (member, boundary) => store.all().filter((e) => N.isAddressedNotice(e) && e.state === 'pending' && e.route.senderLost === null
     && e.route[boundary === 'mid-turn' ? 'push' : 'fallback'] === null && JSON.stringify(e.route.recipient) === JSON.stringify(member))
     .sort((a, b) => a.log[0].seq - b.log[0].seq).map((e) => e.id);
   const agree = (label) => {
@@ -577,6 +577,10 @@ test('the notice eligibility index equals a filtered scan per boundary, through 
   b = await put(N.applyNoticeReceipt(b, NOW + 12).entry, 'receipt');
   c = await put(N.applyNoticeWithdraw(c, 'sender', NOW + 13).entry, 'withdraw');
   d = await put(N.applyNoticeClock(d, d.notice.body.expiresAt).entry, 'expire');
+  // A lost sender drops an otherwise eligible notice from both boundaries.
+  let g = await put(create(recipient, NOW + 14), 'create g');
+  g = await put(N.applyNoticeSenderLost(g, 'gone', NOW + 15).entry, 'sender lost');
+  assert.equal(g.state, 'pending');
   assert.equal(store.hasPending(recipient, 'mid-turn') || store.hasPending(recipient, 'turn-end') || store.hasPending(replaced, 'turn-end'), false);
   // Load reads entry files in name order; these IDs put the newer notice first, so order must come from admission.
   const named = (id, at) => { const { n } = addressedNotice({ id, correlationId: id }); return N.createAddressedNotice(n, sender, recipient, at); };

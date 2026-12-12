@@ -7,7 +7,7 @@ import { CLEANUP_MS, SUPERVISOR_STARTUP_MS } from './child.js';
 import { adapterFor, hookEventOf } from './adapters/index.js';
 import { HOOK_KINDS, TOOL_KINDS } from './adapters/hook-event.js';
 import { checkPrivate } from './bus/store.js';
-import { NOTICE_ROUTES } from './routes/notice-routes.js';
+import { NOTICE_ROUTES } from './delivery/index.js';
 
 export const RECONCILE = 'reconcile';
 export const SCHEMA = 3;

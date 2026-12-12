@@ -1,8 +1,9 @@
 // @ts-check
 import * as L from '../interaction/lifecycle.js';
+import { NOTICE_STATES } from '../interaction/addressed-notice.js';
 import { relayError } from '../protocol.js';
 // A cursor or state filter a client sends is refused when invalid, never widened to everything.
-const ENTRY_STATES = Object.freeze([...new Set([...L.QUESTION_STATES, 'active', 'expired'])]);
+const ENTRY_STATES = Object.freeze([...new Set([...L.QUESTION_STATES, ...NOTICE_STATES, 'active', 'expired'])]);
 /** @param {number} v */
 export const isCursor = (v) => Number.isSafeInteger(v) && v >= 0;
 /** @param {{since?: number, states?: string[]}} selection */

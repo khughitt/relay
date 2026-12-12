@@ -1,13 +1,13 @@
 // @ts-check
 // The addressed question and notice CLI binds each operation to its invoking session.
-import { relayError } from '../protocol.js';
-import { isUuid, validateMessage } from '../interaction/message.js';
-import { requireBinding, validateMember } from '../identity/addressed.js';
-import { readCliInput, resolveActor, unwrapReply, withSocket } from './session.js';
-import { createProcessOps } from '../bus/proc.js';
-import { readSnapshot } from '../bus/transaction.js';
-import { paths } from '../bus/paths.js';
-import { servePaths } from '../serve/socket-path.js';
+import { relayError } from '../../protocol.js';
+import { isUuid, validateMessage } from '../../interaction/message.js';
+import { requireBinding, validateMember } from '../../identity/addressed.js';
+import { readCliInput, resolveActor, unwrapReply, withSocket } from '../session.js';
+import { createProcessOps } from '../../bus/proc.js';
+import { readSnapshot } from '../../bus/transaction.js';
+import { paths } from '../../bus/paths.js';
+import { servePaths } from '../../serve/socket-path.js';
 
 /** @param {string} message */
 const usage = (message) => relayError('USAGE', message);
@@ -26,8 +26,8 @@ async function inputMessage(file, stdin) {
 
 /**
  * @param {{action:string,args:string[],file?:string,revision?:string,since?:string,socketPath:string,
- *  whoami:()=>Promise<import('../types.js').WhoamiResult>,readAgents:()=>Promise<Record<string,import('../types.js').Agent>|null>,
- *  processOps: Pick<import('../types.js').ProcessOps,'probe'>,write:(value:unknown)=>Promise<void>,stdin:NodeJS.ReadableStream}} options
+ *  whoami:()=>Promise<import('../../types.js').WhoamiResult>,readAgents:()=>Promise<Record<string,import('../../types.js').Agent>|null>,
+ *  processOps: Pick<import('../../types.js').ProcessOps,'probe'>,write:(value:unknown)=>Promise<void>,stdin:NodeJS.ReadableStream}} options
  */
 export async function runAddressed({ action, args, file, revision, since, socketPath, whoami, readAgents, processOps, write, stdin }) {
   const recover = action === 'recover';
@@ -105,9 +105,9 @@ export async function runAddressed({ action, args, file, revision, since, socket
   });
 }
 
-/** @param {string} action @param {string[]} args @param {import('./output.js').Flags} f
- * @param {import("./output.js").CliOutput} output @param {NodeJS.ProcessEnv} env
- * @param {() => Promise<import('../types.js').WhoamiResult>} whoami @param {NodeJS.ReadableStream} stdin */
+/** @param {string} action @param {string[]} args @param {import('../output.js').Flags} f
+ * @param {import("../output.js").CliOutput} output @param {NodeJS.ProcessEnv} env
+ * @param {() => Promise<import('../../types.js').WhoamiResult>} whoami @param {NodeJS.ReadableStream} stdin */
 export async function cliAddressed(action, args, f, { mode, out }, env, whoami, stdin) {
   const registry = paths(env);
   await runAddressed({ action: action, args, file: f['--file'], revision: f['--revision'], since: f['--since'],

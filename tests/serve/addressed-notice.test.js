@@ -179,6 +179,10 @@ test('unopted list and watch never see notices, live or on since replay (F24)', 
   }
   // The sender's own list is not the recipient's.
   assert.deepEqual((await client.c.request('agent.list', { actor: sender, kinds: ['notice'] })).entries, []);
+  // Every notice state is a valid filter.
+  assert.equal((await client.c.request('agent.receive', { actor: recipient, id: n.id, revision: null })).ok, true);
+  const byState = async (states) => (await client.c.request('agent.list', { actor: recipient, since: 0, kinds: ['notice'], states })).entries?.map((e) => e.id);
+  assert.deepEqual([await byState(['received']), await byState(['pending']), await byState(['withdrawn', 'expired'])], [[n.id], [], []]);
 });
 
 test('notices stay out of the inbox, phone fetch, notify and seen', async (t) => {
@@ -339,16 +343,41 @@ test('uncertain binding reserves no slot', async (t) => {
   state.unknown.add(sender.process.pid);
   for (const fields of [TURN_END, MID_TURN]) assert.deepEqual(ids((await attempt(fields)).notices), []);
   assert.deepEqual(unused(), [null, null]);
+  // Uncertainty leaves no trace: once the binding is confirmed again, the notice is presented.
   state.unknown.clear();
+  assert.equal(inbox.retained().find((x) => x.id === n.id).route.senderLost, null);
+  assert.deepEqual(ids((await attempt(TURN_END)).notices), [n.id]);
+});
+
+test('a gone or replaced sender durably drops the notice from both boundaries; the recipient can still read and receive it', async (t) => {
+  const { p, sender, recipient, state, open, serve, notice } = await stopWorld(t);
+  const inbox = await open(), attempt = await serve(inbox);
+  const client = await connectSocket(join(p.stateDir, 'serve-1.sock')); t.after(() => client.close());
+  const pending = async (boundary) => (await client.request('agent.pending', { actor: recipient, boundary })).pending;
+  const saved = (id) => inbox.retained().find((x) => x.id === id);
+  const gone = notice(), replaced = notice();
+  await inbox.addressed.submit(sender, recipient, gone);
+  state.dead.add(sender.process.pid);
+  // A mid-turn attempt that finds the sender gone records it, so later tool calls skip the presenter.
+  assert.deepEqual(ids((await attempt(MID_TURN)).notices), []);
+  assert.deepEqual(saved(gone.id).route.senderLost, { status: 'gone', at: state.now });
+  assert.deepEqual([saved(gone.id).state, saved(gone.id).log.at(-1).cause], ['pending', 'sender:gone']);
+  assert.deepEqual([await pending('mid-turn'), await pending('turn-end')], [false, false]);
+  // The mark survives a restart, and a later attempt makes no further write.
+  const restarted = await open(), again = await serve(restarted);
+  const seq = restarted.retained().find((x) => x.id === gone.id).seq;
+  assert.deepEqual(ids((await again(TURN_END)).notices), []);
+  assert.equal(restarted.retained().find((x) => x.id === gone.id).seq, seq);
+  assert.equal((await restarted.addressed.get(recipient, gone.id)).entry.id, gone.id);
+  assert.equal((await restarted.addressed.receive(recipient, gone.id, null)).entry.state, 'received');
+  // A replaced sender is recorded the same way at the turn end.
+  state.dead.clear();
+  await restarted.addressed.submit(sender, recipient, replaced);
   state.dead.add(sender.process.pid);
   state.registry = addressedRegistry({ ...sender, process: { ...HANDLE, pid: 5555 } }, recipient, third);
-  assert.deepEqual(ids((await attempt(TURN_END)).notices), []);
-  assert.deepEqual(unused(), [null, null]);
-  // The recipient can still read an admitted notice while the sender is replaced.
-  assert.equal((await inbox.addressed.get(recipient, n.id)).entry.id, n.id);
-  state.dead.clear();
-  state.registry = addressedRegistry(sender, recipient, third);
-  assert.deepEqual(ids((await attempt(TURN_END)).notices), [n.id]);
+  assert.deepEqual(ids((await again(TURN_END)).notices), []);
+  assert.deepEqual(restarted.retained().find((x) => x.id === replaced.id).route.senderLost?.status, 'replaced');
+  assert.deepEqual(restarted.retained().find((x) => x.id === replaced.id).route.fallback, null);
 });
 
 test('the fallback is used once, then the notice is for manual read only; a receipt suppresses both slots', async (t) => {

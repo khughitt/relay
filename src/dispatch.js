@@ -14,8 +14,7 @@ import { resolveExecutable } from './executable.js';
 import { createProcessOps } from './bus/proc.js';
 import { monotonicMs } from './identity/addressed.js';
 import { prepareClaudeProvenance, PROVENANCE_MS } from './provenance.js';
-import { admitPresenter, LOOKUP_MS, lookupPending, presenterRoute } from './dispatch-presenter.js';
-import { servePaths } from './serve/socket-path.js';
+import { admitPresenter, LOOKUP_MS, lookupPending, presenterRoute } from './delivery/index.js';
 import { join } from 'node:path';
 import * as fs from 'node:fs/promises';
 
@@ -148,7 +147,7 @@ function invalidRequiredFields(guard, event) {
 }
 /** @param {import("./types.js").Subscriber[]} guards @param {import("./types.js").HookEvent} event @param {import("./types.js").Capability} capability
  * @param {{clock: () => number, workDeadline: number, optionalDeadline: number, launch: Launch, started: () => boolean, sessionHandle: () => import('./types.js').Handle|null,
- *  lookup: (deadline: number) => Promise<import('./dispatch-presenter.js').LookupOutcome>}} deps @param {string[]} diagnostics */
+ *  lookup: (deadline: number) => Promise<import('./delivery/presenter.js').LookupOutcome>}} deps @param {string[]} diagnostics */
 async function runGuards(guards, event, capability, { clock, workDeadline, optionalDeadline, launch, started, sessionHandle, lookup }, diagnostics) {
   const contexts = []; let denial = null, error = null, optionalDenial = null;
   /** @type {{name: string, context: string}[]} Presenter context, kept apart as the lowest-priority list. */
@@ -385,13 +384,17 @@ async function dispatchOnce({ harness, nativeEvent, input, outerMs, subscribersP
     return handle;
   };
   /** The in-process pending lookup for this event's exact binding; injectable for tests.
-   * @param {number} deadline @returns {Promise<import('./dispatch-presenter.js').LookupOutcome>} */
+   * @param {number} deadline @returns {Promise<import('./delivery/presenter.js').LookupOutcome>} */
   const lookup = async (deadline) => {
     const handle = sessionHandle(), identity = event.identity.status === 'valid' ? event.identity.value : null;
     if (handle === null || identity === null) return 'unavailable';
-    let socketPath;
-    try { socketPath = servePaths((paths ??= statePaths()).stateDir).socketPath; } catch { return 'unavailable'; }
-    return (deps.lookupPending ?? lookupPending)({ socketPath, actor: { agentId: identity.agentId, process: handle }, boundary: 'mid-turn', deadline });
+    // The service client loads only here, on a routed mid-turn event, never on the ordinary hook path.
+    let socketPath, connect;
+    try {
+      const [{ servePaths }, client] = await Promise.all([import('./serve/socket-path.js'), import('./serve/client.js')]);
+      socketPath = servePaths((paths ??= statePaths()).stateDir).socketPath; connect = client.connectSocket;
+    } catch { return 'unavailable'; }
+    return (deps.lookupPending ?? lookupPending)({ connect, socketPath, actor: { agentId: identity.agentId, process: handle }, boundary: 'mid-turn', deadline });
   };
   const { launch, close, started } = launcher({ cwd: event.cwd, searchPath, env: launchEnv, clock, workDeadline, supervise, sessionHandle, diagnostics,
     recordDir: () => { try { return join((paths ??= statePaths()).stateDir, 'children'); } catch { return null; } } });

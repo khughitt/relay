@@ -13,6 +13,8 @@ import { annotate, keep, move, refuse } from './transition.js';
 /** @typedef {'push'|'fallback'} Slot */
 export const NOTICE_STATES = Object.freeze(/** @type {const} */ (['pending', 'received', 'withdrawn', 'expired']));
 export const NOTICE_WITHDRAWAL_REASONS = Object.freeze(/** @type {const} */ (['sender', 'user']));
+// A sender binding found gone or replaced never comes back: the exact process handle cannot be substituted.
+export const SENDER_LOST = Object.freeze(/** @type {const} */ (['gone', 'replaced']));
 // Each slot serves exactly one boundary, so a mid-turn route can never spend the turn-end fallback.
 export const NOTICE_SLOTS = Object.freeze(/** @type {const} */ ({ push: 'mid-turn', fallback: 'turn-end' }));
 const ROUTE_BYTES = 256;
@@ -29,7 +31,7 @@ const routeName = (value) => typeof value === 'string' && value !== '' && !/\p{C
 export function createAddressedNotice(message, sender, recipient, now) {
   const notice = checkAddressedNotice(message, sender.agentId, recipient.agentId);
   return { schema: 1, id: notice.id, kind: 'addressed-notice', notice, state: 'pending',
-    route: { sender: validateMember(sender), recipient: validateMember(recipient), push: null, fallback: null, receivedAt: null },
+    route: { sender: validateMember(sender), recipient: validateMember(recipient), push: null, fallback: null, receivedAt: null, senderLost: null },
     withdrawal: null, seq: null, updatedAt: now, log: [{ seq: null, at: now, state: 'pending', cause: 'notice' }] };
 }
 
@@ -62,7 +64,20 @@ export function applyNoticeSlot(entry, slot, binding, now) {
   const clock = applyNoticeClock(entry, now);
   if (clock.entry.state !== 'pending') return closed(clock);
   if (entry.route[slot] !== null) return refuse(entry, 'SLOT_USED');
+  if (entry.route.senderLost !== null) return refuse(entry, 'SENDER_LOST');
   return annotate(entry, now, `slot:${slot}`, { route: { ...entry.route, [slot]: { ...wanted, at: now } } });
+}
+
+/** Record that the sender's exact binding is gone or replaced, so no fresh presentation is offered (spec, "State and
+ * concurrency"). The notice stays pending: the recipient can still read and receive it, and the sender or local
+ * recovery can still withdraw it. The first mark stands. @param {Entry} entry @param {string} status @param {number} now @returns {Result} */
+export function applyNoticeSenderLost(entry, status, now) {
+  const lost = SENDER_LOST.find((value) => value === status);
+  if (lost === undefined) throw relayError('INVALID_INPUT', 'a lost sender is gone or replaced');
+  const clock = applyNoticeClock(entry, now);
+  if (clock.entry.state !== 'pending') return closed(clock);
+  if (entry.route.senderLost !== null) return keep(entry);
+  return annotate(entry, now, `sender:${status}`, { route: { ...entry.route, senderLost: { status: lost, at: now } } });
 }
 
 /** The recipient's explicit acknowledgement; identical replay returns the first. @param {Entry} entry @param {number} now @returns {Result} */
@@ -95,16 +110,22 @@ function validateLog(v) {
   const slots = { push: null, fallback: null };
   /** @type {number|null} */ let receipt = null;
   /** @type {string|null} */ let withdrawal = null;
+  /** @type {import('../types.js').LogRow|null} */ let lost = null;
   let state = created.state, seq = /** @type {number} */ (created.seq);
   for (const row of rows) {
     if (state !== 'pending') fail('a closed notice takes no further transition');
     if (row.at < created.at || /** @type {number} */ (row.seq) < seq) fail('notice transition before creation or out of sequence');
     const slot = row.cause.startsWith('slot:') ? row.cause.slice('slot:'.length) : null;
     const reason = row.cause.startsWith('withdrawal:') ? row.cause.slice('withdrawal:'.length) : null;
+    const sender = row.cause.startsWith('sender:') ? row.cause.slice('sender:'.length) : null;
     if (slot === 'push' || slot === 'fallback') {
       if (slots[slot] !== null) fail(`the ${slot} slot is reserved twice`);
+      if (lost !== null) fail('a notice slot after its sender was lost');
       if (row.state !== 'pending' || row.at >= expiresAt) fail('invalid notice slot');
       slots[slot] = row;
+    } else if (sender !== null) {
+      if (lost !== null || row.state !== 'pending' || row.at >= expiresAt || !SENDER_LOST.some((s) => s === sender)) fail('invalid sender-lost mark');
+      lost = row;
     } else if (row.cause === 'receipt') {
       if (row.state !== 'received' || row.at >= expiresAt) fail('invalid notice receipt');
       receipt = row.at;
@@ -122,6 +143,8 @@ function validateLog(v) {
       || !routeName(saved.route) || saved.at !== row.at) fail(`the ${slot} slot lacks evidence`);
   }
   if (v.route.receivedAt !== receipt) fail('notice receipt lacks evidence');
+  if (lost === null ? v.route.senderLost !== null : !fields(v.route.senderLost, 'status at')
+    || v.route.senderLost.status !== lost.cause.slice('sender:'.length) || v.route.senderLost.at !== lost.at) fail('sender-lost mark lacks evidence');
   if (withdrawal === null ? v.withdrawal !== null : !fields(v.withdrawal, 'reason') || v.withdrawal.reason !== withdrawal) fail('notice withdrawal lacks evidence');
 }
 
@@ -131,7 +154,7 @@ export function validateAddressedNotice(v) {
     if (!fields(v, 'schema id kind notice state route withdrawal seq updatedAt log') || v.kind !== 'addressed-notice'
       || !NOTICE_STATES.some((state) => state === v.state) || !Array.isArray(v.log) || v.log.length === 0) fail('invalid addressed notice entry');
     if (!isDeepStrictEqual(validateMessage(v.notice), v.notice) || v.notice.id !== v.id) fail('invalid addressed notice message');
-    if (!fields(v.route, 'sender recipient push fallback receivedAt')
+    if (!fields(v.route, 'sender recipient push fallback receivedAt senderLost')
       || !isDeepStrictEqual(validateMember(v.route.sender), v.route.sender)
       || !isDeepStrictEqual(validateMember(v.route.recipient), v.route.recipient)) fail('invalid addressed notice binding');
     checkAddressedNotice(v.notice, v.route.sender.agentId, v.route.recipient.agentId);

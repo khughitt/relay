@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { CONFIGURATIONS, P95_BOUND_MS, measure } from '../../scripts/notice-fast-path.js';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { CONFIGURATIONS, P95_BOUND_MS, createRunner, measure } from '../../scripts/notice-fast-path.js';
 
 // A stub runner: each configuration's sample times are fixed offsets over the native path, and the positive
 // configuration reports one presenter run and one pointer per timed sample unless told otherwise.
@@ -52,4 +55,28 @@ test('the positive path is refused unless every timed sample ran the presenter o
     await assert.rejects(measure({ runner: stub(options), samples: 5, warmup: 1 }), { code: 'COUNT_MISMATCH' }, label);
   }
   await assert.rejects(measure({ runner: stub(), samples: 0, warmup: 0 }), { code: 'INVALID_INPUT' });
+});
+
+/** Live children of this process whose command line contains a marker. @param {string} marker */
+async function liveChildren(marker) {
+  const found = [];
+  for (const pid of (await readdir('/proc')).filter((name) => /^\d+$/.test(name))) {
+    try {
+      const stat = await readFile(`/proc/${pid}/stat`, 'utf8');
+      const [state, ppid] = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+      if (Number(ppid) === process.pid && state !== 'Z' && (await readFile(`/proc/${pid}/cmdline`, 'utf8')).includes(marker)) found.push(pid);
+    } catch {}
+  }
+  return found;
+}
+
+test('a runner whose setup fails releases its service, sleeper and temporary directory', { skip: process.platform !== 'linux' }, async (t) => {
+  const tmp = await mkdtemp(join(tmpdir(), 'relay-fast-path-test-'));
+  t.after(() => rm(tmp, { recursive: true, force: true }));
+  // The registry publication hook fails: every resource is in place by then.
+  const entry = join(tmp, 'failing-relay.js');
+  await writeFile(entry, 'process.exit(3);\n');
+  await assert.rejects(createRunner({ tmp, entry }), { code: 'SAMPLE_FAILED' });
+  assert.deepEqual((await readdir(tmp)).filter((name) => name !== 'failing-relay.js'), []);
+  assert.deepEqual(await liveChildren('3600000'), []);
 });

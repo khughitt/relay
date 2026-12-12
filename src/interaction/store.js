@@ -137,7 +137,7 @@ function makeStore(p, entries, start, io) {
     .map((entry) => [entry.id, /** @type {import('../types.js').LaunchEntry} */ (entry)]));
   // Hooks ask on every tool call whether one exact session binding has a notice for a boundary. Keep that answer
   // indexed so a negative never scans the store: a notice is eligible for a boundary while it is pending and that
-  // boundary's slot is unused. Expiry reaches the index when the inbox clock writes it, so a positive is a hint the
+  // boundary's slot is unused and its sender was not found lost. Expiry reaches the index when the inbox clock writes it, so a positive is a hint the
   // caller revalidates at commit.
   /** @typedef {import('../types.js').AddressedNoticeEntry & {seq:number}} StoredNotice */
   /** @type {Map<string, Map<string, StoredNotice>>} */
@@ -151,7 +151,7 @@ function makeStore(p, entries, start, io) {
   function indexNotice(entry) {
     for (const [slot, boundary] of /** @type {['push'|'fallback', string][]} */ (Object.entries(NOTICE_SLOTS))) {
       const key = noticeKey(entry.route.recipient, boundary), bucket = eligible.get(key);
-      if (entry.state === 'pending' && entry.route[slot] === null) {
+      if (entry.state === 'pending' && entry.route[slot] === null && entry.route.senderLost === null) {
         if (bucket) bucket.set(entry.id, entry); else eligible.set(key, new Map([[entry.id, entry]]));
       } else if (bucket?.delete(entry.id) && bucket.size === 0) eligible.delete(key);
     }

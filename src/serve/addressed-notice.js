@@ -5,7 +5,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { relayError } from '../protocol.js';
 import { monotonicMs } from '../identity/addressed.js';
-import { noticeRoute, routeDisposition, routeName } from '../routes/notice-routes.js';
+import { noticeRoute, routeDisposition, routeName } from '../delivery/index.js';
 import { checkAddressedNotice, validateMessage } from '../interaction/message.js';
 import * as N from '../interaction/addressed-notice.js';
 import * as L from '../interaction/lifecycle.js';
@@ -126,7 +126,8 @@ export function createAddressedNotices({ store, probed, commit, bindings, requir
      * @param {Member} actor @param {'turn-end'|'mid-turn'} boundary */
     pending: (actor, boundary) => store.hasPending(actor, boundary),
     /** Reserve the boundary's slot for the oldest eligible notices, each only on a fresh alive result for both exact
-     * bindings (F23). Each reservation is durable before its row joins the reply; an uncertain binding abstains.
+     * bindings (F23). Each reservation is durable before its row joins the reply; an uncertain binding abstains. A sender
+     * found gone or replaced is recorded on the notice, which leaves both boundaries' eligibility for good.
      * @param {Member} actor @param {'turn-end'|'mid-turn'} boundary @param {number} deadline @param {number} limit
      * @param {(rows: import('../types.js').AddressedPrompt[]) => boolean} fits */
     async attempt(actor, boundary, deadline, limit, fits) {
@@ -141,10 +142,13 @@ export function createAddressedNotices({ store, probed, commit, bindings, requir
         const row = { id: candidate.id, sender: candidate.route.sender.agentId };
         if (!fits([...rows, row])) break;
         await withBindings([actor, candidate.route.sender], async ([recipientState, senderState], now) => {
-          if (expired() || recipientState !== 'alive' || senderState !== 'alive') return;
+          if (expired()) return;
+          const lost = N.SENDER_LOST.find((status) => status === senderState);
+          if (lost === undefined && (recipientState !== 'alive' || senderState !== 'alive')) return;
           const entry = store.get(candidate.id);
           if (!N.isAddressedNotice(entry) || !isDeepStrictEqual(entry.route.recipient, actor)
             || !isDeepStrictEqual(entry.route.sender, candidate.route.sender)) return;
+          if (lost !== undefined) { await commit(N.applyNoticeSenderLost(entry, lost, now)); return; }
           const reserved = N.applyNoticeSlot(entry, SLOTS[boundary], { boundary, route: routeName(route) }, now);
           if (!reserved.changed) return;
           const { error } = await commit(reserved);

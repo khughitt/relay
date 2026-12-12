@@ -20,7 +20,7 @@ test('a new notice is pending with both slots unused and one creation row', () =
   assert.equal(N.isAddressedNotice(e), true);
   assert.equal(N.isAddressedNotice({ ...e, kind: 'notice' }), false);
   assert.deepEqual({ kind: e.kind, id: e.id, state: e.state, notice: e.notice, withdrawal: e.withdrawal }, { kind: 'addressed-notice', id: n.id, state: 'pending', notice: n, withdrawal: null });
-  assert.deepEqual(e.route, { sender, recipient, push: null, fallback: null, receivedAt: null });
+  assert.deepEqual(e.route, { sender, recipient, push: null, fallback: null, receivedAt: null, senderLost: null });
   assert.deepEqual(e.log, [{ seq: null, at: NOW, state: 'pending', cause: 'notice' }]);
   assert.deepEqual(reload(e), stamped(e));
 });
@@ -105,6 +105,25 @@ test('one reservation per slot across replay and restart', () => {
   }
 });
 
+test('a lost sender is marked once, keeps the notice pending and readable, and closes both slots', () => {
+  const { e } = fresh();
+  const pushed = step(N.applyNoticeSlot(e, 'push', PUSH, T));
+  const lost = step(N.applyNoticeSenderLost(pushed, 'replaced', T + 1));
+  assert.deepEqual([lost.state, lost.route.senderLost, lost.log.at(-1)],
+    ['pending', { status: 'replaced', at: T + 1 }, { seq: null, at: T + 1, state: 'pending', cause: 'sender:replaced' }]);
+  assert.deepEqual(reload(lost), stamped(lost));
+  // A gone or replaced binding never comes back, so the first mark stands.
+  const again = N.applyNoticeSenderLost(lost, 'gone', T + 2);
+  assert.deepEqual([again.changed, again.error, again.entry], [false, null, lost]);
+  refused(N.applyNoticeSlot(lost, 'fallback', FALLBACK, T + 2), 'SENDER_LOST');
+  // The recipient can still acknowledge it, and the sender or local recovery can still withdraw it.
+  assert.equal(step(N.applyNoticeReceipt(lost, T + 2)).state, 'received');
+  assert.equal(step(N.applyNoticeWithdraw(lost, 'user', T + 2)).state, 'withdrawn');
+  // Only a lost status is recorded, and only on a pending notice.
+  assert.throws(() => N.applyNoticeSenderLost(e, 'alive', T), { code: 'INVALID_INPUT' });
+  refused(N.applyNoticeSenderLost(step(N.applyNoticeReceipt(e, T)), 'gone', T + 1), 'RECEIVED');
+});
+
 test('an envelope dated slightly ahead of the service clock validates and reloads', () => {
   // Ordering uses service admission time, never the envelope's createdAt (F25).
   const { e } = fresh({ createdAt: NOW + 1000 });
@@ -155,6 +174,17 @@ test('validation rejects malformed notice logs and routes', () => {
   invalid({ ...e, route: { ...e.route, recipient: { ...e.route.recipient, process: { pid: 1 } } } });
   invalid({ ...e, route: { ...e.route, extra: null } });
   invalid({ ...e, notice: { ...n, to: { kind: 'user' } } });
+  // Sender-lost evidence: one mark, matching the log, before expiry, and no reservation after it.
+  const lost = step(N.applyNoticeSenderLost(e, 'gone', T));
+  assert.deepEqual(reload(lost), stamped(lost));
+  invalid({ ...lost, route: { ...lost.route, senderLost: null } });
+  invalid({ ...lost, route: { ...lost.route, senderLost: { status: 'replaced', at: T } } });
+  invalid({ ...lost, route: { ...lost.route, senderLost: { status: 'gone', at: T + 1 } } });
+  invalid({ ...e, route: { ...e.route, senderLost: { status: 'gone', at: T } } });
+  invalid(append(lost, 'pending', 'sender:replaced', T + 1, { route: { ...lost.route, senderLost: { status: 'replaced', at: T + 1 } } }));
+  invalid(append(e, 'pending', 'sender:alive', T, { route: { ...e.route, senderLost: { status: 'alive', at: T } } }));
+  invalid(append(e, 'pending', 'sender:gone', late, { route: { ...e.route, senderLost: { status: 'gone', at: late } } }));
+  invalid(append(lost, 'pending', 'slot:fallback', T + 1, { route: { ...lost.route, fallback: { ...FALLBACK, at: T + 1 } } }));
 });
 
 test('checkAddressedNotice needs a notice between two distinct bound agent parties', () => {

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { NOTICE_ROUTES, noticeRoute, routeDisposition } from '../../src/routes/notice-routes.js';
+import { NOTICE_ROUTES, noticeRoute, routeDisposition } from '../../src/delivery/index.js';
 import { HARNESSES } from '../../src/harnesses.js';
 
 test('the notice route table holds the three planned rows, frozen', () => {

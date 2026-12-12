@@ -79,7 +79,7 @@
  * @typedef {EntryFrame & {kind: 'question', question: QuestionMessage, state: QuestionState, presentation: 'inbox'|'desktop', route: QuestionRoute, answer: AnswerMessage|null, handedAt: number|null, observed: NativeAnswers|null, withdrawal: {reason: string}|null, supersededBy: string|null, messages: {at: number, message: Message}[], observations: {at: number, surface: string, answers: NativeAnswers}[]}} QuestionEntry
  * @typedef {EntryFrame & {kind: 'notice', notice: NoticeMessage, state: 'active'|'expired', seen: boolean}} NoticeEntry
  * @typedef {{boundary: 'mid-turn'|'turn-end', route: string, at: number}} NoticeSlot
- * @typedef {{sender: PeerMember, recipient: PeerMember, push: NoticeSlot|null, fallback: NoticeSlot|null, receivedAt: number|null}} NoticeRoute
+ * @typedef {{sender: PeerMember, recipient: PeerMember, push: NoticeSlot|null, fallback: NoticeSlot|null, receivedAt: number|null, senderLost: {status: 'gone'|'replaced', at: number}|null}} NoticeRoute
  * @typedef {EntryFrame & {kind: 'addressed-notice', notice: NoticeMessage, state: 'pending'|'received'|'withdrawn'|'expired', route: NoticeRoute, withdrawal: {reason: 'sender'|'user'}|null}} AddressedNoticeEntry
  * @typedef {'open'|'join'|'message'|'close'} PeerKind
  * @typedef {'lead'|'reviewer'} PeerRole

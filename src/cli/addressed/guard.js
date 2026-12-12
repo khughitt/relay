@@ -2,19 +2,19 @@
 // Shared by the addressed presenters (relay addressed stop and relay addressed context): read the guard envelope,
 // bind the invoking session, and make one bounded agent.attempt call. A presenter never refuses on its own failure:
 // it allows, naming a fixed ADDRESSED_LOOKUP_FAILED token.
-import { readNativeInput } from '../adapters/payload.js';
-import { paths } from '../bus/paths.js';
-import { createProcessOps } from '../bus/proc.js';
-import { readSnapshot } from '../bus/transaction.js';
-import { isAddressedAgentId, monotonicMs, requireBinding, validateMember } from '../identity/addressed.js';
-import { holdFields } from '../interaction/hold.js';
-import { isUuid } from '../interaction/message.js';
-import { servePaths } from '../serve/socket-path.js';
-import { connectSocket } from '../serve/client.js';
+import { readNativeInput } from '../../adapters/payload.js';
+import { paths } from '../../bus/paths.js';
+import { createProcessOps } from '../../bus/proc.js';
+import { readSnapshot } from '../../bus/transaction.js';
+import { isAddressedAgentId, monotonicMs, requireBinding, validateMember } from '../../identity/addressed.js';
+import { holdFields } from '../../interaction/hold.js';
+import { isUuid } from '../../interaction/message.js';
+import { servePaths } from '../../serve/socket-path.js';
+import { connectSocket } from '../../serve/client.js';
 
 export const ALLOW = /** @type {const} */ ({ decision: 'allow' });
 /** @typedef {'UNAVAILABLE'|'DEADLINE'|'INVALID_REPLY'|'UNCONFIRMED'} LookupFailure */
-/** @typedef {{reply: import('../types.js').Reply, diagnostic?: LookupFailure}} PresenterResult */
+/** @typedef {{reply: import('../../types.js').Reply, diagnostic?: LookupFailure}} PresenterResult */
 /** @param {LookupFailure} diagnostic @returns {PresenterResult} */
 export const allow = (diagnostic) => ({ reply: ALLOW, diagnostic });
 
@@ -22,11 +22,11 @@ export const allow = (diagnostic) => ({ reply: ALLOW, diagnostic });
 export const escaped = (agentId) => Array.from(agentId, (char) => /^[a-zA-Z0-9:._-]$/.test(char)
   ? char : `[${char.codePointAt(0)?.toString(16)}]`).join('');
 
-/** @param {unknown} row @returns {row is import('../types.js').AddressedPrompt} */
+/** @param {unknown} row @returns {row is import('../../types.js').AddressedPrompt} */
 export const validNotice = (row) => holdFields(row, 'id sender') && isUuid(row.id) && isAddressedAgentId(row.sender);
 
 /** One fixed pointer per notice: its ID and escaped sender, never the sender's text.
- * @param {import('../types.js').AddressedPrompt[]} notices */
+ * @param {import('../../types.js').AddressedPrompt[]} notices */
 export function noticeReason(notices) {
   const ids = notices.map(({ id, sender }) => `${id} from ${escaped(sender)}`);
   return 'Relay has notices for this session. Run relay addressed get ID to read each notice. '
@@ -71,7 +71,7 @@ export async function attemptFromGuard(stdin, env, eligible, fields) {
     }
   } catch (error) {
     if (signal.aborted || monotonicMs() >= deadline) return { done: allow('DEADLINE') };
-    const code = (/** @type {import('../types.js').Failure} */ (error)).code;
+    const code = (/** @type {import('../../types.js').Failure} */ (error)).code;
     return { done: allow(code === 'SERVE_UNAVAILABLE' ? 'UNAVAILABLE' : code === 'INVALID_REPLY' ? 'INVALID_REPLY' : 'UNCONFIRMED') };
   }
   if (signal.aborted || monotonicMs() >= deadline) return { done: allow('DEADLINE') };

@@ -280,7 +280,7 @@ test('addressed CLI derives both parties, and recovery refuses session hints', {
 
 test('addressed watch reports a dropped connection with the last emitted cursor', async (t) => {
   const { createServer } = await import('node:net');
-  const { runAddressed } = await import('../../src/cli/addressed.js');
+  const { runAddressed } = await import('../../src/cli/addressed/index.js');
   const { addressedQuestion } = await import('../fixtures/interaction.js');
   const { Readable } = await import('node:stream');
   const p = await tempState(t), socketPath = join(p.stateDir, 'serve.sock');
@@ -301,7 +301,7 @@ test('addressed watch reports a dropped connection with the last emitted cursor'
 });
 
 test('addressed rejects an unknown action before resolving identity or opening a socket', async (t) => {
-  const { runAddressed } = await import('../../src/cli/addressed.js');
+  const { runAddressed } = await import('../../src/cli/addressed/index.js');
   const { Readable } = await import('node:stream');
   const p = await tempState(t);
   await assert.rejects(runAddressed({ action: 'unknown', args: ['11111111-1111-4111-8111-111111111111'],
@@ -311,7 +311,7 @@ test('addressed rejects an unknown action before resolving identity or opening a
 });
 
 test('addressed bounds message files and stdin before resolving identity', async (t) => {
-  const { runAddressed } = await import('../../src/cli/addressed.js');
+  const { runAddressed } = await import('../../src/cli/addressed/index.js');
   const { Readable } = await import('node:stream');
   const p = await tempState(t), file = join(p.stateDir, 'large.json');
   const chunk = Buffer.alloc(512 * 1024, ' ');
@@ -394,7 +394,7 @@ test('addressed CLI carries a notice exchange from submit to receipt, withdrawal
 
 test('submit retry after lost reply sends whatever recipient the CLI resolved and never refuses locally', async (t) => {
   const { createServer } = await import('node:net');
-  const { runAddressed } = await import('../../src/cli/addressed.js');
+  const { runAddressed } = await import('../../src/cli/addressed/index.js');
   const { addressedNotice, addressedRegistry, HANDLE } = await import('../fixtures/interaction.js');
   const { Readable } = await import('node:stream');
   const p = await tempState(t), socketPath = join(p.stateDir, 'serve.sock');
@@ -435,7 +435,7 @@ test('submit retry after lost reply sends whatever recipient the CLI resolved an
 });
 
 test('addressed usage and message errors name notices', async (t) => {
-  const { runAddressed } = await import('../../src/cli/addressed.js');
+  const { runAddressed } = await import('../../src/cli/addressed/index.js');
   const { addressedNotice } = await import('../fixtures/interaction.js');
   const { Readable } = await import('node:stream');
   const p = await tempState(t);

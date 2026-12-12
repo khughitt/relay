@@ -13,7 +13,7 @@ import { randomUUID } from 'node:crypto';
 import { createProcessOps } from '../src/bus/proc.js';
 import { relayError } from '../src/protocol.js';
 import { monotonicMs } from "../src/identity/addressed.js";
-import { LOOKUP_MS } from '../src/dispatch-presenter.js';
+import { LOOKUP_MS } from '../src/delivery/index.js';
 import { TEST_SEARCH_PATH, tempPaths, writeSubscribers } from './fixtures/relay-state.js';
 import { CWD, guard, observer, strip, hook, payload, published } from './fixtures/dispatch.js';
 
@@ -589,7 +589,7 @@ test('mid-turn presenter abstains after a mandatory outcome and its context neve
     return guardExit({ decision: 'allow', context: 'x'.repeat(6000) });
   };
   // An event without a valid identity never reaches a guard here (registry publication refuses first);
-  // presenterRoute's own identity check is covered in tests/dispatch-presenter.test.js.
+  // presenterRoute's own identity check is covered in tests/delivery/presenter.test.js.
   for (const verdict of ['deny', 'error']) {
     seen.length = 0;
     const result = await tool({ lookupPending, run: run(verdict) });

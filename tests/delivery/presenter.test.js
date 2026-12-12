@@ -4,9 +4,12 @@ import net from 'node:net';
 import { join } from 'node:path';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { admitPresenter, lookupPending, presenterRoute } from '../src/dispatch-presenter.js';
-import { monotonicMs } from '../src/identity/addressed.js';
-import { HANDLE } from './fixtures/interaction.js';
+import { admitPresenter, lookupPending as lookup, presenterRoute } from '../../src/delivery/index.js';
+import { connectSocket } from '../../src/serve/client.js';
+import { monotonicMs } from '../../src/identity/addressed.js';
+import { HANDLE } from '../fixtures/interaction.js';
+
+const lookupPending = (request) => lookup({ connect: connectSocket, ...request });
 
 const actor = { agentId: 'claude-code:sess', process: HANDLE };
 const valid = (value) => ({ status: 'valid', value });

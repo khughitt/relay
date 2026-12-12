@@ -418,7 +418,7 @@ rules apply to both invocations.
 ### Addressed notice routes
 
 Addressed notices ([questions.md](questions.md#addressed-notices)) reach a
-session only through the rows of one route table (`src/routes/notice-routes.js`).
+session only through the rows of one route table (`src/delivery/routes.js`).
 Subscriber validation, dispatch gating, the route names recorded in notice
 slots and sender status all read it. Every row is a guard with
 `purpose: "addressed-delivery"` for interactive sessions:

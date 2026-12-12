@@ -227,7 +227,8 @@ type AddressedNoticeEntry = EntryFrame & {
   kind: 'addressed-notice';
   notice: Message;
   state: 'pending' | 'received' | 'withdrawn' | 'expired';
-  route: { sender: PeerMember; recipient: PeerMember; push: Slot | null; fallback: Slot | null; receivedAt: number | null };
+  route: { sender: PeerMember; recipient: PeerMember; push: Slot | null; fallback: Slot | null; receivedAt: number | null;
+    senderLost: { status: 'gone' | 'replaced'; at: number } | null };
   withdrawal: { reason: 'sender' | 'user' } | null;
 };
 ```
@@ -240,8 +241,8 @@ wins: a later receipt or withdrawal returns the saved entry with `RECEIVED`,
 `WITHDRAWN` or `EXPIRED`, and repeating the same action returns the first
 outcome. Reading a notice never acknowledges it. A terminal notice is kept for
 the same 30 days as other entries. Each `log` row names its cause: `notice` (creation),
-`slot:push`, `slot:fallback`, `receipt`, `withdrawal:sender`,
-`withdrawal:user` or `expiry`. A load quarantines an entry whose log does
+`slot:push`, `slot:fallback`, `sender:gone`, `sender:replaced`, `receipt`,
+`withdrawal:sender`, `withdrawal:user` or `expiry`. A load quarantines an entry whose log does
 not replay to its stored state.
 
 **Presentation slots.** Each notice has two slots, each used at most once
@@ -253,10 +254,17 @@ is refused inside the service with `SLOT_USED`, and the notice is left out of
 that reply. No operation returns that code. Once both slots are spent,
 or the boundary a slot needs has no route, the notice waits for a manual
 read. Receipt or withdrawal stops both slots. A reservation needs fresh
-`alive` evidence for both the recipient and the sender. Any other answer
-reserves nothing and the attempt returns no notices for that place. The
-store keeps an in-memory index of pending, unexpired notices by exact
-recipient binding and boundary. A lookup that finds nothing never reads the
+`alive` evidence for both the recipient and the sender. An uncertain answer
+reserves nothing and the attempt returns no notices for that place. When an
+attempt finds the sender's exact binding `gone` or `replaced`, it records
+that in `route.senderLost` with a `sender:gone` or `sender:replaced` log row.
+That binding never returns, so the notice leaves both slots' eligibility for
+good. It stays pending: the recipient can still read and acknowledge it, and
+the sender or the local user can still withdraw it. The store keeps an
+in-memory index, by exact recipient binding and boundary, of pending notices
+whose slot for that boundary is unused and whose sender is not marked lost.
+An expired notice stays in it until the inbox clock writes its expiry, so a
+positive answer is a hint. A lookup that finds nothing never reads the
 registry or probes a process.
 
 **Admission.** A new notice needs both `RELAY_ADDRESSED_ADMISSION=1` and
@@ -276,7 +284,10 @@ to a replacement process. Different content under the same ID is
 could open the same store. With admission turned off again, the
 notice-capable reader still reads, acknowledges, withdraws and expires
 existing notices, and round-trips a store that mixes questions, broadcasts,
-holds and notices without rewriting it.
+holds and notices without rewriting it. Once notices exist, roll back only to
+a notice-capable reader, or to a restored backup reconciled with every write
+made since it was taken
+([inbox-service runbook](runbooks/inbox-service.md#addressed-admission)).
 
 **Isolation.** Only the two bound parties and the local user see a notice.
 The recipient reads and acknowledges it, and the sender checks status or
@@ -284,7 +295,8 @@ withdraws it. The local user can recover status or withdraw from an outside
 terminal. Anyone else gets `NOT_FOUND`. The human inbox, phone fetch,
 `notify`, `seen`, native connectors and HTTP routes never show notices.
 `agent.list` and `agent.watch` return them only when the caller opts in with
-`kinds`, including on replay from `since`. `agent.take` and `agent.answer` on
+`kinds`, including on replay from `since`. Their `states` filter takes
+the notice states as well as the question states. `agent.take` and `agent.answer` on
 a notice refuse `NOT_A_QUESTION`.
 
 | Operation | Notice inputs beyond `actor` | Caller and result |
@@ -316,8 +328,9 @@ unspent fallback slots are offered again at the next Stop.
 `status` reports route evidence per recipient harness and boundary
 ([adapters.md](adapters.md#addressed-notice-routes)). No route reports
 `waiting for boundary` yet, because readiness must come from a matched
-qualification record (relay-6ec765). A spent slot records `delivery attempted,
-display unconfirmed`, never display. **The blocked-wait incident is not
+qualification record (relay-6ec765). A spent slot appears only as
+`entry.route.push` or `entry.route.fallback` (boundary, route and time), and
+never means the notice was displayed. **The blocked-wait incident is not
 solved.** A session blocked in a long tool call or a native wait reaches no
 boundary, so a notice to it waits until that call returns. Serve-initiated
 busy routes are owned by relay-a8d664. Manual coordination stays available

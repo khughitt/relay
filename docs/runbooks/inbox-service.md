@@ -241,9 +241,19 @@ Set either to `1` only on disposable stores for verification while a rollback
 reader that predates the entry kind could open the store. Such a reader
 quarantines the entries it does not know. Turning a setting back to `0`
 refuses new entries with `ADMISSION_DISABLED`. The current reader still
-reads, acknowledges, withdraws and expires existing entries. Before
-production admission, back up the inbox with a tested restore and confirm
-that every reader sharing the store is notice-capable. Installing the notice
+reads, acknowledges, withdraws and expires existing entries. Before the
+first production admission:
+
+1. Back up the inbox with a tested restore.
+2. On a disposable copy of the store, round-trip representative existing
+   records and new notices through the reader that will run, and confirm it
+   loads them without quarantine or rewrite.
+3. Confirm that every reader that can open the live store, including any
+   rollback version, is notice-capable.
+
+Once notices exist, roll back only to a notice-capable reader. Restoring the
+backup instead needs a reconciliation that keeps every write made since the
+backup; an older reader would quarantine the notices. Installing the notice
 presenters is a separate step that needs its route qualification
 ([adapters.md](../adapters.md#addressed-notice-routes)). The
 [addressed notice contract](../questions.md#addressed-notices) describes
