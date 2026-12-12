@@ -5,6 +5,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { relayError } from '../protocol.js';
 import { monotonicMs } from '../identity/addressed.js';
+import { noticeRoute, routeDisposition, routeName } from '../routes/notice-routes.js';
 import { checkAddressedNotice, validateMessage } from '../interaction/message.js';
 import * as N from '../interaction/addressed-notice.js';
 import * as L from '../interaction/lifecycle.js';
@@ -25,11 +26,8 @@ export const REPLY_BYTES = 8192;
 export function withinReply(reply) {
   return Buffer.byteLength(JSON.stringify({ reqId: Number.MAX_SAFE_INTEGER, ok: true, ...reply })) + 1 <= REPLY_BYTES;
 }
-/** Each boundary spends its own slot through the native event that presents it there. */
-const BOUNDARIES = Object.freeze({
-  'turn-end': { slot: /** @type {const} */ ('fallback'), nativeEvent: 'Stop', harnesses: ['claude-code'] },
-  'mid-turn': { slot: /** @type {const} */ ('push'), nativeEvent: 'PreToolUse', harnesses: ['claude-code', 'codex'] },
-});
+/** Each boundary spends its own slot. */
+const SLOTS = Object.freeze({ 'turn-end': /** @type {const} */ ('fallback'), 'mid-turn': /** @type {const} */ ('push') });
 /** @param {unknown} value @returns {'turn-end'|'mid-turn'} */
 export function checkNoticeSelector(value) {
   const boundary = /** @type {{boundary?: unknown}} */ (value)?.boundary;
@@ -42,8 +40,10 @@ export function checkNoticeSelector(value) {
 
 /** @param {NoticeEntry} entry */
 function routeEvidence(entry) {
-  // No route reports readiness in this plan (R6); the route table refines unsupported harnesses.
-  return { disposition: 'route unconfirmed', manualCoordination: entry.state === 'pending' && entry.route.receivedAt === null };
+  // Route evidence comes from the recipient harness's route table rows alone: a spent slot, a reply or silence is
+  // never display, and no row is ready without installation identity (R6).
+  const harness = entry.route.recipient.agentId.slice(0, entry.route.recipient.agentId.indexOf(':'));
+  return { ...routeDisposition(harness), manualCoordination: entry.state === 'pending' && entry.route.receivedAt === null };
 }
 /** @param {NoticeEntry} entry @param {string[]} states */
 function statusView(entry, [sender, recipient]) {
@@ -129,10 +129,9 @@ export function createAddressedNotices({ store, probed, commit, bindings, requir
     async attempt(actor, boundary, deadline, limit, fits) {
       /** @type {import('../types.js').AddressedPrompt[]} */
       const rows = [];
-      const { slot, nativeEvent, harnesses } = BOUNDARIES[boundary];
-      const harness = actor.agentId.slice(0, actor.agentId.indexOf(':'));
+      const route = noticeRoute(actor.agentId.slice(0, actor.agentId.indexOf(':')), boundary);
       const expired = () => monotonicMs() >= deadline;
-      if (limit <= 0 || expired() || !harnesses.includes(harness)) return rows;
+      if (limit <= 0 || expired() || route === null) return rows;
       // Candidates come from the eligibility index, a hint revalidated at commit: an empty answer does no binding check or write.
       for (const candidate of store.pendingNotices(actor, boundary)) {
         if (rows.length === limit || expired()) break;
@@ -143,7 +142,7 @@ export function createAddressedNotices({ store, probed, commit, bindings, requir
           const entry = store.get(candidate.id);
           if (!N.isAddressedNotice(entry) || !isDeepStrictEqual(entry.route.recipient, actor)
             || !isDeepStrictEqual(entry.route.sender, candidate.route.sender)) return;
-          const reserved = N.applyNoticeSlot(entry, slot, { boundary, route: `${harness}:${nativeEvent}` }, now);
+          const reserved = N.applyNoticeSlot(entry, SLOTS[boundary], { boundary, route: routeName(route) }, now);
           if (!reserved.changed) return;
           const { error } = await commit(reserved);
           if (reserved.error === null && error === null) rows.push(row);

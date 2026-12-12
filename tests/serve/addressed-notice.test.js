@@ -382,3 +382,75 @@ test('attempt refuses a malformed notices selector', async (t) => {
   const both = await attempt({ ...MID_TURN, includeBroadcasts: true });
   assert.deepEqual([both.ok, both.error.code], [false, 'INVALID_INPUT']);
 });
+
+test('status never infers display', async (t) => {
+  const { sender, recipient, open, serve, notice } = await stopWorld(t);
+  const inbox = await open(), attempt = await serve(inbox);
+  const n = notice();
+  await inbox.addressed.submit(sender, recipient, n);
+  const view = async () => {
+    const s = await inbox.addressed.status(sender, n.id);
+    return { ...s.routeEvidence, slots: [s.entry.route.push?.boundary ?? null, s.entry.route.fallback?.boundary ?? null] };
+  };
+  const unconfirmed = { disposition: 'route unconfirmed', boundaries: { 'mid-turn': 'route unconfirmed', 'turn-end': 'route unconfirmed' } };
+  assert.deepEqual(await view(), { ...unconfirmed, manualCoordination: true, slots: [null, null] });
+  // Spent slots, a reply and silence afterwards are attempts, not display.
+  await attempt(MID_TURN);
+  await attempt(TURN_END);
+  assert.deepEqual(await view(), { ...unconfirmed, manualCoordination: true, slots: ['mid-turn', 'turn-end'] });
+  await inbox.addressed.receive(recipient, n.id, null);
+  const received = await inbox.addressed.status(sender, n.id);
+  assert.deepEqual([received.entry.state, received.routeEvidence.manualCoordination, received.routeEvidence.disposition],
+    ['received', false, 'route unconfirmed']);
+  // A withdrawn notice was never received, and still offers no manual coordination.
+  const withdrawn = notice();
+  await inbox.addressed.submit(sender, recipient, withdrawn);
+  await inbox.addressed.withdraw(sender, withdrawn.id);
+  const gone = await inbox.addressed.status(sender, withdrawn.id);
+  assert.deepEqual([gone.entry.route.receivedAt, gone.routeEvidence.manualCoordination], [null, false]);
+});
+
+test('no route is waiting for boundary without installation identity', async (t) => {
+  const { sender, recipient, open, serve, notice } = await stopWorld(t);
+  const inbox = await open(), attempt = await serve(inbox);
+  const n = notice();
+  await inbox.addressed.submit(sender, recipient, n);
+  for (let call = 0; call < 5; call++) {
+    await attempt(MID_TURN);
+    await attempt(TURN_END);
+    const evidence = (await inbox.addressed.get(recipient, n.id)).routeEvidence;
+    assert.equal(evidence.disposition, 'route unconfirmed');
+    assert.ok(!JSON.stringify(evidence).includes('waiting for boundary'));
+  }
+});
+
+test('status reports the recipient harness route matrix and binding evidence independently', async (t) => {
+  // The default fixture recipient is a Codex session: a mid-turn route exists, turn end and blocked waits do not (R3).
+  const { n, sender, recipient, state, open } = await world(t);
+  const inbox = await open();
+  await inbox.addressed.submit(sender, recipient, n);
+  const codex = await inbox.addressed.status(sender, n.id);
+  assert.deepEqual(codex.routeEvidence, { disposition: 'route unconfirmed; blocked wait unsupported; turn-end unsupported',
+    boundaries: { 'mid-turn': 'route unconfirmed', 'turn-end': 'unsupported' }, manualCoordination: true });
+  assert.deepEqual(codex.bindings, { sender: 'alive', recipient: 'alive' });
+  // A gone sender changes the binding evidence only.
+  state.dead.add(sender.process.pid);
+  state.registry = addressedRegistry(recipient, third);
+  const gone = await inbox.addressed.status(LOCAL, n.id);
+  assert.deepEqual([gone.bindings.sender, gone.routeEvidence.disposition], ['sender gone', codex.routeEvidence.disposition]);
+  // A harness with no notice route reports unsupported at both boundaries.
+  const pi = { agentId: 'pi:s9', process: { ...HANDLE, pid: 4646 } };
+  state.dead.clear();
+  state.registry = addressedRegistry(sender, pi, third);
+  const piNotice = addressedNotice({ to: { kind: 'agent', agentId: pi.agentId } }).n;
+  await inbox.addressed.submit(sender, pi, piNotice);
+  assert.deepEqual((await inbox.addressed.status(sender, piNotice.id)).routeEvidence,
+    { disposition: 'unsupported', boundaries: { 'mid-turn': 'unsupported', 'turn-end': 'unsupported' }, manualCoordination: true });
+  // Attempts follow the same table: no row, no reservation.
+  state.registry = addressedRegistry(sender, recipient, pi, third);
+  const attempt = (member, boundary) => inbox.addressed.attemptNotices(member, boundary, monotonicMs() + 5000, 4, () => true);
+  assert.deepEqual([await attempt(pi, 'mid-turn'), await attempt(pi, 'turn-end'), await attempt(recipient, 'turn-end')], [[], [], []]);
+  assert.deepEqual(ids(await attempt(recipient, 'mid-turn')), [n.id]);
+  const slots = Object.fromEntries(inbox.retained().map((e) => [e.id, [e.route.push?.route ?? null, e.route.fallback]]));
+  assert.deepEqual([slots[piNotice.id], slots[n.id]], [[null, null], ['codex:PreToolUse', null]]);
+});
