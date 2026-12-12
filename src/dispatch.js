@@ -148,10 +148,16 @@ function invalidRequiredFields(guard, event) {
  * @param {{clock: () => number, workDeadline: number, optionalDeadline: number, launch: Launch, started: () => boolean, sessionHandle: () => import('./types.js').Handle|null}} deps @param {string[]} diagnostics */
 async function runGuards(guards, event, capability, { clock, workDeadline, optionalDeadline, launch, started, sessionHandle }, diagnostics) {
   const contexts = []; let denial = null, error = null, optionalDenial = null;
+  /** @type {{name: string, context: string}[]} Presenter context, kept apart as the lowest-priority list. */
+  const optionalContexts = [];
   /** @type {import('./types.js').Failure[]} Every mandatory guard failure, even when a denial wins. */
   const failures = [];
-  for (const guard of guards) {
+  // Presenters run after every mandatory guard, and none launches once one has denied or failed (R5): the
+  // native reply then carries the mandatory outcome, so a presenter would spend a one-use slot for nothing.
+  const ordered = [...guards.filter((g) => g.purpose !== 'addressed-delivery'), ...guards.filter((g) => g.purpose === 'addressed-delivery')];
+  for (const guard of ordered) {
     const optional = guard.purpose === 'addressed-delivery';
+    if (optional && (denial !== null || error !== null)) break;
     /** @param {import('./types.js').Failure} failure */
     const recordFailure = (failure) => {
       if (optional) diagnostics.push(`ADDRESSED_DELIVERY_FAILED: ${guard.name} ${event.nativeEvent} ${failure.code ?? 'GUARD_FAILED'}`);
@@ -201,7 +207,8 @@ async function runGuards(guards, event, capability, { clock, workDeadline, optio
         else denial ??= /** @type {string} */ (reply.reason);
       } else if (reply.context !== undefined) {
         if (!capability.context) throw relayError('UNSUPPORTED_REPLY', `guard ${guard.name} returned context on an event without a context channel`);
-        contexts.push(reply.context);
+        if (optional) optionalContexts.push({ name: guard.name, context: reply.context });
+        else contexts.push(reply.context);
       }
       if (optional) {
         // The optional command's diagnostic is a fixed token, never raw guard stderr.
@@ -210,7 +217,7 @@ async function runGuards(guards, event, capability, { clock, workDeadline, optio
       }
     } catch (caught) { recordFailure(/** @type {import('./types.js').Failure} */ (caught)); }
   }
-  return { denial, optionalDenial, error, contexts, failures };
+  return { denial, optionalDenial, error, contexts, optionalContexts, failures };
 }
 
 // Notices run after every guard allowed, before publication: a notice reading the registry sees
@@ -382,7 +389,7 @@ async function dispatchOnce({ harness, nativeEvent, input, outerMs, subscribersP
 
   /** @returns {Promise<import("./types.js").Output>} */
   async function deliver() {
-    const { denial, optionalDenial, error, contexts: guardContexts, failures } = await runGuards(guards, event, capability,
+    const { denial, optionalDenial, error, contexts: guardContexts, optionalContexts, failures } = await runGuards(guards, event, capability,
       { clock, workDeadline, optionalDeadline: workDeadline - budget.registryMs, launch, started, sessionHandle }, diagnostics);
     if (denial !== null) {
       for (const failure of failures) diagnostics.push(describe(failure));
@@ -397,9 +404,10 @@ async function dispatchOnce({ harness, nativeEvent, input, outerMs, subscribersP
     }
     const noticeContexts = await runNotices(notices, event, { clock, workDeadline, launch, since: start }, diagnostics);
     let combined;
-    try { combined = combineContext(guardContexts, noticeContexts.map((n) => n.context)); }
+    try { combined = combineContext(guardContexts, noticeContexts.map((n) => n.context), { optional: optionalContexts }); }
     catch (caught) { return failureReply({ adapter, harness, nativeEvent, retry: recovery?.retry ?? null, error: /** @type {import('./types.js').Failure} */ (caught), diagnostics: [] }); }
     for (const index of combined.dropped) diagnostics.push(`NOTICE_DROPPED: ${noticeContexts[index].name} ${nativeEvent} context does not fit the remaining ${CONTEXT_LIMIT}-character allowance`);
+    for (const name of combined.optionalDropped) diagnostics.push(`ADDRESSED_CONTEXT_DROPPED: ${name} ${nativeEvent}`);
     // Publication is awaited, never raced: its deadline is checked before admission, carried through
     // lock acquisition and checked again before commit inside applyEvent, so no mutation runs on after
     // this dispatch reports a deadline failure.

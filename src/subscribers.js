@@ -88,7 +88,7 @@ function validateSubscriber(v, index) {
   if (v.purpose !== undefined
       && (v.purpose !== 'addressed-delivery' || v.role !== 'guard' || v.kinds.length !== 1 || v.kinds[0] !== 'turn-end'
         || harnesses?.length !== 1 || harnesses[0] !== 'claude-code' || nativeEvents?.length !== 1 || nativeEvents[0] !== 'Stop'
-        || tools !== null || !(v.argv.length === 3 || v.argv.length === 4 && v.argv[3] === '--include-broadcasts') || v.argv[0] !== 'relay' || v.argv[1] !== 'addressed' || v.argv[2] !== 'stop')) {
+        || tools !== null || !stopFlags(v.argv.slice(3)) || v.argv[0] !== 'relay' || v.argv[1] !== 'addressed' || v.argv[2] !== 'stop')) {
     fail(`${where}: purpose addressed-delivery requires relay addressed stop as an exact Claude Code Stop guard`);
   }
   const base = { name: v.name, role: v.role, kinds: [...v.kinds], harnesses: harnesses && [...harnesses], tools: tools && [...tools],
@@ -117,6 +117,11 @@ function validateSearchPath(v) {
   if (new Set(v).size !== v.length) fail('searchPath must not repeat a directory');
   return [...v];
 }
+
+/** The Stop presenter may opt into broadcasts, notices or both, each once and in either order.
+ * @param {string[]} flags */
+const stopFlags = (flags) => new Set(flags).size === flags.length
+  && flags.every((flag) => flag === '--include-broadcasts' || flag === '--include-notices');
 
 /** @param {unknown} v @returns {import("./types.js").Subscribers} */
 export function validateSubscribers(v) {

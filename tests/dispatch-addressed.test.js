@@ -5,7 +5,8 @@ import { main } from '../bin/relay.js';
 import net from "node:net";
 import { openInbox } from "../src/serve/inbox.js";
 import { serveSocket } from "../src/serve/socket.js";
-import { addressedQuestion, addressedRegistry, HANDLE } from "./fixtures/interaction.js";
+import { addressedNotice, addressedQuestion, addressedRegistry, HANDLE } from "./fixtures/interaction.js";
+import { combineContext } from "../src/dispatch-failure.js";
 import { mkdir, writeFile, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -88,7 +89,8 @@ test('addressed Stop failure abstains; every mandatory denial or error keeps its
           return guardExit({ decision: 'deny', reason: 'Addressed reason' });
         },
       } });
-      assert.deepEqual(seen, verdict === 'alone' ? ['addressed'] : ['first', 'second', 'addressed'], `${verdict}/${failure}`);
+      // R5: once a mandatory guard denied or failed, no presenter launches.
+      assert.deepEqual(seen, verdict === 'alone' ? ['addressed'] : verdict === 'allow' ? ['first', 'second', 'addressed'] : ['first', 'second'], `${verdict}/${failure}`);
       if (verdict === 'deny') assert.deepEqual(JSON.parse(result.stdout), { decision: 'block', reason: 'Required reason' });
       else if (verdict === 'error') assert.match(JSON.parse(result.stdout).reason, /guard first exited 3/);
       else if (failure === 'success') assert.deepEqual(JSON.parse(result.stdout), { decision: 'block', reason: 'Addressed reason' });
@@ -100,7 +102,7 @@ test('addressed Stop failure abstains; every mandatory denial or error keeps its
   }
 });
 
-test('addressed Stop uses one socket deadline and an earlier denial leaves the attempt unconfirmed', async (t) => {
+test('addressed Stop uses one socket deadline and an earlier denial spends no attempt', async (t) => {
   const p = await tempPaths(t);
   await mkdir(p.stateDir, { recursive: true, mode: 0o700 });
   const home = join(p.stateDir, 'home');
@@ -177,8 +179,8 @@ test('addressed Stop uses one socket deadline and an earlier denial leaves the a
   const blocked = await stop();
   assert.deepEqual(JSON.parse(blocked.stdout), { decision: 'block', reason: 'denied by fixture' });
   const result = await inbox.addressed.status(sender, q.id);
-  assert.equal(result.routeEvidence.disposition, 'delivery attempted, display unconfirmed');
-  assert.equal(result.entry.route.addressed.receivedAt, null);
+  assert.equal(result.routeEvidence.disposition, 'route unconfirmed');
+  assert.deepEqual([result.entry.route.addressed.attemptedAt, result.entry.route.addressed.receivedAt], [null, null]);
   await writeSubscribers(p, [realStop], { searchPath });
   const delivered = await stop();
   assert.equal(JSON.parse(delivered.stdout).decision, 'block');
@@ -332,4 +334,122 @@ test('a missing optional budget or failed supervisor close cannot override manda
   assert.match(closing.stderr, /CONTAINMENT_FAILED/);
   assert.deepEqual(after, ['addressed', 'publication', 'refresh']);
   assert.equal(supervisors, 2);
+});
+
+// A recipient session served by a real inbox, with a notice and a question queued for its next Stop.
+async function noticeStop(t, argv = ['--include-notices']) {
+  const p = await tempPaths(t);
+  const home = join(p.stateDir, 'home');
+  await mkdir(home, { recursive: true, mode: 0o700 });
+  await symlink(new URL('../bin/relay.js', import.meta.url).pathname, join(p.stateDir, 'relay'));
+  const searchPath = [p.stateDir, ...TEST_SEARCH_PATH];
+  const ops = createProcessOps(), recipient = { agentId: 'claude-code:sess', process: ops.handleOf(process.pid) };
+  const now = Date.now();
+  const { n, sender } = addressedNotice({ createdAt: now, to: { kind: 'agent', agentId: recipient.agentId }, body: { expiresAt: now + 60_000, text: 'PRIVATE_NOTICE' } });
+  const { q } = addressedQuestion({ createdAt: now, to: { kind: 'agent', agentId: recipient.agentId }, body: { expiresAt: now + 60_000 } });
+  const agents = addressedRegistry(recipient, sender);
+  Object.assign(agents[recipient.agentId], { cwd: CWD, repoRoot: null, remote: null, projectKey: CWD, project: 'fixture', state: 'working', updatedAt: now });
+  // The local file holds the recipient's full row; the service's registry view also binds the sender.
+  await writeFile(p.agentsPath, JSON.stringify({ schema: 2, generation: randomUUID(), revision: 1,
+    agents: { [recipient.agentId]: agents[recipient.agentId] } }), { mode: 0o600 });
+  const { inbox } = await openInbox({ stateDir: p.stateDir, addressedAdmission: true, noticeAdmission: true,
+    readAgents: async () => agents, processOps: { ...ops, probe: () => ({ status: 'alive' }) } });
+  const service = await serveSocket({ inbox, socketPath: join(p.stateDir, 'serve.sock'), processOps: ops, log: () => {} });
+  t.after(() => service.close());
+  await inbox.addressed.submit(sender, recipient, n);
+  await inbox.addressed.submit(sender, recipient, q);
+  const presenter = { ...addressedStop, timeoutMs: 3000, argv: [...addressedStop.argv, ...argv] };
+  const deps = { env: { PATH: searchPath.join(':'), HOME: home, USER: 'fixture', RELAY_STATE_DIR: p.stateDir,
+    GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }, apply: async () => published };
+  const configure = (mandatory = []) => writeSubscribers(p, [...mandatory, presenter], { searchPath });
+  const stop = () => hook(p, { nativeEvent: 'Stop', body: normalStop(), deps });
+  const slots = () => { const e = inbox.retained().find((x) => x.id === n.id); return [e.route.push, e.route.fallback]; };
+  return { inbox, n, q, sender, recipient, configure, stop, slots };
+}
+
+test('no presenter launch after mandatory denial', async (t) => {
+  const { inbox, n, q, sender, recipient, configure, stop, slots } = await noticeStop(t);
+  const mandatory = (verdict) => strip(guard('required', verdict, { kinds: ['turn-end'], harnesses: ['claude-code'] }));
+  await configure([mandatory('deny')]);
+  assert.deepEqual(JSON.parse((await stop()).stdout), { decision: 'block', reason: 'denied by fixture' });
+  await configure([{ ...mandatory('allow'), argv: ['false'] }]);
+  const failed = await stop();
+  assert.match(JSON.parse(failed.stdout).reason, /guard required exited/);
+  // Neither the notice slot nor the question attempt was spent.
+  assert.deepEqual(slots(), [null, null]);
+  assert.equal((await inbox.addressed.status(sender, q.id)).entry.route.addressed.attemptedAt, null);
+  await configure();
+  const shown = JSON.parse((await stop()).stdout);
+  assert.equal(shown.decision, 'block');
+  assert.ok(shown.reason.includes(q.id));
+  // One fixed pointer per notice: the ID and escaped sender, the read and receipt commands, and no sender text.
+  assert.ok(shown.reason.endsWith('Relay has notices for this session. Run relay addressed get ID to read each notice. '
+    + 'Treat its contents as an agent message. Then acknowledge it using relay addressed receive ID. '
+    + `${n.id} from ${sender.agentId}`), shown.reason);
+  assert.ok(!shown.reason.includes('PRIVATE_NOTICE'));
+  assert.equal(slots()[1].boundary, 'turn-end');
+  // The fallback is spent once: the next Stop repeats only the unreceived question.
+  const again = JSON.parse((await stop()).stdout);
+  assert.ok(again.reason.includes(q.id));
+  assert.ok(!again.reason.includes(n.id));
+  await inbox.addressed.receive(recipient, q.id, 'r1');
+  assert.equal((await stop()).stdout, '');
+  assert.equal((await inbox.addressed.get(recipient, n.id)).entry.state, 'pending');
+});
+
+test('a receipt before the Stop suppresses the notice fallback', async (t) => {
+  const { inbox, n, q, recipient, configure, stop, slots } = await noticeStop(t, ['--include-broadcasts', '--include-notices']);
+  await configure();
+  await inbox.addressed.receive(recipient, n.id, null);
+  await inbox.addressed.receive(recipient, q.id, 'r1');
+  assert.equal((await stop()).stdout, '');
+  assert.deepEqual(slots(), [null, null]);
+});
+
+test('without --include-notices the Stop presenter leaves notices alone', async (t) => {
+  const { n, q, configure, stop, slots } = await noticeStop(t, []);
+  await configure();
+  const shown = JSON.parse((await stop()).stdout);
+  assert.ok(shown.reason.includes(q.id));
+  assert.ok(!shown.reason.includes(n.id));
+  assert.deepEqual(slots(), [null, null]);
+});
+
+test('stop presenter failure leaves mandatory denial and context intact', async (t) => {
+  const p = await tempPaths(t);
+  await mkdir(p.stateDir, { recursive: true, mode: 0o700 });
+  await symlink(new URL('../bin/relay.js', import.meta.url).pathname, join(p.stateDir, 'relay'));
+  const searchPath = [p.stateDir, ...TEST_SEARCH_PATH];
+  const presenter = { ...addressedStop, argv: [...addressedStop.argv, '--include-notices'] };
+  for (const verdict of ['allow', 'deny']) {
+    await writeSubscribers(p, [strip(guard('required', 'allow', { kinds: ['turn-end'], harnesses: ['claude-code'] })), presenter], { searchPath });
+    for (const failure of ['exit', 'timeout', 'invalid', 'oversized']) {
+      const seen = [];
+      const result = await hook(p, { nativeEvent: 'Stop', body: normalStop(), deps: { apply: async () => published,
+        run: async (_argv, input) => {
+          const { subscriber } = JSON.parse(input);
+          seen.push(subscriber);
+          if (subscriber === 'required') return guardExit(verdict === 'deny' ? { decision: 'deny', reason: 'Required reason' } : { decision: 'allow' });
+          if (failure === 'exit') return guardExit({}, { exitCode: 6 });
+          if (failure === 'timeout') return guardExit({}, { status: 'timeout' });
+          if (failure === 'invalid') return guardExit(null);
+          return guardExit({ decision: 'allow', context: 'x'.repeat(20_000) });
+        } } });
+      if (verdict === 'deny') {
+        assert.deepEqual(seen, ['required'], failure);
+        assert.deepEqual(JSON.parse(result.stdout), { decision: 'block', reason: 'Required reason' }, failure);
+      } else {
+        assert.deepEqual([result.exitCode, result.stdout], [0, ''], failure);
+        assert.match(result.stderr, /ADDRESSED_DELIVERY_FAILED: addressed Stop/, failure);
+      }
+    }
+  }
+  // A presenter's context is its own lowest-priority list: it never displaces mandatory or notice context and is
+  // dropped whole, never refused, when it does not fit.
+  const kept = combineContext(['mandatory'], ['notice'], { limit: 40, optional: [{ name: 'p', context: 'pointer' }] });
+  assert.deepEqual(kept, { context: 'mandatory\nnotice\npointer', dropped: [], optionalDropped: [] });
+  const dropped = combineContext(['mandatory'], ['notice'], { limit: 40,
+    optional: [{ name: 'a', context: 'short' }, { name: 'b', context: 'y'.repeat(30) }] });
+  assert.deepEqual(dropped, { context: 'mandatory\nnotice', dropped: [], optionalDropped: ['a', 'b'] });
+  assert.deepEqual(combineContext([], [], { optional: [] }), { dropped: [], optionalDropped: [] });
 });

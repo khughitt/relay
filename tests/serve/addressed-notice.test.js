@@ -7,7 +7,8 @@ import { openInbox } from '../../src/serve/inbox.js';
 import { serveSocket } from '../../src/serve/socket.js';
 import { connectSocket } from '../../src/serve/client.js';
 import { expectAnswers } from '../../src/routes/index.js';
-import { addressedNotice, addressedQuestion, addressedRegistry, answerMessage, HANDLE, NOW } from '../fixtures/interaction.js';
+import { addressedNotice, addressedQuestion, addressedRegistry, answerMessage, HANDLE, OTHER_HANDLE, NOW } from '../fixtures/interaction.js';
+import { monotonicMs } from '../../src/identity/addressed.js';
 
 const LOCAL = { kind: 'local-user' };
 const third = { agentId: 'claude-code:third', process: { ...HANDLE, pid: 4444 } };
@@ -206,4 +207,178 @@ test('notices stay out of the inbox, phone fetch, notify and seen', async (t) =>
   await watcher.request('presence.get');
   assert.deepEqual(pushes, []);
   assert.equal(await inbox.fetch(n.id), null);
+});
+
+// A Claude Code recipient that can receive questions, broadcasts and notices at one Stop, served over the socket.
+async function stopWorld(t) {
+  const p = await tempState(t);
+  const sender = { agentId: 'claude-code:s1', process: HANDLE };
+  const recipient = { agentId: 'claude-code:s2', process: OTHER_HANDLE };
+  const state = { now: NOW, registry: addressedRegistry(sender, recipient, third), dead: new Set(), unknown: new Set(), reads: 0 };
+  const open = async () => (await openInbox({
+    stateDir: p.stateDir, expectAnswers, clock: () => state.now, addressedAdmission: true, noticeAdmission: true, broadcastAdmission: true,
+    readAgents: async () => { state.reads++; return state.registry; },
+    processOps: { probe: (handle) => ({ status: state.unknown.has(handle.pid) ? 'unknown' : state.dead.has(handle.pid) ? 'dead' : 'alive' }) },
+    quietHost: { host: HANDLE.host, readRegistry: async () => ({ generation: 'fixture', revision: 1, agents: state.registry }),
+      verify: async (request) => ({ request, authorized: true, configuration: 'fixture' }) },
+  })).inbox;
+  let served = 0;
+  /** Serve an inbox on its own socket and return its attempt call. */
+  const serve = async (inbox) => {
+    const socketPath = join(p.stateDir, `serve-${++served}.sock`);
+    const server = await serveSocket({ inbox, socketPath, processOps: createProcessOps(), reattachMs: 60000, log: () => {} });
+    t.after(() => server.close());
+    const client = await connectSocket(socketPath); t.after(() => client.close());
+    return (fields = {}) => client.request('agent.attempt', { actor: recipient, deadline: monotonicMs() + 5000, ...fields });
+  };
+  const notice = (patch = {}) => addressedNotice({ createdAt: NOW, to: { kind: 'agent', agentId: recipient.agentId }, ...patch }).n;
+  const question = () => addressedQuestion({ createdAt: NOW, body: { expiresAt: NOW + 60_000 } }).q;
+  return { p, sender, recipient, state, open, serve, notice, question };
+}
+const TURN_END = { notices: { boundary: 'turn-end' } }, MID_TURN = { notices: { boundary: 'mid-turn' } };
+const ids = (rows) => (rows ?? []).map((row) => row.id);
+
+test('an unopted attempt keeps its reply shape and never reserves a notice slot', async (t) => {
+  const { sender, recipient, open, serve, notice, question } = await stopWorld(t);
+  const inbox = await open(), attempt = await serve(inbox);
+  const n = notice(), q = question();
+  await inbox.addressed.submit(sender, recipient, n);
+  await inbox.addressed.submit(sender, recipient, q);
+  const plain = await attempt();
+  assert.deepEqual(Object.keys(plain), ['reqId', 'ok', 'requests']);
+  assert.deepEqual(plain.requests, [{ id: q.id, sender: sender.agentId }]);
+  const mixed = await attempt({ includeBroadcasts: true });
+  assert.deepEqual(Object.keys(mixed), ['reqId', 'ok', 'requests', 'broadcasts']);
+  const saved = inbox.retained().find((e) => e.id === n.id);
+  assert.deepEqual([saved.route.push, saved.route.fallback], [null, null]);
+});
+
+test('the turn-end batch fills notices after questions and broadcasts, up to four items', async (t) => {
+  const { sender, recipient, open, serve, notice, question } = await stopWorld(t);
+  const inbox = await open(), attempt = await serve(inbox);
+  const questions = [question(), question(), question()];
+  const notices = [notice(), notice()];
+  for (const n of notices) await inbox.addressed.submit(sender, recipient, n);
+  for (const q of questions) await inbox.addressed.submit(sender, recipient, q);
+  const first = await attempt(TURN_END);
+  assert.deepEqual([first.ok, ids(first.requests).length, ids(first.notices)], [true, 3, [notices[0].id]]);
+  assert.deepEqual(first.notices, [{ id: notices[0].id, sender: sender.agentId }]);
+  const byId = (id) => inbox.retained().find((e) => e.id === id);
+  // Attempt evidence is durable before the reply: a fresh reader sees the reserved fallback.
+  assert.deepEqual((await open()).retained().find((e) => e.id === notices[0].id).route.fallback,
+    { boundary: 'turn-end', route: 'claude-code:Stop', at: NOW });
+  assert.equal(byId(notices[1].id).route.fallback, null);
+  // Questions are presented again at each Stop until received; each notice spends its one fallback.
+  const second = await attempt(TURN_END);
+  assert.deepEqual([ids(second.requests).length, ids(second.notices)], [3, [notices[1].id]]);
+  assert.deepEqual(ids((await attempt(TURN_END)).notices), []);
+});
+
+test('a notice row that would not fit the reply ends the batch with its slot unused', async (t) => {
+  const { sender, recipient, open, notice } = await stopWorld(t);
+  const inbox = await open();
+  const [a, b] = [notice(), notice()];
+  for (const n of [a, b]) await inbox.addressed.submit(sender, recipient, n);
+  const rows = await inbox.addressed.attemptNotices(recipient, 'turn-end', monotonicMs() + 5000, 4, (candidate) => candidate.length < 2);
+  assert.deepEqual(ids(rows), [a.id]);
+  assert.equal(inbox.retained().find((e) => e.id === b.id).route.fallback, null);
+});
+
+test('a reply that would pass 8192 bytes stops the notice batch', async () => {
+  const { withinReply, REPLY_BYTES } = await import('../../src/serve/addressed-notice.js');
+  const row = { id: '00000000-0000-4000-8000-000000000000', sender: `claude-code:${'x'.repeat(256)}` };
+  assert.equal(REPLY_BYTES, 8192);
+  assert.equal(withinReply({ requests: [], notices: [row] }), true);
+  assert.equal(withinReply({ requests: [], broadcasts: [{ pad: 'x'.repeat(8000) }], notices: [row] }), false);
+  // The reqId the client adds is counted at its widest.
+  const edge = (pad) => ({ requests: [], notices: [], pad: 'x'.repeat(pad) });
+  const fit = Array.from({ length: 8192 }, (_, n) => n).findLast((n) => withinReply(edge(n)));
+  assert.equal(Buffer.byteLength(JSON.stringify({ reqId: Number.MAX_SAFE_INTEGER, ok: true, ...edge(fit) })) + 1, REPLY_BYTES);
+});
+
+test('mid-turn attempts reserve only the push slot and leave questions and broadcasts untouched', async (t) => {
+  const { sender, recipient, open, serve, notice, question } = await stopWorld(t);
+  const inbox = await open(), attempt = await serve(inbox);
+  const n = notice(), q = question(), bid = '11111111-1111-4111-8111-111111111111';
+  await inbox.addressed.submit(sender, recipient, n);
+  await inbox.addressed.submit(sender, recipient, q);
+  await inbox.broadcast.open({ id: bid, actor: LOCAL, proposal: { purpose: 'information', deadline: NOW + 60_000, text: 'fixture' } });
+  const before = inbox.retained().filter((e) => e.id !== n.id).map((e) => e.seq);
+  const mid = await attempt(MID_TURN);
+  assert.deepEqual(Object.keys(mid), ['reqId', 'ok', 'notices']);
+  assert.deepEqual(mid.notices, [{ id: n.id, sender: sender.agentId }]);
+  assert.deepEqual(inbox.retained().filter((e) => e.id !== n.id).map((e) => e.seq), before);
+  const saved = inbox.retained().find((e) => e.id === n.id);
+  assert.deepEqual([saved.route.push, saved.route.fallback], [{ boundary: 'mid-turn', route: 'claude-code:PreToolUse', at: NOW }, null]);
+  assert.deepEqual(ids((await attempt(MID_TURN)).notices), []);
+  // The fallback is still owed at the next turn end.
+  assert.deepEqual(ids((await attempt(TURN_END)).notices), [n.id]);
+});
+
+test('concurrent attempts race for one slot', async (t) => {
+  const { sender, recipient, open, serve, notice } = await stopWorld(t);
+  const inbox = await open();
+  const [a, b] = [await serve(inbox), await serve(inbox)];
+  const n = notice();
+  await inbox.addressed.submit(sender, recipient, n);
+  const replies = await Promise.all([a(TURN_END), b(TURN_END), a(TURN_END)]);
+  assert.deepEqual(replies.map((r) => ids(r.notices).length).sort(), [0, 0, 1]);
+  // After a restart the reserved slot is still used.
+  const restarted = await serve(await open());
+  assert.deepEqual(ids((await restarted(TURN_END)).notices), []);
+  const log = (await open()).retained().find((e) => e.id === n.id).log;
+  assert.equal(log.filter((row) => row.cause === 'slot:fallback').length, 1);
+});
+
+test('uncertain binding reserves no slot', async (t) => {
+  const { sender, recipient, state, open, serve, notice } = await stopWorld(t);
+  const inbox = await open(), attempt = await serve(inbox);
+  const n = notice();
+  await inbox.addressed.submit(sender, recipient, n);
+  const unused = () => { const e = inbox.retained().find((x) => x.id === n.id); return [e.route.push, e.route.fallback]; };
+  state.unknown.add(sender.process.pid);
+  for (const fields of [TURN_END, MID_TURN]) assert.deepEqual(ids((await attempt(fields)).notices), []);
+  assert.deepEqual(unused(), [null, null]);
+  state.unknown.clear();
+  state.dead.add(sender.process.pid);
+  state.registry = addressedRegistry({ ...sender, process: { ...HANDLE, pid: 5555 } }, recipient, third);
+  assert.deepEqual(ids((await attempt(TURN_END)).notices), []);
+  assert.deepEqual(unused(), [null, null]);
+  // The recipient can still read an admitted notice while the sender is replaced.
+  assert.equal((await inbox.addressed.get(recipient, n.id)).entry.id, n.id);
+  state.dead.clear();
+  state.registry = addressedRegistry(sender, recipient, third);
+  assert.deepEqual(ids((await attempt(TURN_END)).notices), [n.id]);
+});
+
+test('the fallback is used once, then the notice is for manual read only; a receipt suppresses both slots', async (t) => {
+  const { sender, recipient, state, open, serve, notice } = await stopWorld(t);
+  const inbox = await open(), attempt = await serve(inbox);
+  const once = notice(), read = notice(), late = notice({ body: { expiresAt: NOW + 10 } });
+  for (const n of [once, read, late]) await inbox.addressed.submit(sender, recipient, n);
+  await inbox.addressed.receive(recipient, read.id, null);
+  state.now = NOW + 10;
+  assert.deepEqual(ids((await attempt(TURN_END)).notices), [once.id]);
+  for (const fields of [TURN_END, TURN_END, MID_TURN]) {
+    assert.deepEqual(ids((await attempt(fields)).notices), fields === MID_TURN ? [once.id] : []);
+  }
+  // With nothing eligible the index answers alone: no registry read or binding probe.
+  const reads = state.reads;
+  assert.deepEqual(ids((await attempt(MID_TURN)).notices), []);
+  assert.equal(state.reads, reads);
+  assert.equal((await inbox.addressed.get(recipient, once.id)).entry.state, 'pending');
+  const settled = Object.fromEntries(inbox.retained().map((e) => [e.id, [e.state, e.route?.push ?? null, e.route?.fallback ?? null]]));
+  assert.deepEqual(settled[read.id], ['received', null, null]);
+  assert.deepEqual(settled[late.id], ['expired', null, null]);
+});
+
+test('attempt refuses a malformed notices selector', async (t) => {
+  const { open, serve } = await stopWorld(t);
+  const attempt = await serve(await open());
+  for (const notices of [true, {}, { boundary: 'idle' }, { boundary: 'turn-end', extra: 1 }]) {
+    const reply = await attempt({ notices });
+    assert.deepEqual([reply.ok, reply.error.code], [false, 'INVALID_INPUT'], JSON.stringify(notices));
+  }
+  const both = await attempt({ ...MID_TURN, includeBroadcasts: true });
+  assert.deepEqual([both.ok, both.error.code], [false, 'INVALID_INPUT']);
 });

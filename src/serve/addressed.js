@@ -94,7 +94,7 @@ export function createAddressed({store, probed, commit, current, persist, list, 
   /** @param {Actor} actor @param {string} id @param {'sender'|'recipient'} role
    * @param {(entry:AddressedEntry, now:number) => import('../types.js').Result} [mutate] */
   const addressedOn = (actor, id, role, mutate) => boundOn(QUESTION, actor, id, role, mutate);
-  const notices = createAddressedNotices({ store, probed, commit, bindings, requireAlive, boundOn },
+  const notices = createAddressedNotices({ store, probed, commit, bindings, requireAlive, boundOn, withBindings },
     { admission: addressedAdmission && noticeAdmission });
   // An ID names one entry for its whole life, so routing by the saved kind is stable.
   /** @param {string} id */
@@ -186,6 +186,8 @@ export function createAddressed({store, probed, commit, current, persist, list, 
         return { seq: registered.seq, unsubscribe };
       });
     },
+    /** Reserve notice slots at one boundary; see ./addressed-notice.js. */
+    attemptNotices: notices.attempt,
     /** @param {Member} actor @param {number} deadline @param {number} [limit] */
     attempt: async (actor, deadline, limit = ADDRESS_BATCH) => {
       /** @type {import('../types.js').AddressedPrompt[]} */

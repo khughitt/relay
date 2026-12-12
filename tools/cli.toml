@@ -4370,9 +4370,9 @@ args = [{ name = "verb", value = "enum", values = ["status", "withdraw", "take"]
 
 [[cli.relay.commands]]
 path = ["addressed", "stop"]
-summary = "Present queued addressed questions at an eligible Claude Code Stop"
+summary = "Present queued addressed questions and notices at an eligible Claude Code Stop"
 protocol = "relay guard: stdout is the reply"
-options = [{ names = ["--include-broadcasts"], value = "none" }]
+options = [{ names = ["--include-broadcasts"], value = "none" }, { names = ["--include-notices"], value = "none" }]
 
 [[cli.relay.commands]]
 path = ["peer"]

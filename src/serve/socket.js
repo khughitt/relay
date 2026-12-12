@@ -10,6 +10,7 @@ import { isUuid, validateMessage } from '../interaction/message.js';
 import { lineReader } from './lines.js';
 import {publicView} from './public-entry.js';
 import { checkSocketPath } from './socket-path.js';
+import { checkNoticeSelector, withinReply } from './addressed-notice.js';
 /** @typedef {import("node:net").Socket & {waiting: Map<string, Owner>, barrier?: Promise<void>, watching?: boolean, unwatch?: () => void, quietWait?: {id:string, attachmentId:string, unsubscribe:()=>void}}} ServiceSocket */
 /** @typedef {{socket: ServiceSocket, previous: Owner|null|undefined, accepted: boolean, refused: boolean}} Owner */
 // relay serve's local socket (docs/questions.md, "Local socket protocol"). A connection that asked a question is that
@@ -236,13 +237,28 @@ export async function serveSocket({ inbox, socketPath, processOps, reattachMs = 
       if (!Number.isSafeInteger(req.deadline) || req.deadline <= 0) throw relayError('INVALID_INPUT', 'attempt needs a monotonic deadline');
       const actor = validateMember(req.actor), deadline = req.deadline;
       if (req.includeBroadcasts !== undefined && typeof req.includeBroadcasts !== 'boolean') throw relayError('INVALID_INPUT', 'includeBroadcasts must be boolean');
-      if (req.includeBroadcasts !== true) return inbox.addressed.attempt(actor, deadline);
-      const broadcasts = await inbox.broadcast?.attempt(actor, deadline, 1) ?? [];
-      const { requests } = await inbox.addressed.attempt(actor, deadline, ADDRESS_BATCH - broadcasts.length);
-      const remaining = ADDRESS_BATCH - broadcasts.length - requests.length;
-      if (remaining > 0 && inbox.broadcast) broadcasts.push(...await inbox.broadcast.attempt(actor, deadline, remaining,
-        new Set(broadcasts.map(row => row.id))));
-      return { requests, broadcasts };
+      const boundary = req.notices === undefined ? null : checkNoticeSelector(req.notices);
+      // Mid-turn presents notices only: no question or broadcast is selected or charged an attempt there.
+      if (boundary === 'mid-turn') {
+        if (req.includeBroadcasts === true) throw relayError('INVALID_INPUT', 'a mid-turn attempt presents notices only');
+        return { notices: await inbox.addressed.attemptNotices(actor, boundary, deadline, ADDRESS_BATCH, (rows) => withinReply({ notices: rows })) };
+      }
+      /** @type {{requests: import('../types.js').AddressedPrompt[], broadcasts?: import('../types.js').BroadcastPrompt[]}} */
+      let selected;
+      if (req.includeBroadcasts !== true) selected = await inbox.addressed.attempt(actor, deadline);
+      else {
+        const broadcasts = await inbox.broadcast?.attempt(actor, deadline, 1) ?? [];
+        const { requests } = await inbox.addressed.attempt(actor, deadline, ADDRESS_BATCH - broadcasts.length);
+        const remaining = ADDRESS_BATCH - broadcasts.length - requests.length;
+        if (remaining > 0 && inbox.broadcast) broadcasts.push(...await inbox.broadcast.attempt(actor, deadline, remaining,
+          new Set(broadcasts.map(row => row.id))));
+        selected = { requests, broadcasts };
+      }
+      if (boundary === null) return selected;
+      // Turn end: questions and broadcasts go first; notices take the places and reply bytes left.
+      const used = selected.requests.length + (selected.broadcasts?.length ?? 0);
+      return { ...selected, notices: await inbox.addressed.attemptNotices(actor, boundary, deadline, ADDRESS_BATCH - used,
+        (rows) => withinReply({ ...selected, notices: rows })) };
     },
   };
   /** @param {ServiceSocket} socket @param {string} line */

@@ -243,6 +243,13 @@ test('addressed delivery is the dedicated last Claude Code Stop guard', () => {
   assert.equal(config.subscribers[1].purpose, 'addressed-delivery');
   const mixed = { ...optional, argv: [...optional.argv, '--include-broadcasts'] };
   assert.deepEqual(validateSubscribers(subscriberConfig([mandatory, mixed])).subscribers[1].argv, mixed.argv);
+  for (const flags of [['--include-notices'], ['--include-broadcasts', '--include-notices'], ['--include-notices', '--include-broadcasts']]) {
+    const withNotices = { ...optional, argv: [...optional.argv, ...flags] };
+    assert.deepEqual(validateSubscribers(subscriberConfig([mandatory, withNotices])).subscribers[1].argv, withNotices.argv);
+  }
+  for (const flags of [['--include-notices', '--include-notices'], ['--include-notices', 'extra'], ['--include-notices', '--include-broadcasts', 'extra']]) {
+    assert.throws(() => validateSubscribers(subscriberConfig([mandatory, { ...optional, argv: [...optional.argv, ...flags] }])), { code: 'INVALID_CONFIG' }, flags.join(' '));
+  }
   for (const list of [
     [optional, mandatory], [optional, { ...optional, name: 'other' }],
     [{ ...optional, role: 'observer', registry: 'occurrence' }],

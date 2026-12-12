@@ -4,6 +4,7 @@
 // and sender or local-recovery status and withdrawal. Callers reach these through ./addressed.js, which routes by kind.
 import { isDeepStrictEqual } from 'node:util';
 import { relayError } from '../protocol.js';
+import { monotonicMs } from '../identity/addressed.js';
 import { checkAddressedNotice, validateMessage } from '../interaction/message.js';
 import * as N from '../interaction/addressed-notice.js';
 import * as L from '../interaction/lifecycle.js';
@@ -16,6 +17,28 @@ import * as L from '../interaction/lifecycle.js';
 /** @typedef {(entry: any, now: number) => import('../types.js').Result} Mutate */
 /** @typedef {{is:(entry:Entry|null)=>boolean, party:(entry:any, role:Role)=>Member, view:(entry:any, states:string[])=>object}} BoundKind */
 /** @typedef {(kind:BoundKind, actor:Actor, id:string, role:Role, mutate?:Mutate)=>Promise<any>} BoundOn */
+
+/** The Stop CLI reads at most this many reply bytes, newline included. */
+export const REPLY_BYTES = 8192;
+/** Whether an attempt reply fits the Stop CLI's read bound, counting the client's reqId at its widest.
+ * @param {Record<string, unknown>} reply */
+export function withinReply(reply) {
+  return Buffer.byteLength(JSON.stringify({ reqId: Number.MAX_SAFE_INTEGER, ok: true, ...reply })) + 1 <= REPLY_BYTES;
+}
+/** Each boundary spends its own slot through the native event that presents it there. */
+const BOUNDARIES = Object.freeze({
+  'turn-end': { slot: /** @type {const} */ ('fallback'), nativeEvent: 'Stop', harnesses: ['claude-code'] },
+  'mid-turn': { slot: /** @type {const} */ ('push'), nativeEvent: 'PreToolUse', harnesses: ['claude-code', 'codex'] },
+});
+/** @param {unknown} value @returns {'turn-end'|'mid-turn'} */
+export function checkNoticeSelector(value) {
+  const boundary = /** @type {{boundary?: unknown}} */ (value)?.boundary;
+  if (value === null || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).length !== 1
+    || (boundary !== 'turn-end' && boundary !== 'mid-turn')) {
+    throw relayError('INVALID_INPUT', 'notices must be {boundary: "turn-end"|"mid-turn"}');
+  }
+  return boundary;
+}
 
 /** @param {NoticeEntry} entry */
 function routeEvidence(entry) {
@@ -35,10 +58,11 @@ const NOTICE = { is: N.isAddressedNotice, party: (entry, role) => entry.route[ro
  * store: Awaited<ReturnType<typeof import('../interaction/store.js').loadStore>>['store'],
  * probed:<P,T>(probe:()=>Promise<P>,apply:(proof:P,now:number,fresh:boolean)=>T|Promise<T>)=>Promise<T>,
  * commit:(r:import('../types.js').Result)=>Promise<{entry:Entry,error:import('../types.js').Refusal|null}>,
- * bindings:import('./binding/index.js').ProbeBindings, requireAlive:(status:string)=>void, boundOn:BoundOn
+ * bindings:import('./binding/index.js').ProbeBindings, requireAlive:(status:string)=>void, boundOn:BoundOn,
+ * withBindings:<T>(members:Member[], apply:(states:string[], now:number)=>T|Promise<T>, deadline?:number)=>Promise<T>
  * }} core
  * @param {{admission:boolean}} options admission is true only when both addressed and notice admission are on */
-export function createAddressedNotices({ store, probed, commit, bindings, requireAlive, boundOn }, { admission }) {
+export function createAddressedNotices({ store, probed, commit, bindings, requireAlive, boundOn, withBindings }, { admission }) {
   /** @param {Actor} actor @param {string} id @param {Role} role @param {Mutate} [mutate] */
   const on = (actor, id, role, mutate) => boundOn(NOTICE, actor, id, role, mutate);
   /** @param {Member} sender @param {NoticeEntry} saved @param {import('../types.js').NoticeMessage} notice @param {string[]} states @param {number} now */
@@ -98,5 +122,34 @@ export function createAddressedNotices({ store, probed, commit, bindings, requir
     /** A notice has no answer to produce or collect: refuse the otherwise authorized caller by kind (R4).
      * @param {Actor} actor @param {string} id @param {Role} role */
     wrongKind: (actor, id, role) => on(actor, id, role, (entry) => ({ entry, changed: false, error: { code: 'NOT_A_QUESTION' } })),
+    /** Reserve the boundary's slot for the oldest eligible notices, each only on a fresh alive result for both exact
+     * bindings (F23). Each reservation is durable before its row joins the reply; an uncertain binding abstains.
+     * @param {Member} actor @param {'turn-end'|'mid-turn'} boundary @param {number} deadline @param {number} limit
+     * @param {(rows: import('../types.js').AddressedPrompt[]) => boolean} fits */
+    async attempt(actor, boundary, deadline, limit, fits) {
+      /** @type {import('../types.js').AddressedPrompt[]} */
+      const rows = [];
+      const { slot, nativeEvent, harnesses } = BOUNDARIES[boundary];
+      const harness = actor.agentId.slice(0, actor.agentId.indexOf(':'));
+      const expired = () => monotonicMs() >= deadline;
+      if (limit <= 0 || expired() || !harnesses.includes(harness)) return rows;
+      // Candidates come from the eligibility index, a hint revalidated at commit: an empty answer does no binding check or write.
+      for (const candidate of store.pendingNotices(actor, boundary)) {
+        if (rows.length === limit || expired()) break;
+        const row = { id: candidate.id, sender: candidate.route.sender.agentId };
+        if (!fits([...rows, row])) break;
+        await withBindings([actor, candidate.route.sender], async ([recipientState, senderState], now) => {
+          if (expired() || recipientState !== 'alive' || senderState !== 'alive') return;
+          const entry = store.get(candidate.id);
+          if (!N.isAddressedNotice(entry) || !isDeepStrictEqual(entry.route.recipient, actor)
+            || !isDeepStrictEqual(entry.route.sender, candidate.route.sender)) return;
+          const reserved = N.applyNoticeSlot(entry, slot, { boundary, route: `${harness}:${nativeEvent}` }, now);
+          if (!reserved.changed) return;
+          const { error } = await commit(reserved);
+          if (reserved.error === null && error === null) rows.push(row);
+        }, deadline);
+      }
+      return rows;
+    },
   };
 }

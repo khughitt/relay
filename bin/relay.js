@@ -192,7 +192,7 @@ export async function main(rawArgs, { env = process.env,
     if (cmdName === 'addressed-stop') {
       const f = flags(rest, cmd);
       const { runAddressedStop } = await import('../src/cli/addressed-stop.js');
-      const result = await runAddressedStop(stdin, env, Boolean(f['--include-broadcasts']));
+      const result = await runAddressedStop(stdin, env, { broadcasts: Boolean(f['--include-broadcasts']), notices: Boolean(f['--include-notices']) });
       await out(`${JSON.stringify(result.reply)}\n`);
       if (result.diagnostic) await err(`ADDRESSED_LOOKUP_FAILED: ${result.diagnostic}\n`);
       return 0;

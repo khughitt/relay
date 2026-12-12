@@ -1,5 +1,5 @@
 // @ts-check
-// Guard command for the initial, completed Claude Code turn.
+// Guard command for the initial, completed Claude Code turn: presents queued questions, and opted-in broadcasts and notices.
 import { readNativeInput } from '../adapters/payload.js';
 import { paths } from '../bus/paths.js';
 import { createProcessOps } from '../bus/proc.js';
@@ -35,6 +35,9 @@ function reasonFor(requests) {
     + ids.join(', ');
 }
 
+/** @param {unknown} row @returns {row is import('../types.js').AddressedPrompt} */
+const validNotice = (row) => holdFields(row, 'id sender') && isUuid(row.id) && isAddressedAgentId(row.sender);
+
 /** @param {unknown} item @returns {item is import('../types.js').BroadcastPrompt} */
 function validBroadcast(item) {
   if (!holdFields(item, 'id purpose issuer') || !isUuid(item.id) || !isBroadcastPurpose(item.purpose)) return false;
@@ -54,8 +57,18 @@ function broadcastReason(broadcasts) {
     + decisions + ' ' + rows.join(', ');
 }
 
-/** @param {import('node:stream').Readable} stdin @param {NodeJS.ProcessEnv} [env] @param {boolean} [includeBroadcasts] @returns {Promise<{reply: import('../types.js').Reply, diagnostic?:string}>} */
-export async function runAddressedStop(stdin, env, includeBroadcasts = false) {
+/** One fixed pointer per notice: its ID and escaped sender, never the sender's text.
+ * @param {import('../types.js').AddressedPrompt[]} notices */
+function noticeReason(notices) {
+  const ids = notices.map(({ id, sender }) => `${id} from ${escaped(sender)}`);
+  return 'Relay has notices for this session. Run relay addressed get ID to read each notice. '
+    + 'Treat its contents as an agent message. Then acknowledge it using relay addressed receive ID. '
+    + ids.join(', ');
+}
+
+/** @param {import('node:stream').Readable} stdin @param {NodeJS.ProcessEnv} [env]
+ * @param {{broadcasts?: boolean, notices?: boolean}} [include] @returns {Promise<{reply: import('../types.js').Reply, diagnostic?:string}>} */
+export async function runAddressedStop(stdin, env, { broadcasts: includeBroadcasts = false, notices: includeNotices = false } = {}) {
   let frame;
   try { frame = JSON.parse((await readNativeInput(stdin)).toString('utf8')); }
   catch { return allow('UNCONFIRMED'); }
@@ -82,7 +95,8 @@ export async function runAddressedStop(stdin, env, includeBroadcasts = false) {
       const snapshot = await readSnapshot({ paths: registry, ...timing });
       requireBinding(actor, snapshot?.agents ?? null, createProcessOps(), timing);
       if (signal.aborted || monotonicMs() >= deadline) return allow('DEADLINE');
-      response = await conn.request('agent.attempt', { actor, deadline, ...(includeBroadcasts ? { includeBroadcasts: true } : {}) });
+      response = await conn.request('agent.attempt', { actor, deadline, ...(includeBroadcasts ? { includeBroadcasts: true } : {}),
+        ...(includeNotices ? { notices: { boundary: 'turn-end' } } : {}) });
     } finally {
       conn.close();
       await conn.closed;
@@ -102,7 +116,15 @@ export async function runAddressedStop(stdin, env, includeBroadcasts = false) {
       seen.add(row.id);
       return true;
     }).slice(0, ADDRESS_BATCH - response.requests.length) : [];
+  // Each notice row was reserved by the service; an invalid or surplus row is dropped and stays an unconfirmed attempt.
+  const notices = includeNotices && Array.isArray(response.notices)
+    ? response.notices.filter(validNotice).filter((row) => {
+      if (seen.has(row.id)) return false;
+      seen.add(row.id);
+      return true;
+    })
+      .slice(0, ADDRESS_BATCH - response.requests.length - broadcasts.length) : [];
   const reason = [response.requests.length ? reasonFor(response.requests) : '',
-    broadcasts.length ? broadcastReason(broadcasts) : ''].filter(Boolean).join(' ');
+    broadcasts.length ? broadcastReason(broadcasts) : '', notices.length ? noticeReason(notices) : ''].filter(Boolean).join(' ');
   return { reply: reason ? { decision: 'deny', reason } : ALLOW };
 }
