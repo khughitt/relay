@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "note": "Decode-only timed inputs for Codex routes until relay-2da1aa freezes Codex latency manifests (docs/runbooks/hook-qualification.md, Codex decode-only timed inputs). The contract probe and decode.mjs build each timed input from harness, event, fixture, payload and padField exactly as run.mjs times one; run.mjs refuses this set. The Codex latency manifests reuse each payload and padField.",
+  "manifests": [
+    {
+      "schema": 1,
+      "harness": "codex",
+      "mode": "interactive",
+      "event": "SessionStart",
+      "fixture": "fixture",
+      "payload": {
+        "session_id": "qualification-SessionStart",
+        "hook_event_name": "SessionStart",
+        "source": "startup",
+        "model": "gpt-6",
+        "permission_mode": "default",
+        "transcript_path": "/home/u/.codex/sessions/rollout.jsonl"
+      },
+      "padField": ["model"],
+      "note": "tests/fixtures/hook-events/codex.SessionStart.input.json minus cwd, plus the permission_mode field Codex 0.177.1 sends; padded on model, which stays a valid fact at the workload's payloadBytes."
+    }
+  ]
+}

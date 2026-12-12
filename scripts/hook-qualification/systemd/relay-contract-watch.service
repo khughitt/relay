@@ -4,7 +4,8 @@
 #   @CHECKOUT@      the relay checkout the probe runs from (it must be clean, and set up by `just setup`)
 #   @NODE@          the node executable (Node 22 or later)
 #   @PATH@          a PATH that finds claude, codex, bwrap and tmux
-#   @MANIFEST_SET@  the benchmark's timed inputs, SET[=FIXTURE]
+#   @MANIFEST_SETS@ one `--manifest-set SET[=FIXTURE]` per set of timed inputs: each harness's latency
+#                   manifests and any decode-only timed input (docs/runbooks/hook-qualification.md)
 #   @SETTINGS@      one `--settings FILE` per harness settings file on the host that may wire a relay
 #                   route: every Claude Code home (hq-rendered ones included) and each Codex hooks.json,
 #                   the Claude Code file the selection run plans over first, e.g.
@@ -22,6 +23,6 @@ Description=relay harness contract detection pass
 Type=oneshot
 WorkingDirectory=@CHECKOUT@
 Environment=PATH=@PATH@
-ExecStart=@NODE@ @CHECKOUT@/scripts/hook-qualification/contract.mjs watch @SETTINGS@ --manifest-set @MANIFEST_SET@ @PROMOTE@
+ExecStart=@NODE@ @CHECKOUT@/scripts/hook-qualification/contract.mjs watch @SETTINGS@ @MANIFEST_SETS@ @PROMOTE@
 TimeoutStartSec=90min
 KillMode=control-group
