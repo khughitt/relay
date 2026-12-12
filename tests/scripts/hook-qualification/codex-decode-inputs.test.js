@@ -54,6 +54,13 @@ test('the Codex SessionStart timed input covers the decoded shape of a payload c
   assert.deepEqual(coverage(live, timed), { problems: [], notes: [] });
 });
 
+test('the Codex decode-only set times every Codex installer binding, so the contract probe decodes each route', async () => {
+  // Break caught: a route with no timed input leaves its decode cell unknown on every Codex version.
+  const { bindingsFor } = await import(pathToFileURL(join(root, 'src/install/hooks.js')).href);
+  assert.deepEqual(set.manifests.map((/** @type {any} */ manifest) => manifest.event).sort(), bindingsFor('codex').map((/** @type {any} */ binding) => binding.event).sort());
+  for (const manifest of set.manifests) assert.equal(manifest.mode, 'interactive', manifest.event);
+});
+
 test('the latency runner refuses the decode-only set, so it never stands in for latency evidence', async () => {
   const { validateManifest } = await import(pathToFileURL(join(root, 'scripts/hook-qualification/baseline.mjs')).href);
   for (const manifest of set.manifests) assert.throws(() => validateManifest(manifest, { harness: manifest.harness, event: manifest.event }));
