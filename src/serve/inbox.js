@@ -136,7 +136,7 @@ export async function openInbox({ stateDir, clock = Date.now, io = fs, expectAns
       return { entry: n, error: null };
     });
   const addressed = createAddressed({ store, probed, current, commit, persist, list, watchEntries, onCommit, publish },
-    { addressedAdmission, probeBindings });
+    { addressedAdmission, noticeAdmission, probeBindings });
   /** @param {string} id */
   const get = (id) => { const entry = store.get(id); return publicEntry(entry) ? entry : null; };
   const inbox = {

@@ -212,7 +212,12 @@ export async function serveSocket({ inbox, socketPath, processOps, reattachMs = 
     // waited is unsubscribed as soon as registration resolves, so no listener outlives it.
     watch: (req, socket) => registerWatch(socket,
       () => inbox.watch(req.since === undefined ? 0 : req.since, (event) => send(socket, event))),
-    'agent.submit': (req) => inbox.addressed.submit(validateMember(req.actor), validateMember(req.recipient), kind(validateMessage(req.message), 'question')),
+    'agent.submit': (req) => {
+      const message = validateMessage(req.message);
+      // A notice retry may name no recipient: its replay is decided by the stored sender binding and content alone.
+      if (message.kind === 'notice') return inbox.addressed.submit(validateMember(req.actor), req.recipient == null ? null : validateMember(req.recipient), message);
+      return inbox.addressed.submit(validateMember(req.actor), validateMember(req.recipient), kind(message, 'question'));
+    },
     'agent.get': (req) => inbox.addressed.get(validateMember(req.actor), addressedId(req.id)),
     'agent.status': (req) => inbox.addressed.status(recoverableActor(req.actor), addressedId(req.id)),
     'agent.take': (req) => inbox.addressed.take(recoverableActor(req.actor), addressedId(req.id)),
@@ -222,11 +227,11 @@ export async function serveSocket({ inbox, socketPath, processOps, reattachMs = 
       return inbox.addressed.receive(validateMember(req.actor), addressedId(req.id), req.revision);
     },
     'agent.answer': (req) => inbox.addressed.answer(validateMember(req.actor), kind(validateMessage(req.message), 'answer')),
-    'agent.list': (req) => inbox.addressed.list(validateMember(req.actor), { since: req.since, states: req.states }),
+    'agent.list': (req) => inbox.addressed.list(validateMember(req.actor), { since: req.since, states: req.states, kinds: req.kinds }),
     'agent.watch': (req, socket) => registerWatch(socket,
       () => inbox.addressed.watch(validateMember(req.actor), req.since === undefined ? 0 : req.since,
         (event) => { if (event.type === 'entry') send(socket, { type: 'agent.entry', entry: event.entry }, true); },
-        () => { socket.destroy(); })),
+        () => { socket.destroy(); }, req.kinds)),
     'agent.attempt': async (req) => {
       if (!Number.isSafeInteger(req.deadline) || req.deadline <= 0) throw relayError('INVALID_INPUT', 'attempt needs a monotonic deadline');
       const actor = validateMember(req.actor), deadline = req.deadline;
