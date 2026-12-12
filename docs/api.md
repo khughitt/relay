@@ -369,6 +369,33 @@ service reports `SERVE_UNAVAILABLE`. An already-answered refusal carrying a
 saved answer includes the winning entry in JSON stderr and summarizes the
 winning answer in pretty stderr. See the [addressed socket protocol](questions.md#addressed-socket-operations).
 
+### Addressed notices
+
+The same commands carry one-way notices between two bound agent sessions
+([addressed notices](questions.md#addressed-notices)).
+
+| Command | Caller and effect |
+| --- | --- |
+| `relay addressed submit --file PATH` | Send a `notice` envelope to the exact agent ID in `to`. Replay the same envelope to recover a lost reply. |
+| `relay addressed list [--since N]`, `watch [--since N]` | List or stream the invoking recipient's questions and notices. |
+| `relay addressed get ID` | Read the notice as the recipient. Reading does not acknowledge it. |
+| `relay addressed receive ID` | Acknowledge the notice. `--revision` is refused for a notice. |
+| `relay addressed status ID`, `withdraw ID` | Inspect delivery, receipt and route evidence, or withdraw the notice, as the sender. |
+| `relay addressed recover status\|withdraw ID` | Recover the notice from an outside local terminal. |
+
+`take` and `answer` refuse a notice with `NOT_A_QUESTION`. The service needs
+both admission settings ([inbox service runbook](runbooks/inbox-service.md#addressed-admission))
+to admit a new notice.
+
+Two guards present pointers to queued notices; they are hook subscribers,
+not commands to run by hand. `relay addressed stop --include-notices` adds
+notices to the Claude Code Stop batch after questions and broadcasts.
+`relay addressed context` presents them as context before the next tool call
+of a Claude Code or Codex session. Both write only notice IDs and sender
+identities into the hook reply, never notice text. They allow silently, with
+`ADDRESSED_LOOKUP_FAILED: <code>` on stderr, when the service or binding
+cannot be confirmed. See [addressed notice routes](adapters.md#addressed-notice-routes).
+
 ### Registry consumers: `relay list --json`
 
 `relay list --json` emits one `Listing`, with `snapshot: null` when no registry
@@ -558,7 +585,8 @@ Interaction error codes (`relay serve`, `relay ask`, `relay inbox`, `relay prese
 | Codes | Meaning |
 | --- | --- |
 | `ALREADY_ANSWERED`, `ANSWERED` | A saved answer won; it is retained with the response. |
-| `WITHDRAWN`, `EXPIRED`, `RELEASED`, `UNDELIVERABLE` | The requested lifecycle action cannot run in that state. |
+| `WITHDRAWN`, `EXPIRED`, `RELEASED`, `UNDELIVERABLE`, `RECEIVED` | The requested lifecycle action cannot run in that state; `RECEIVED` is an acknowledged addressed notice. |
+| `ADMISSION_DISABLED` | A new addressed question, addressed notice or broadcast while its service admission setting is off. |
 | `STALE`, `INVALID_ANSWER`, `LOCAL_ONLY` | Revision mismatch, invalid item values, or remote authorization answer. |
 | `NOT_WAITER`, `NOT_ANSWERED`, `NOT_HANDED`, `NOT_SUPERSEDABLE` | Route ownership or transition precondition failed. |
 | `ID_CONFLICT`, `NOT_FOUND`, `NOT_A_QUESTION` | Conflicting message identity, missing entry/native call, or wrong entry kind. |

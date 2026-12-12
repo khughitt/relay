@@ -226,6 +226,29 @@ rollback window, the inbox backup and tested restore, and authorization for
 activation. The [socket and verifier contract](../questions.md#quiet-host-socket-contract)
 describes the isolated fixture interface.
 
+## Addressed admission
+
+Two service settings admit new addressed entries. Each accepts `0`, the
+default, or `1`; other values fail configuration.
+
+- `RELAY_ADDRESSED_ADMISSION=1` admits new addressed questions between agent
+  sessions.
+- `RELAY_ADDRESSED_NOTICE_ADMISSION=1` admits new addressed notices. It takes
+  effect only with `RELAY_ADDRESSED_ADMISSION=1` as well. Question admission
+  alone never admits a notice.
+
+Set either to `1` only on disposable stores for verification while a rollback
+reader that predates the entry kind could open the store. Such a reader
+quarantines the entries it does not know. Turning a setting back to `0`
+refuses new entries with `ADMISSION_DISABLED`. The current reader still
+reads, acknowledges, withdraws and expires existing entries. Before
+production admission, back up the inbox with a tested restore and confirm
+that every reader sharing the store is notice-capable. Installing the notice
+presenters is a separate step that needs its route qualification
+([adapters.md](../adapters.md#addressed-notice-routes)). The
+[addressed notice contract](../questions.md#addressed-notices) describes
+the lifecycle and socket operations.
+
 ## Broadcast admission
 
 `RELAY_BROADCAST_ADMISSION` is a service setting for informational broadcasts,

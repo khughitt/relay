@@ -588,3 +588,51 @@ test('the notice eligibility index equals a filtered scan per boundary, through 
   assert.throws(() => store.hasPending(recipient, 'idle'), { code: 'INVALID_INPUT' });
   assert.throws(() => store.pendingNotices({ agentId: recipient.agentId }, 'mid-turn'), { code: 'INVALID_INPUT' });
 });
+
+test('notice-capable reader round-trips mixed store', async (t) => {
+  const { openInbox } = await import('../../src/serve/inbox.js');
+  const { expectAnswers } = await import('../../src/routes/index.js');
+  const { makeHold } = await import('../../src/interaction/hold.js');
+  const p = await tempState(t);
+  // Questions, a quiet-host hold, notices with spent and unused slots, and an information broadcast, as the service writes them.
+  let { store } = await loadStore(p.stateDir, { now: NOW });
+  await store.put(entry());
+  const { q, sender, recipient } = addressedQuestion();
+  await store.put(L.applyAddressedAttempt(L.createAddressedEntry(q, sender, recipient, NOW), NOW + 1).entry);
+  await store.put(makeHold({ id: '73fc91e0-2c05-45a5-a048-1768fb18099b', openedAt: NOW, deadline: NOW + 50, expiresAt: NOW + 100,
+    exemption: null, host: HANDLE.host, snapshot: 'fixture', rows: [] }));
+  const spent = addressedNotice(), read = addressedNotice();
+  let n = N.createAddressedNotice(spent.n, spent.sender, spent.recipient, NOW);
+  n = N.applyNoticeSlot(n, 'push', { boundary: 'mid-turn', route: 'codex:PreToolUse' }, NOW + 1).entry;
+  await store.put(n);
+  await store.put(N.applyNoticeReceipt(N.createAddressedNotice(read.n, read.sender, read.recipient, NOW), NOW + 2).entry);
+  const registry = Object.fromEntries([sender, recipient].map((m) => [m.agentId, { agentId: m.agentId, process: m.process }]));
+  const { inbox } = await openInbox({ stateDir: p.stateDir, expectAnswers, clock: () => NOW + 3, broadcastAdmission: true,
+    processOps: { probe: () => ({ status: 'alive' }) },
+    quietHost: { host: HANDLE.host, readRegistry: async () => ({ generation: 'fixture', revision: 1, agents: registry }),
+      verify: async (request) => ({ request, authorized: true, configuration: 'fixture' }) } });
+  const opened = await inbox.broadcast?.open({ id: '11111111-1111-4111-8111-111111111111', actor: { kind: 'local-user' },
+    proposal: { purpose: 'information', deadline: NOW + 60_000, text: 'fixture' } });
+  assert.equal(opened?.error ?? null, null);
+
+  const paths = inboxPaths(p.stateDir);
+  const bytes = async (dir) => Object.fromEntries(await Promise.all((await fs.readdir(dir)).sort().map(async (name) => [name, await fs.readFile(join(dir, name), 'utf8')])));
+  const before = await bytes(paths.entriesDir), seq = await fs.readFile(paths.seqPath, 'utf8');
+  ({ store } = await loadStore(p.stateDir, { now: NOW + 4 }));
+  const loaded = store.all();
+  assert.deepEqual(loaded.map((e) => e.kind === 'hold' ? `hold:${e.purpose}` : e.kind).sort(),
+    ['addressed-notice', 'addressed-notice', 'hold:information', 'hold:quiet-host', 'question', 'question']);
+  // Loading rewrites nothing.
+  assert.deepEqual(await bytes(paths.entriesDir), before);
+  // Writing every loaded entry the way put does reproduces the original bytes, and a fresh load sees the same entries.
+  const copy = await tempState(t), out = inboxPaths(copy.stateDir);
+  await loadStore(copy.stateDir, { now: NOW + 4 });
+  await writeDurable(out.seqPath, seq);
+  for (const e of loaded) await writeDurable(join(out.entriesDir, `${e.id}.json`), `${JSON.stringify(e)}\n`);
+  assert.deepEqual(await bytes(out.entriesDir), before);
+  const { store: reloaded, rejected } = await loadStore(copy.stateDir, { now: NOW + 4 });
+  assert.deepEqual(rejected, []);
+  assert.deepEqual(reloaded.all(), loaded);
+  assert.deepEqual(reloaded.pendingNotices(spent.recipient, 'turn-end').map((e) => e.id), [spent.n.id]);
+  assert.deepEqual(reloaded.pendingNotices(spent.recipient, 'mid-turn'), []);
+});

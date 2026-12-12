@@ -4304,13 +4304,13 @@ args = [{ name = "id", value = "string", required = true }]
 
 [[cli.relay.commands]]
 path = ["addressed"]
-summary = "Exchange questions with a bound agent session"
+summary = "Exchange questions and notices with a bound agent session"
 output = "none"
 
 [[cli.relay.commands]]
 path = ["addressed", "submit"]
 output = "json"
-summary = "Send a question to an exact agent session"
+summary = "Send a question or notice to an exact agent session"
 options = [{ names = ["--file"], value = "path", required = true }]
 
 [[cli.relay.commands]]
@@ -4322,19 +4322,19 @@ options = [{ names = ["--file"], value = "path", required = true }]
 [[cli.relay.commands]]
 path = ["addressed", "get"]
 output = "json"
-summary = "Read the recipient question"
+summary = "Read a question or notice as its recipient"
 args = [{ name = "id", value = "string", required = true }]
 
 [[cli.relay.commands]]
 path = ["addressed", "status"]
 output = "json"
-summary = "Inspect delivery and collection"
+summary = "Inspect delivery, receipt and collection as the sender"
 args = [{ name = "id", value = "string", required = true }]
 
 [[cli.relay.commands]]
 path = ["addressed", "withdraw"]
 output = "json"
-summary = "Withdraw a pending question"
+summary = "Withdraw a pending question or notice"
 args = [{ name = "id", value = "string", required = true }]
 
 [[cli.relay.commands]]
@@ -4346,27 +4346,27 @@ args = [{ name = "id", value = "string", required = true }]
 [[cli.relay.commands]]
 path = ["addressed", "receive"]
 output = "json"
-summary = "Acknowledge a question and its revision"
+summary = "Acknowledge a notice, or a question and its revision"
 args = [{ name = "id", value = "string", required = true }]
 options = [{ names = ["--revision"], value = "string" }]
 
 [[cli.relay.commands]]
 path = ["addressed", "list"]
 output = "json"
-summary = "List the recipient questions"
+summary = "List the recipient questions and notices"
 verb = "list"
 options = [{ shared = "since", role = "bound", value = "int", repeatable = false, exception = "Inbox cursor is a durable sequence number" }]
 
 [[cli.relay.commands]]
 path = ["addressed", "watch"]
-summary = "Watch the recipient question stream"
+summary = "Watch the recipient question and notice stream"
 protocol = "relay socket: newline-delimited addressed entry stream"
 options = [{ shared = "since", role = "bound", value = "int", repeatable = false, exception = "Inbox cursor is a durable sequence number" }]
 
 [[cli.relay.commands]]
 path = ["addressed", "recover"]
 output = "json"
-summary = "Recover an addressed question from a local terminal"
+summary = "Recover an addressed question or notice from a local terminal"
 args = [{ name = "verb", value = "enum", values = ["status", "withdraw", "take"], required = true }, { name = "id", value = "string", required = true }]
 
 [[cli.relay.commands]]

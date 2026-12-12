@@ -404,14 +404,78 @@ relay keeps Node `>=22`. Only the agy path dynamically imports `node:sqlite`; Co
 - `privateFields` (optional on guards and observers; rejected on notices) lists `{ nativeEvent, fields }` entries: each native event at most once and one this subscriber selects, each field an exact private key applicable to that event on at least one harness the subscriber selects. There is no wildcard. An observer omitting `privateFields` or declaring `[]` receives `private: {}`. A guard omitting `privateFields` receives every applicable private field (and retains the `before-tool` whole-`toolInput` validity gate); a guard declaring `privateFields: []` receives `private: {}` on every matched event, and a guard declaring entries receives a closed allowlist across its matched events (`private: {}` for unlisted matched events, omitting keys applicable only to other harnesses on multi-harness guards).
 - `argv[0]` is a command basename (no `/`, not `.` or `..`) found through `searchPath` ([api.md](api.md#subscriber-commands)); later arguments are passed literally, without a shell. `timeoutMs` is an integer in `1..60000`. There is no detach option.
 
-`purpose: "addressed-delivery"` identifies one optional Claude Code Stop guard.
-It selects exactly `harnesses: ["claude-code"]`, `kinds: ["turn-end"]` and
+`purpose: "addressed-delivery"` identifies an optional presenter guard. The
+question presenter is one Claude Code Stop guard. It selects exactly
+`harnesses: ["claude-code"]`, `kinds: ["turn-end"]` and
 `nativeEvents: ["Stop"]`, with `role: "guard"` and
-`argv: ["relay", "addressed", "stop"]`. Place it after every matching mandatory
+`argv: ["relay", "addressed", "stop"]`. Notice presenters follow the
+[addressed notice routes](#addressed-notice-routes). Place it after every matching mandatory
 guard. A separate mixed-delivery candidate appends `"--include-broadcasts"`
 to that argv. It uses the same optional guard behavior and requires its own
 qualification for the pinned configuration. The search-path and executable
 rules apply to both invocations.
+
+### Addressed notice routes
+
+Addressed notices ([questions.md](questions.md#addressed-notices)) reach a
+session only through the rows of one route table (`src/routes/notice-routes.js`).
+Subscriber validation, dispatch gating, the route names recorded in notice
+slots and sender status all read it. Every row is a guard with
+`purpose: "addressed-delivery"` for interactive sessions:
+
+| Harness | Native event | Boundary | `argv` | Reply | Status |
+| --- | --- | --- | --- | --- | --- |
+| Claude Code | `Stop` | turn-end | `relay addressed stop --include-notices` (may add `--include-broadcasts`) | Stop continuation reason | `route unconfirmed` |
+| Claude Code | `PreToolUse` | mid-turn | `relay addressed context` | additional context | `route unconfirmed` |
+| Codex | `PreToolUse` | mid-turn | `relay addressed context` | additional context | `route unconfirmed` |
+
+A presenter selects exactly one harness, one native event and the kind that
+event carries, with no `tools` filter. A mid-turn presenter also declares
+`privateFields: []`. Each harness boundary takes at most one presenter, and
+the Stop presenter must be the last matching Stop guard. The pointer carries
+only notice IDs and encoded sender identities. It tells the session to read
+each notice with `relay addressed get ID`, treat it as an agent message, and
+acknowledge it with `relay addressed receive ID`.
+
+Presenters run after every mandatory guard and never change a mandatory
+outcome. After a mandatory denial or failure no presenter launches and no
+slot is spent. Presenter context goes in a separate lowest-priority list. If
+it would push the combined context past `CONTEXT_LIMIT`, it is dropped whole
+with `ADDRESSED_CONTEXT_DROPPED: <name> <event>`. A mid-turn presenter never
+refuses a tool call or changes its input. A `deny` from it is recorded as
+`ADDRESSED_DELIVERY_FAILED: <name> <event> INVALID_REPLY`, and the tool call
+proceeds. A presenter that does not fit the remaining budget records
+`ADDRESSED_DELIVERY_FAILED: <name> <event> DEADLINE_EXCEEDED`. A presenter
+that cannot confirm the service or its binding allows silently with
+`ADDRESSED_LOOKUP_FAILED: <code>` on stderr.
+
+Before spawning a mid-turn presenter, dispatch asks the service in process
+(`agent.pending`) whether this exact binding has a notice whose push slot is
+unused. The lookup may spend only the budget the presenter's own run, startup
+and cleanup leave, and never more than 100 ms, the warm serial p95 bound over
+the baseline in [Route qualification](#route-qualification). An empty, unavailable or slower
+answer spawns nothing and records
+`ADDRESSED_DELIVERY_SKIPPED: <event> <empty|unavailable|deadline>`. The notice
+keeps its slots for the next tool call or the turn end. The Stop presenter is
+never gated by this lookup.
+
+A `PreToolUse` pointer reaches the model only after that tool call has run,
+one call later than a post-tool binding would show it. A session that makes
+no further tool call sees the pointer at Stop.
+
+No row is qualified, so status reports at most `route unconfirmed`. Codex
+recipients also report `blocked wait unsupported; turn-end unsupported`, and
+other harnesses report `unsupported`. The remaining gaps and their owners:
+
+| Gap | Owner |
+| --- | --- |
+| Qualification records for the three rows, and installation identity so status can report `waiting for boundary` | relay-6ec765 |
+| Post-tool binding (`PostToolUse` or `PostToolBatch`) once its transport meets the latency bound | relay-b24284 |
+| Codex turn-end fallback | relay-d79534 |
+| Serve-initiated busy routes for sessions blocked in a tool call or native wait (the blocked-wait incident, not solved here) | relay-a8d664 |
+| pi extension route | relay-c7067b |
+| agy Stop continuation and `PreInvocation` presenter decision | relay-1dc401 |
+| Live store backup, admission flip and subscriber install | hq-4a5665 |
 
 ### Budget
 
