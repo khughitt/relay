@@ -3875,12 +3875,11 @@
                 ]
               },
               "decode": {
-                "status": "unknown",
-                "at": "2026-12-12T09:10:30.153Z",
+                "status": "passed",
+                "at": "2026-12-12T10:37:15Z",
                 "evidence": [
-                  "contract probe codex-0.177.3-print-20261212T090819Z (relay a45d8e460668, codex 0.177.3 print): no timed input for SubagentStart was compared (the manifest set names none)"
-                ],
-                "owner": "relay-2da1aa"
+                  "decode.mjs --live at relay 37c53ae6c60a against scripts/hook-qualification/codex-decode-inputs.json (relay-2da1aa), over the selection-routes payloads of contract probe codex-0.177.3-print-20261212T100411Z (codex 0.177.3 print): SubagentStart: case all (1 payloads) decoded with no field or entry shape the timed input lacks"
+                ]
               },
               "nativeReply": {
                 "status": "passed",
@@ -3927,12 +3926,11 @@
                 ]
               },
               "decode": {
-                "status": "unknown",
-                "at": "2026-12-12T09:10:30.153Z",
+                "status": "passed",
+                "at": "2026-12-12T10:37:15Z",
                 "evidence": [
-                  "contract probe codex-0.177.3-print-20261212T090819Z (relay a45d8e460668, codex 0.177.3 print): no timed input for UserPromptSubmit was compared (the manifest set names none)"
-                ],
-                "owner": "relay-2da1aa"
+                  "decode.mjs --live at relay 37c53ae6c60a against scripts/hook-qualification/codex-decode-inputs.json (relay-2da1aa), over the selection-routes payloads of contract probe codex-0.177.3-print-20261212T100411Z (codex 0.177.3 print): UserPromptSubmit: case all (3 payloads) decoded with no field or entry shape the timed input lacks"
+                ]
               },
               "nativeReply": {
                 "status": "passed",
@@ -3981,12 +3979,11 @@
                 ]
               },
               "decode": {
-                "status": "unknown",
-                "at": "2026-12-12T09:10:30.153Z",
+                "status": "passed",
+                "at": "2026-12-12T10:37:15Z",
                 "evidence": [
-                  "contract probe codex-0.177.3-print-20261212T090819Z (relay a45d8e460668, codex 0.177.3 print): no timed input for UserPromptSubmit was compared (the manifest set names none)"
-                ],
-                "owner": "relay-2da1aa"
+                  "decode.mjs --live at relay 37c53ae6c60a against scripts/hook-qualification/codex-decode-inputs.json (relay-2da1aa), over the selection-routes payloads of contract probe codex-0.177.3-print-20261212T100411Z (codex 0.177.3 print): UserPromptSubmit: case all (3 payloads) decoded with no field or entry shape the timed input lacks"
+                ]
               },
               "nativeReply": {
                 "status": "passed",
@@ -4033,12 +4030,11 @@
                 ]
               },
               "decode": {
-                "status": "unknown",
-                "at": "2026-12-12T09:10:30.153Z",
+                "status": "passed",
+                "at": "2026-12-12T10:37:15Z",
                 "evidence": [
-                  "contract probe codex-0.177.3-print-20261212T090819Z (relay a45d8e460668, codex 0.177.3 print): no timed input for UserPromptSubmit was compared (the manifest set names none)"
-                ],
-                "owner": "relay-2da1aa"
+                  "decode.mjs --live at relay 37c53ae6c60a against scripts/hook-qualification/codex-decode-inputs.json (relay-2da1aa), over the selection-routes payloads of contract probe codex-0.177.3-print-20261212T100411Z (codex 0.177.3 print): UserPromptSubmit: case all (3 payloads) decoded with no field or entry shape the timed input lacks"
+                ]
               },
               "nativeReply": {
                 "status": "passed",
@@ -4085,12 +4081,11 @@
                 ]
               },
               "decode": {
-                "status": "unknown",
-                "at": "2026-12-12T09:10:30.153Z",
+                "status": "passed",
+                "at": "2026-12-12T10:37:15Z",
                 "evidence": [
-                  "contract probe codex-0.177.3-print-20261212T090819Z (relay a45d8e460668, codex 0.177.3 print): no timed input for PreToolUse was compared (the manifest set names none)"
-                ],
-                "owner": "relay-2da1aa"
+                  "decode.mjs --live at relay 37c53ae6c60a against scripts/hook-qualification/codex-decode-inputs.json (relay-2da1aa), over the selection-routes payloads of contract probe codex-0.177.3-print-20261212T100411Z (codex 0.177.3 print): PreToolUse: case all (3 payloads) decoded with no field or entry shape the timed input lacks"
+                ]
               },
               "nativeReply": {
                 "status": "passed",
@@ -4139,12 +4134,11 @@
                 ]
               },
               "decode": {
-                "status": "unknown",
-                "at": "2026-12-12T09:10:30.153Z",
+                "status": "passed",
+                "at": "2026-12-12T10:37:15Z",
                 "evidence": [
-                  "contract probe codex-0.177.3-print-20261212T090819Z (relay a45d8e460668, codex 0.177.3 print): no timed input for PreToolUse was compared (the manifest set names none)"
-                ],
-                "owner": "relay-2da1aa"
+                  "decode.mjs --live at relay 37c53ae6c60a against scripts/hook-qualification/codex-decode-inputs.json (relay-2da1aa), over the selection-routes payloads of contract probe codex-0.177.3-print-20261212T100411Z (codex 0.177.3 print): PreToolUse: case all (3 payloads) decoded with no field or entry shape the timed input lacks"
+                ]
               },
               "nativeReply": {
                 "status": "passed",
@@ -4191,12 +4185,11 @@
                 ]
               },
               "decode": {
-                "status": "unknown",
-                "at": "2026-12-12T09:10:30.153Z",
+                "status": "passed",
+                "at": "2026-12-12T10:37:15Z",
                 "evidence": [
-                  "contract probe codex-0.177.3-print-20261212T090819Z (relay a45d8e460668, codex 0.177.3 print): no timed input for PermissionRequest was compared (the manifest set names none)"
-                ],
-                "owner": "relay-2da1aa"
+                  "decode.mjs --live at relay 37c53ae6c60a against scripts/hook-qualification/codex-decode-inputs.json (relay-2da1aa), over the selection-routes payloads of contract probe codex-0.177.3-print-20261212T100411Z (codex 0.177.3 print): PermissionRequest: case all (1 payloads) decoded with no field or entry shape the timed input lacks"
+                ]
               },
               "nativeReply": {
                 "status": "passed",
@@ -4243,12 +4236,11 @@
                 ]
               },
               "decode": {
-                "status": "unknown",
-                "at": "2026-12-12T09:10:30.153Z",
+                "status": "passed",
+                "at": "2026-12-12T10:37:15Z",
                 "evidence": [
-                  "contract probe codex-0.177.3-print-20261212T090819Z (relay a45d8e460668, codex 0.177.3 print): no timed input for Stop was compared (the manifest set names none)"
-                ],
-                "owner": "relay-2da1aa"
+                  "decode.mjs --live at relay 37c53ae6c60a against scripts/hook-qualification/codex-decode-inputs.json (relay-2da1aa), over the selection-routes payloads of contract probe codex-0.177.3-print-20261212T100411Z (codex 0.177.3 print): Stop: case all (2 payloads) decoded with no field or entry shape the timed input lacks"
+                ]
               },
               "nativeReply": {
                 "status": "passed",
@@ -4297,12 +4289,11 @@
                 ]
               },
               "decode": {
-                "status": "unknown",
-                "at": "2026-12-12T09:10:30.153Z",
+                "status": "passed",
+                "at": "2026-12-12T10:37:15Z",
                 "evidence": [
-                  "contract probe codex-0.177.3-print-20261212T090819Z (relay a45d8e460668, codex 0.177.3 print): no timed input for Stop was compared (the manifest set names none)"
-                ],
-                "owner": "relay-2da1aa"
+                  "decode.mjs --live at relay 37c53ae6c60a against scripts/hook-qualification/codex-decode-inputs.json (relay-2da1aa), over the selection-routes payloads of contract probe codex-0.177.3-print-20261212T100411Z (codex 0.177.3 print): Stop: case all (2 payloads) decoded with no field or entry shape the timed input lacks"
+                ]
               },
               "nativeReply": {
                 "status": "passed",
@@ -4351,12 +4342,11 @@
                 ]
               },
               "decode": {
-                "status": "unknown",
-                "at": "2026-12-12T09:10:30.153Z",
+                "status": "passed",
+                "at": "2026-12-12T10:37:15Z",
                 "evidence": [
-                  "contract probe codex-0.177.3-print-20261212T090819Z (relay a45d8e460668, codex 0.177.3 print): no timed input for SubagentStop was compared (the manifest set names none)"
-                ],
-                "owner": "relay-2da1aa"
+                  "decode.mjs --live at relay 37c53ae6c60a against scripts/hook-qualification/codex-decode-inputs.json (relay-2da1aa), over the selection-routes payloads of contract probe codex-0.177.3-print-20261212T100411Z (codex 0.177.3 print): SubagentStop: case all (1 payloads) decoded with no field or entry shape the timed input lacks"
+                ]
               },
               "nativeReply": {
                 "status": "passed",
@@ -4405,12 +4395,11 @@
                 ]
               },
               "decode": {
-                "status": "unknown",
-                "at": "2026-12-12T09:10:30.153Z",
+                "status": "passed",
+                "at": "2026-12-12T10:37:15Z",
                 "evidence": [
-                  "contract probe codex-0.177.3-print-20261212T090819Z (relay a45d8e460668, codex 0.177.3 print): no timed input for SubagentStop was compared (the manifest set names none)"
-                ],
-                "owner": "relay-2da1aa"
+                  "decode.mjs --live at relay 37c53ae6c60a against scripts/hook-qualification/codex-decode-inputs.json (relay-2da1aa), over the selection-routes payloads of contract probe codex-0.177.3-print-20261212T100411Z (codex 0.177.3 print): SubagentStop: case all (1 payloads) decoded with no field or entry shape the timed input lacks"
+                ]
               },
               "nativeReply": {
                 "status": "passed",
@@ -4459,12 +4448,11 @@
                 ]
               },
               "decode": {
-                "status": "unknown",
-                "at": "2026-12-12T09:10:30.153Z",
+                "status": "passed",
+                "at": "2026-12-12T10:37:15Z",
                 "evidence": [
-                  "contract probe codex-0.177.3-print-20261212T090819Z (relay a45d8e460668, codex 0.177.3 print): no timed input for SessionEnd was compared (the manifest set names none)"
-                ],
-                "owner": "relay-2da1aa"
+                  "decode.mjs --live at relay 37c53ae6c60a against scripts/hook-qualification/codex-decode-inputs.json (relay-2da1aa), over the selection-routes payloads of contract probe codex-0.177.3-print-20261212T100411Z (codex 0.177.3 print): SessionEnd: case all (1 payloads) decoded with no field or entry shape the timed input lacks"
+                ]
               },
               "nativeReply": {
                 "status": "passed",
@@ -4621,12 +4609,11 @@
                 ]
               },
               "decode": {
-                "status": "unknown",
-                "at": "2026-12-12T02:44:29.622Z",
+                "status": "passed",
+                "at": "2026-12-12T10:37:15Z",
                 "evidence": [
-                  "contract probe codex-0.177.1-interactive-20261212T024236Z (relay 3487fbfbc36a, codex 0.177.1 interactive): no timed input for SubagentStart was compared (the manifest set names none)"
-                ],
-                "owner": "relay-2da1aa"
+                  "decode.mjs --live at relay 37c53ae6c60a against scripts/hook-qualification/codex-decode-inputs.json (relay-2da1aa), over the selection-routes payloads of contract probe codex-0.177.1-interactive-20261212T024236Z (codex 0.177.1 interactive): SubagentStart: case all (1 payloads) decoded with no field or entry shape the timed input lacks"
+                ]
               },
               "nativeReply": {
                 "status": "passed",
@@ -4673,12 +4660,11 @@
                 ]
               },
               "decode": {
-                "status": "unknown",
-                "at": "2026-12-12T02:44:29.622Z",
+                "status": "passed",
+                "at": "2026-12-12T10:37:15Z",
                 "evidence": [
-                  "contract probe codex-0.177.1-interactive-20261212T024236Z (relay 3487fbfbc36a, codex 0.177.1 interactive): no timed input for UserPromptSubmit was compared (the manifest set names none)"
-                ],
-                "owner": "relay-2da1aa"
+                  "decode.mjs --live at relay 37c53ae6c60a against scripts/hook-qualification/codex-decode-inputs.json (relay-2da1aa), over the selection-routes payloads of contract probe codex-0.177.1-interactive-20261212T024236Z (codex 0.177.1 interactive): UserPromptSubmit: case all (3 payloads) decoded with no field or entry shape the timed input lacks"
+                ]
               },
               "nativeReply": {
                 "status": "passed",
@@ -4727,12 +4713,11 @@
                 ]
               },
               "decode": {
-                "status": "unknown",
-                "at": "2026-12-12T02:44:29.622Z",
+                "status": "passed",
+                "at": "2026-12-12T10:37:15Z",
                 "evidence": [
-                  "contract probe codex-0.177.1-interactive-20261212T024236Z (relay 3487fbfbc36a, codex 0.177.1 interactive): no timed input for UserPromptSubmit was compared (the manifest set names none)"
-                ],
-                "owner": "relay-2da1aa"
+                  "decode.mjs --live at relay 37c53ae6c60a against scripts/hook-qualification/codex-decode-inputs.json (relay-2da1aa), over the selection-routes payloads of contract probe codex-0.177.1-interactive-20261212T024236Z (codex 0.177.1 interactive): UserPromptSubmit: case all (3 payloads) decoded with no field or entry shape the timed input lacks"
+                ]
               },
               "nativeReply": {
                 "status": "passed",
@@ -4779,12 +4764,11 @@
                 ]
               },
               "decode": {
-                "status": "unknown",
-                "at": "2026-12-12T02:44:29.622Z",
+                "status": "passed",
+                "at": "2026-12-12T10:37:15Z",
                 "evidence": [
-                  "contract probe codex-0.177.1-interactive-20261212T024236Z (relay 3487fbfbc36a, codex 0.177.1 interactive): no timed input for UserPromptSubmit was compared (the manifest set names none)"
-                ],
-                "owner": "relay-2da1aa"
+                  "decode.mjs --live at relay 37c53ae6c60a against scripts/hook-qualification/codex-decode-inputs.json (relay-2da1aa), over the selection-routes payloads of contract probe codex-0.177.1-interactive-20261212T024236Z (codex 0.177.1 interactive): UserPromptSubmit: case all (3 payloads) decoded with no field or entry shape the timed input lacks"
+                ]
               },
               "nativeReply": {
                 "status": "passed",
@@ -4831,12 +4815,11 @@
                 ]
               },
               "decode": {
-                "status": "unknown",
-                "at": "2026-12-12T02:44:29.622Z",
+                "status": "passed",
+                "at": "2026-12-12T10:37:15Z",
                 "evidence": [
-                  "contract probe codex-0.177.1-interactive-20261212T024236Z (relay 3487fbfbc36a, codex 0.177.1 interactive): no timed input for PreToolUse was compared (the manifest set names none)"
-                ],
-                "owner": "relay-2da1aa"
+                  "decode.mjs --live at relay 37c53ae6c60a against scripts/hook-qualification/codex-decode-inputs.json (relay-2da1aa), over the selection-routes payloads of contract probe codex-0.177.1-interactive-20261212T024236Z (codex 0.177.1 interactive): PreToolUse: case all (2 payloads) decoded with no field or entry shape the timed input lacks"
+                ]
               },
               "nativeReply": {
                 "status": "passed",
@@ -4885,12 +4868,11 @@
                 ]
               },
               "decode": {
-                "status": "unknown",
-                "at": "2026-12-12T02:44:29.622Z",
+                "status": "passed",
+                "at": "2026-12-12T10:37:15Z",
                 "evidence": [
-                  "contract probe codex-0.177.1-interactive-20261212T024236Z (relay 3487fbfbc36a, codex 0.177.1 interactive): no timed input for PreToolUse was compared (the manifest set names none)"
-                ],
-                "owner": "relay-2da1aa"
+                  "decode.mjs --live at relay 37c53ae6c60a against scripts/hook-qualification/codex-decode-inputs.json (relay-2da1aa), over the selection-routes payloads of contract probe codex-0.177.1-interactive-20261212T024236Z (codex 0.177.1 interactive): PreToolUse: case all (2 payloads) decoded with no field or entry shape the timed input lacks"
+                ]
               },
               "nativeReply": {
                 "status": "passed",
@@ -4937,12 +4919,11 @@
                 ]
               },
               "decode": {
-                "status": "unknown",
-                "at": "2026-12-12T02:44:29.622Z",
+                "status": "passed",
+                "at": "2026-12-12T10:37:15Z",
                 "evidence": [
-                  "contract probe codex-0.177.1-interactive-20261212T024236Z (relay 3487fbfbc36a, codex 0.177.1 interactive): no timed input for PermissionRequest was compared (the manifest set names none)"
-                ],
-                "owner": "relay-2da1aa"
+                  "decode.mjs --live at relay 37c53ae6c60a against scripts/hook-qualification/codex-decode-inputs.json (relay-2da1aa), over the selection-routes payloads of contract probe codex-0.177.1-interactive-20261212T024236Z (codex 0.177.1 interactive): PermissionRequest: case all (1 payloads) decoded with no field or entry shape the timed input lacks"
+                ]
               },
               "nativeReply": {
                 "status": "passed",
@@ -4989,12 +4970,11 @@
                 ]
               },
               "decode": {
-                "status": "unknown",
-                "at": "2026-12-12T02:44:29.622Z",
+                "status": "passed",
+                "at": "2026-12-12T10:37:15Z",
                 "evidence": [
-                  "contract probe codex-0.177.1-interactive-20261212T024236Z (relay 3487fbfbc36a, codex 0.177.1 interactive): no timed input for Stop was compared (the manifest set names none)"
-                ],
-                "owner": "relay-2da1aa"
+                  "decode.mjs --live at relay 37c53ae6c60a against scripts/hook-qualification/codex-decode-inputs.json (relay-2da1aa), over the selection-routes payloads of contract probe codex-0.177.1-interactive-20261212T024236Z (codex 0.177.1 interactive): Stop: case all (2 payloads) decoded with no field or entry shape the timed input lacks"
+                ]
               },
               "nativeReply": {
                 "status": "passed",
@@ -5043,12 +5023,11 @@
                 ]
               },
               "decode": {
-                "status": "unknown",
-                "at": "2026-12-12T02:44:29.622Z",
+                "status": "passed",
+                "at": "2026-12-12T10:37:15Z",
                 "evidence": [
-                  "contract probe codex-0.177.1-interactive-20261212T024236Z (relay 3487fbfbc36a, codex 0.177.1 interactive): no timed input for Stop was compared (the manifest set names none)"
-                ],
-                "owner": "relay-2da1aa"
+                  "decode.mjs --live at relay 37c53ae6c60a against scripts/hook-qualification/codex-decode-inputs.json (relay-2da1aa), over the selection-routes payloads of contract probe codex-0.177.1-interactive-20261212T024236Z (codex 0.177.1 interactive): Stop: case all (2 payloads) decoded with no field or entry shape the timed input lacks"
+                ]
               },
               "nativeReply": {
                 "status": "passed",
@@ -5097,12 +5076,11 @@
                 ]
               },
               "decode": {
-                "status": "unknown",
-                "at": "2026-12-12T02:44:29.622Z",
+                "status": "passed",
+                "at": "2026-12-12T10:37:15Z",
                 "evidence": [
-                  "contract probe codex-0.177.1-interactive-20261212T024236Z (relay 3487fbfbc36a, codex 0.177.1 interactive): no timed input for SubagentStop was compared (the manifest set names none)"
-                ],
-                "owner": "relay-2da1aa"
+                  "decode.mjs --live at relay 37c53ae6c60a against scripts/hook-qualification/codex-decode-inputs.json (relay-2da1aa), over the selection-routes payloads of contract probe codex-0.177.1-interactive-20261212T024236Z (codex 0.177.1 interactive): SubagentStop: case all (1 payloads) decoded with no field or entry shape the timed input lacks"
+                ]
               },
               "nativeReply": {
                 "status": "passed",
@@ -5151,12 +5129,11 @@
                 ]
               },
               "decode": {
-                "status": "unknown",
-                "at": "2026-12-12T02:44:29.622Z",
+                "status": "passed",
+                "at": "2026-12-12T10:37:15Z",
                 "evidence": [
-                  "contract probe codex-0.177.1-interactive-20261212T024236Z (relay 3487fbfbc36a, codex 0.177.1 interactive): no timed input for SubagentStop was compared (the manifest set names none)"
-                ],
-                "owner": "relay-2da1aa"
+                  "decode.mjs --live at relay 37c53ae6c60a against scripts/hook-qualification/codex-decode-inputs.json (relay-2da1aa), over the selection-routes payloads of contract probe codex-0.177.1-interactive-20261212T024236Z (codex 0.177.1 interactive): SubagentStop: case all (1 payloads) decoded with no field or entry shape the timed input lacks"
+                ]
               },
               "nativeReply": {
                 "status": "passed",
@@ -5205,12 +5182,11 @@
                 ]
               },
               "decode": {
-                "status": "unknown",
-                "at": "2026-12-12T02:44:29.622Z",
+                "status": "passed",
+                "at": "2026-12-12T10:37:15Z",
                 "evidence": [
-                  "contract probe codex-0.177.1-interactive-20261212T024236Z (relay 3487fbfbc36a, codex 0.177.1 interactive): no timed input for SessionEnd was compared (the manifest set names none)"
-                ],
-                "owner": "relay-2da1aa"
+                  "decode.mjs --live at relay 37c53ae6c60a against scripts/hook-qualification/codex-decode-inputs.json (relay-2da1aa), over the selection-routes payloads of contract probe codex-0.177.1-interactive-20261212T024236Z (codex 0.177.1 interactive): SessionEnd: case all (1 payloads) decoded with no field or entry shape the timed input lacks"
+                ]
               },
               "nativeReply": {
                 "status": "passed",
