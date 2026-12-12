@@ -668,3 +668,64 @@ process.exit(argv.includes('--resume') ? 1 : 0);
   await assert.rejects(runProbe({ harness: 'claude-code', probe: 'schedule', output: join(path, 'schedule'), mode: 'print', harnessBin: fake, network: () => ['lo'] }),
     /the claude-code schedule probe has no print-mode program/);
 });
+
+test('in print mode the Codex reply program waits on the spawned child before ending the parent turn', async () => {
+  // Break caught: codex exec ends the process when the parent turn ends, so a child the parent never waited on
+  // is killed before SubagentStop fires; the interactive TUI keeps running, so it must not wait.
+  const { router } = await load('codex.mjs');
+  const text = (events) => events.find((event) => event.item?.type === 'message')?.item.content[0].text;
+  const callOf = (events) => events.find((event) => event.item?.type === 'function_call')?.item;
+  const tools = [{ name: 'spawn_agent', namespace: 'multi_agent_v1' }, { name: 'wait_agent', namespace: 'multi_agent_v1' }];
+  const spawned = { callId: 'spawn-m1', output: JSON.stringify({ agent_id: 'agent-7', nickname: 'Gibbs' }) };
+  const request = (outputs) => ({ toolNames: tools, functionCallOutputs: outputs, userTexts: ['probe child m1: spawn a child'] });
+  const print = router({ marker: 'm1', mode: 'print' }, {});
+  assert.equal(callOf(print(request([]), {})).name, 'spawn_agent');
+  const wait = callOf(print(request([spawned]), {}));
+  assert.deepEqual([wait.name, wait.namespace, JSON.parse(wait.arguments)], ['wait_agent', 'multi_agent_v1', { targets: ['agent-7'], timeout_ms: 120000 }]);
+  assert.equal(text(print(request([spawned, { callId: 'wait-m1', output: '{}' }]), {})), 'parent spawn done');
+  const interactive = router({ marker: 'm1', mode: 'interactive' }, {});
+  assert.equal(text(interactive(request([spawned]), {})), 'parent spawn done');
+});
+
+test('in print mode the Codex reply program asks for an escalated command before the allowed one', async () => {
+  // Break caught: codex exec rejects every approval request, so an escalated allow command never runs; the
+  // print programs elicit PermissionRequest with a separate escalated command and run the allowed one unescalated.
+  const { router } = await load('codex.mjs');
+  const tools = [{ name: 'exec_command', namespace: null }];
+  const callOf = (events) => events.find((event) => event.item?.type === 'function_call')?.item;
+  const route = router({ marker: 'm1', mode: 'print' }, { ask: 'touch askme.txt', allow: 'touch allowme.txt', deny: 'touch denyme.txt' });
+  const request = (ids) => ({ toolNames: tools, functionCallOutputs: ids.map((callId) => ({ callId, output: 'x' })), userTexts: ['probe one m1: run the allow command'] });
+  assert.deepEqual(JSON.parse(callOf(route(request([]), {})).arguments), { cmd: 'touch askme.txt', sandbox_permissions: 'require_escalated', justification: 'probe' });
+  assert.deepEqual(JSON.parse(callOf(route(request(['ask-m1']), {})).arguments), { cmd: 'touch allowme.txt' });
+  assert.deepEqual(JSON.parse(callOf(route(request(['ask-m1', 'allow-m1']), {})).arguments), { cmd: 'touch denyme.txt' });
+});
+
+test('a Codex print-mode probe runs codex exec turns, resuming the first turn\'s thread, and records the mode', async (t) => {
+  // Break caught: the contract probe's Codex print column needs delivery, stop-retry and outer-failure runs without a terminal.
+  const path = scratch(t), fake = join(path, 'fake-codex.mjs');
+  writeFileSync(fake, `#!/usr/bin/env node
+import { appendFileSync } from 'node:fs';
+import { join } from 'node:path';
+const argv = process.argv.slice(2);
+if (argv.includes('--version')) { console.log('codex-cli 0.177.3'); process.exit(0); }
+appendFileSync(join(process.env.HOME, 'argv.log'), JSON.stringify(argv) + '\\n');
+console.log(JSON.stringify({ type: 'thread.started', thread_id: 'fake-thread' }));
+process.exit(argv.at(-1).startsWith('blockme') ? 1 : 0);
+`, { mode: 0o755 });
+  const { runProbe } = await load('cli.mjs');
+  const { PROBES } = await load('codex.mjs');
+  assert.deepEqual(Object.keys(PROBES).filter((name) => PROBES[name].print), ['delivery', 'stop-retry', 'outer-timeout', 'outer-kill']);
+  const output = join(path, 'run');
+  const verdict = await runProbe({ harness: 'codex', probe: 'delivery', output, mode: 'print', harnessBin: fake, network: () => ['lo'] });
+  const record = JSON.parse(readFileSync(join(output, 'probe.json'), 'utf8'));
+  assert.equal(record.sessionMode, 'print');
+  assert.equal(record.version, '0.177.3');
+  const turns = readFileSync(join(output, 'home', 'argv.log'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  const flags = ['--json', '--dangerously-bypass-hook-trust', '--skip-git-repo-check'];
+  assert.deepEqual(turns.map((turn) => turn.slice(0, -1)), [['exec', ...flags], ['exec', 'resume', ...flags, 'fake-thread'], ['exec', 'resume', ...flags, 'fake-thread']]);
+  assert.match(turns[1].at(-1), new RegExp(`^blockme please ${record.marker}$`));
+  assert.match(turns[2].at(-1), new RegExp(`^probe child ${record.marker}: spawn a child$`));
+  assert.equal(verdict.passed, false, 'a harness that fires no hooks delivers nothing');
+  await assert.rejects(runProbe({ harness: 'codex', probe: 'schedule', output: join(path, 'schedule'), mode: 'print', harnessBin: fake, network: () => ['lo'] }),
+    /the codex schedule probe has no print-mode program/);
+});

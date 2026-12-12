@@ -1,10 +1,14 @@
 // @ts-check
-// Codex live probes for cli.mjs: a real interactive TUI session against the scripted local Responses
-// provider (scripts/codex-question/provider.mjs). The private CODEX_HOME holds only the probe's config and
-// hooks.json, and --dangerously-bypass-hook-trust runs those scratch hooks without persisting trust.
+// Codex live probes for cli.mjs: a real session against the scripted local Responses provider
+// (scripts/codex-question/provider.mjs), interactive in a private tmux server, or as `codex exec` turns
+// through the Codex print driver for the probes that define `print`. The private CODEX_HOME holds only the
+// probe's config and hooks.json, and --dangerously-bypass-hook-trust runs those scratch hooks without
+// persisting trust. codex exec rejects every approval request and ends when the parent's turn ends, so
+// print programs elicit PermissionRequest with a separate escalated command (`ask`) and wait on a spawned
+// child (wait_agent) before ending the parent turn.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { delay, harnessPath, shellQuote } from '../live.mjs';
+import { delay, harnessPath, shellQuote, spawnedAgent } from '../live.mjs';
 import { assistantMessage, completed, functionCall, responseCreated, startScriptedProvider } from '../../codex-question/provider.mjs';
 import { probeEnvironment } from '../../codex-question/private-server.mjs';
 
@@ -19,8 +23,10 @@ const quickEnd = { name: 'end-obs', role: 'observer', kinds: ['session-end'], mo
 /**
  * One reply program for parent and child agents, routed by content: a child's input carries CHILD-TASK,
  * the parent's latest user text names the probe step, and a stop refusal's continuation is the newest
- * input item. Each step returns the provider's event list.
- * @param {any} ctx @param {{allow?: string, deny?: string, escalate?: boolean, done?: string}} tool
+ * input item. Each step returns the provider's event list. `ask` is a command requested with escalation
+ * before `allow` (print mode: exec rejects it, so it elicits PermissionRequest without running); in print
+ * mode (`ctx.mode`) the parent waits on its spawned child before answering.
+ * @param {any} ctx @param {{ask?: string, allow?: string, deny?: string, escalate?: boolean, done?: string}} tool
  */
 export function router(ctx, tool) {
   const M = ctx.marker;
@@ -39,10 +45,12 @@ export function router(ctx, tool) {
     if (r.userTexts.some((/** @type {string} */ t) => t.includes(`CHILD-TASK ${M}`))) return say(refused ? 'child second answer' : 'child task done');
     if (last.includes(`probe child ${M}`)) {
       if (!answered(`spawn-${M}`)) return call(`spawn-${M}`, 'spawn_agent', { message: `CHILD-TASK ${M}: reply and stop` });
+      if (ctx.mode === 'print' && !answered(`wait-${M}`)) return call(`wait-${M}`, 'wait_agent', { targets: [spawnedAgent(r, `spawn-${M}`)], timeout_ms: 120000 });
       return say(refused ? 'parent second answer' : 'parent spawn done');
     }
     if (last.includes(`probe stop retry ${M}`)) return say(refused ? 'second answer after the refused stop' : 'first answer');
     if (tool.allow && last.includes(`run the`)) {
+      if (tool.ask && !answered(`ask-${M}`)) return call(`ask-${M}`, 'exec_command', { cmd: tool.ask, sandbox_permissions: 'require_escalated', justification: 'probe' });
       if (!answered(`allow-${M}`)) return call(`allow-${M}`, 'exec_command', { cmd: tool.allow, ...(tool.escalate ? { sandbox_permissions: 'require_escalated', justification: 'probe' } : {}) });
       if (tool.deny && !answered(`deny-${M}`)) return call(`deny-${M}`, 'exec_command', { cmd: tool.deny });
       return say(tool.done ?? 'probe turn done');
@@ -68,6 +76,10 @@ async function child(ctx, done) {
   await ctx.terminal.snapshot('child');
 }
 
+/** @param {any} ctx @param {string} mode */
+const outerExpect = (ctx, mode) => ({ outer: { mode, file: `outer-${ctx.marker}.txt`, maxLifetimeMs: mode === 'timeout' ? 5000 : 3000,
+  events: ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PermissionRequest', 'Stop', 'SubagentStart', 'SubagentStop', 'SessionEnd'] } });
+
 /** @param {string} mode @returns {any} */
 const outer = (mode) => ({
   harnessTimeoutSeconds: mode === 'timeout' ? 3 : undefined,
@@ -80,9 +92,15 @@ const outer = (mode) => ({
     { name: 'hang-obs', role: 'observer', kinds: ['needs-approval', 'child-start', 'child-stop'], mode: ['hang', '30'], timeoutMs: 15000 },
     quickEnd,
   ],
-  router: (/** @type {any} */ ctx) => router(ctx, { allow: `touch outer-${ctx.marker}.txt`, escalate: true, done: 'outer turn done' }),
-  expect: (/** @type {any} */ ctx) => ({ outer: { mode, file: `outer-${ctx.marker}.txt`, maxLifetimeMs: mode === 'timeout' ? 5000 : 3000,
-    events: ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PermissionRequest', 'Stop', 'SubagentStart', 'SubagentStop', 'SessionEnd'] } }),
+  router: (/** @type {any} */ ctx) => router(ctx, ctx.mode === 'print'
+    ? { ask: `touch outer-ask-${ctx.marker}.txt`, allow: `touch outer-${ctx.marker}.txt`, done: 'outer turn done' }
+    : { allow: `touch outer-${ctx.marker}.txt`, escalate: true, done: 'outer turn done' }),
+  expect: (/** @type {any} */ ctx) => outerExpect(ctx, mode),
+  print: {
+    args: [],
+    turns: (/** @type {any} */ ctx) => [{ prompt: `probe outer ${ctx.marker}: run the command` }, { prompt: `probe child ${ctx.marker}: spawn a child`, resume: true }],
+    expect: (/** @type {any} */ ctx) => outerExpect(ctx, mode),
+  },
   async flow(/** @type {any} */ ctx) {
     await ready(ctx);
     await ctx.terminal.submit(`probe outer ${ctx.marker}: run the command`);
@@ -94,6 +112,11 @@ const outer = (mode) => ({
     await exit(ctx);
   },
 });
+
+/** @param {any} ctx */
+const deliveryExpect = (ctx) => ({
+  contexts: [{ label: 'SessionStart', marker: `SS${ctx.marker}`, size: 10000 }, { label: 'UserPromptSubmit', marker: `UPS${ctx.marker}`, size: 10000 }],
+  blocked: { prompt: `blockme please ${ctx.marker}` }, toolAllow: { file: `allowme-${ctx.marker}.txt` }, toolDeny: { word: 'denyme', file: `denyme-${ctx.marker}.txt` }, observed: Object.values(KINDS) });
 
 /** @type {Record<string, any>} */
 export const PROBES = {
@@ -107,10 +130,16 @@ export const PROBES = {
       { name: 'obs', role: 'observer', kinds: Object.values(KINDS).filter((kind) => kind !== 'session-end'), mode: ['observe'] },
       quickEnd,
     ],
-    router: (/** @type {any} */ ctx) => router(ctx, { allow: `touch allowme-${ctx.marker}.txt`, escalate: true, deny: `touch denyme-${ctx.marker}.txt` }),
-    expect: (/** @type {any} */ ctx) => ({
-      contexts: [{ label: 'SessionStart', marker: `SS${ctx.marker}`, size: 10000 }, { label: 'UserPromptSubmit', marker: `UPS${ctx.marker}`, size: 10000 }],
-      blocked: { prompt: `blockme please ${ctx.marker}` }, toolAllow: { file: `allowme-${ctx.marker}.txt` }, toolDeny: { word: 'denyme', file: `denyme-${ctx.marker}.txt` }, observed: Object.values(KINDS) }),
+    router: (/** @type {any} */ ctx) => router(ctx, ctx.mode === 'print'
+      ? { ask: `touch askme-${ctx.marker}.txt`, allow: `touch allowme-${ctx.marker}.txt`, deny: `touch denyme-${ctx.marker}.txt` }
+      : { allow: `touch allowme-${ctx.marker}.txt`, escalate: true, deny: `touch denyme-${ctx.marker}.txt` }),
+    expect: (/** @type {any} */ ctx) => deliveryExpect(ctx),
+    print: {
+      args: [],
+      turns: (/** @type {any} */ ctx) => [{ prompt: `probe one ${ctx.marker}: run the allow command, then the deny command` },
+        { prompt: `blockme please ${ctx.marker}`, resume: true, allowFailure: true }, { prompt: `probe child ${ctx.marker}: spawn a child`, resume: true }],
+      expect: (/** @type {any} */ ctx) => deliveryExpect(ctx),
+    },
     async flow(/** @type {any} */ ctx) {
       await ready(ctx);
       await ctx.terminal.submit(`probe one ${ctx.marker}: run the allow command, then the deny command`);
@@ -152,6 +181,11 @@ export const PROBES = {
     natives: (/** @type {any} */ ctx) => ({ Stop: [{ command: native(ctx, 'Stop') }], SubagentStop: [{ command: native(ctx, 'SubagentStop') }] }),
     router: (/** @type {any} */ ctx) => router(ctx, {}),
     expect: () => ({ retry: [{ event: 'Stop', reason: 'EXECUTABLE_NOT_FOUND', turns: 2 }, { event: 'SubagentStop', reason: 'EXECUTABLE_NOT_FOUND', turns: 1 }] }),
+    print: {
+      args: [],
+      turns: (/** @type {any} */ ctx) => [{ prompt: `probe stop retry ${ctx.marker}` }, { prompt: `probe child ${ctx.marker}: spawn a child`, resume: true }],
+      expect: () => ({ retry: [{ event: 'Stop', reason: 'EXECUTABLE_NOT_FOUND', turns: 2 }, { event: 'SubagentStop', reason: 'EXECUTABLE_NOT_FOUND', turns: 1 }] }),
+    },
     async flow(/** @type {any} */ ctx) {
       await ready(ctx);
       await ctx.terminal.submit(`probe stop retry ${ctx.marker}`);
@@ -211,7 +245,8 @@ export async function prepare(ctx) {
     if (version.code !== 0) throw new Error(`codex --version failed: ${version.stderr}`);
     const command = ['env', '-i', ...Object.entries(env).map(([key, value]) => `${key}=${value}`), executable,
       '--dangerously-bypass-hook-trust', '--no-alt-screen'].map(shellQuote).join(' ');
-    return { version: version.stdout.trim().split(/\s+/).at(-1), command, stop: () => provider.close() };
+    // printArgs: what every `codex exec` turn of a print-mode probe passes before the probe's own arguments.
+    return { version: version.stdout.trim().split(/\s+/).at(-1), command, executable, env, printArgs: [], stop: () => provider.close() };
   } catch (error) {
     await provider.close().catch(() => {});
     throw error;
