@@ -334,7 +334,7 @@ test('the freeze refuses a declared addition the configurations do not bear out'
   const cases = [
     ['absent from the candidate', (f) => declareAddition(f, (list) => list), /the candidate config has no subscriber addressed-delivery/],
     ['followed by a Stop guard', (f) => declareAddition(f, (list) => [...list, ADDRESSED, { ...ADDRESSED, name: 'late', purpose: undefined, nativeEvents: undefined, argv: ['relay-fixture-guard'] }]), /last matching Claude Code Stop guard/],
-    ['not the exact guard', (f) => declareAddition(f, (list) => [...list, { ...ADDRESSED, timeoutMs: 750, argv: ['relay', 'addressed', 'stop', 'now'] }]), /exact Claude Code Stop guard/],
+    ['not the exact guard', (f) => declareAddition(f, (list) => [...list, { ...ADDRESSED, timeoutMs: 750, argv: ['relay', 'addressed', 'stop', 'now'] }]), /purpose addressed-delivery requires a guard matching a notice route/],
     ['already deployed', (f) => {
       declareAddition(f);
       for (const file of [join(f.root, 'installed subscribers.json'), join(f.root, f.deployedName)]) {
