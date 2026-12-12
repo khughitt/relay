@@ -641,11 +641,13 @@ test('codex selection fails drift when a matcher entry fires on a non-matching t
   assert.equal(invoke(dirname(partial), ['verdict', '--harness', 'codex', '--route', 'Stop', '--version', '0.174.0', '--mode', 'interactive', partial]).status, 0);
 });
 
-test('codex selection rejects mismatched harness bindings, print mode and wrong version', (t) => {
+test('codex selection rejects mismatched harness bindings, another session mode and wrong version', (t) => {
+  // Break caught: an interactive run must never stand as print-mode evidence now that Codex print is probed.
   const run = codexRouteRun(t);
   assert.equal(invoke(dirname(run), ['verdict', '--harness', 'codex', '--route', 'Stop', '--version', '0.173.0', '--mode', 'interactive', run]).status, 1);
   const print = invoke(dirname(run), ['verdict', '--harness', 'codex', '--route', 'Stop', '--version', '0.174.0', '--mode', 'print', run]);
-  assert.equal(print.status, 2);
+  assert.equal(print.status, 1);
+  assert.match(print.stdout, /session mode interactive \(expected print\) FAIL/);
   const wrongHarness = invoke(dirname(run), ['verdict', '--harness', 'claude-code', '--route', 'Stop', '--version', '0.174.0', '--mode', 'interactive', run]);
   assert.equal(wrongHarness.status, 1);
   assert.match(wrongHarness.stdout, /harness codex \(expected claude-code\) FAIL/);

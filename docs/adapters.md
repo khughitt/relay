@@ -639,6 +639,20 @@ The committed evidence is one schema-2 record per harness in the repository at `
 | Claude Code | 2.1.323, interactive (linux, 16cf7dae) | Stop (observer) | unknown (relay-81fdf1) | passed | passed | unknown (relay-d487c1) | unknown (relay-d487c1) | unknown (relay-d487c1) |
 | Claude Code | 2.1.323, interactive (linux, 16cf7dae) | StopFailure (observer) | unknown (relay-81fdf1) | passed | passed | unknown (relay-d487c1) | n/a | unknown (relay-d487c1) |
 | Claude Code | 2.1.323, interactive (linux, 16cf7dae) | SessionEnd (observer) | unknown (relay-81fdf1) | passed | passed | unknown (relay-d487c1) | n/a | unknown (relay-d487c1) |
+| Codex | 0.177.3, print (linux, a45d8e46) | SessionStart (notice) | passed: all | passed | passed | passed | n/a | passed |
+| Codex | 0.177.3, print (linux, a45d8e46) | SessionStart (observer) | passed: all | passed | passed | passed | n/a | passed |
+| Codex | 0.177.3, print (linux, a45d8e46) | SubagentStart (observer) | passed: all | unknown (relay-2da1aa) | passed | passed | n/a | passed |
+| Codex | 0.177.3, print (linux, a45d8e46) | UserPromptSubmit (guard) | passed: all | unknown (relay-2da1aa) | passed | passed | n/a | passed |
+| Codex | 0.177.3, print (linux, a45d8e46) | UserPromptSubmit (notice) | passed: all | unknown (relay-2da1aa) | passed | passed | n/a | passed |
+| Codex | 0.177.3, print (linux, a45d8e46) | UserPromptSubmit (observer) | passed: all | unknown (relay-2da1aa) | passed | passed | n/a | passed |
+| Codex | 0.177.3, print (linux, a45d8e46) | PreToolUse (guard) | passed: all | unknown (relay-2da1aa) | passed | passed | n/a | passed |
+| Codex | 0.177.3, print (linux, a45d8e46) | PreToolUse (observer) | passed: all | unknown (relay-2da1aa) | passed | passed | n/a | passed |
+| Codex | 0.177.3, print (linux, a45d8e46) | PermissionRequest (observer) | passed: all | unknown (relay-2da1aa) | passed | passed | n/a | passed |
+| Codex | 0.177.3, print (linux, a45d8e46) | Stop (guard) | passed: all | unknown (relay-2da1aa) | passed | passed | passed | passed |
+| Codex | 0.177.3, print (linux, a45d8e46) | Stop (observer) | passed: all | unknown (relay-2da1aa) | passed | passed | passed | passed |
+| Codex | 0.177.3, print (linux, a45d8e46) | SubagentStop (guard) | passed: all | unknown (relay-2da1aa) | passed | passed | passed | passed |
+| Codex | 0.177.3, print (linux, a45d8e46) | SubagentStop (observer) | passed: all | unknown (relay-2da1aa) | passed | passed | passed | passed |
+| Codex | 0.177.3, print (linux, a45d8e46) | SessionEnd (observer) | passed: all | unknown (relay-2da1aa) | passed | passed | n/a | unknown (relay-45e2e6) |
 | Codex | 0.177.1, interactive (linux, 3487fbfb) | SessionStart (notice) | passed: all | passed | passed | passed | n/a | passed |
 | Codex | 0.177.1, interactive (linux, 3487fbfb) | SessionStart (observer) | passed: all | passed | passed | passed | n/a | passed |
 | Codex | 0.177.1, interactive (linux, 3487fbfb) | SubagentStart (observer) | passed: all | unknown (relay-2da1aa) | passed | passed | n/a | passed |

@@ -263,12 +263,60 @@ process.stdin.on('data', (chunk) => {
     const result = spawnSync(process.execPath, [selection, 'verdict', '--harness', 'codex', '--route', route, '--version', '0.174.0', '--mode', 'interactive', runDir], { encoding: 'utf8', env });
     assert.equal(result.status, 0, `${route}: ${result.stderr || result.stdout}`);
   }
-  const printMode = spawnSync(process.execPath, [selection, 'run', '--harness', 'codex', '--settings', settings, '--output', join(dir, 'bad-mode'),
-    '--side', 'candidate', '--mode', 'print', '--program', 'routes', '--codex', fake], { encoding: 'utf8', env });
-  assert.equal(printMode.status, 2);
-  assert.match(printMode.stderr, /interactive mode only/);
   const noProgram = spawnSync(process.execPath, [selection, 'run', '--harness', 'codex', '--settings', settings, '--output', join(dir, 'bad-prog'),
     '--side', 'candidate', '--mode', 'interactive', '--codex', fake], { encoding: 'utf8', env });
   assert.equal(noProgram.status, 2);
   assert.match(noProgram.stderr, /requires --program routes/);
+});
+
+test('selection run --harness codex --mode print drives codex exec, resumes its thread, and passes every installer route', async (t) => {
+  // Break caught: Codex print mode has no terminal: the routes program must run as `codex exec` turns, the
+  // second resuming the first turn's thread, so SessionStart shows startup and resume and all eight routes fire.
+  const dir = scratch(t);
+  const fixture = pathToFileURL(join(root, 'tests/fixtures/hook-harness.mjs')).href;
+  const fake = join(dir, 'fake-codex-exec.mjs');
+  writeFileSync(fake, `#!/usr/bin/env node
+import { appendFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fireHooks } from ${JSON.stringify(fixture)};
+const argv = process.argv.slice(2);
+if (argv.includes('--version')) { console.log('codex-cli 0.177.3'); process.exit(0); }
+appendFileSync(join(process.env.HOME, 'argv.log'), JSON.stringify(argv) + '\\n');
+const settings = join(process.env.CODEX_HOME, 'hooks.json'), resume = argv[1] === 'resume', prompt = argv.at(-1);
+const fire = (payload) => fireHooks(settings, { session_id: 'codex-exec-thread', transcript_path: '/t/rollout.jsonl', cwd: process.cwd(), ...payload });
+console.log(JSON.stringify({ type: 'thread.started', thread_id: 'codex-exec-thread' }));
+fire({ hook_event_name: 'SessionStart', source: resume ? 'resume' : 'startup', model: 'mock-model' });
+fire({ hook_event_name: 'UserPromptSubmit', prompt });
+if (prompt.endsWith('run the command')) {
+  fire({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 'call_1', tool_input: { command: 'touch selection-probe-routes.txt' } });
+  fire({ hook_event_name: 'PermissionRequest', tool_name: 'Bash', tool_input: { command: 'touch selection-probe-routes.txt' } });
+} else if (prompt.endsWith('spawn a child')) {
+  fire({ hook_event_name: 'PreToolUse', tool_name: 'spawn_agent', tool_use_id: 'call_2', tool_input: { message: 'CHILD-TASK' } });
+  fire({ hook_event_name: 'SubagentStart', agent_id: 'worker-1', agent_type: 'default' });
+  fire({ hook_event_name: 'SubagentStop', agent_id: 'worker-1', agent_type: 'default', stop_hook_active: false });
+}
+fire({ hook_event_name: 'Stop', stop_hook_active: false });
+fire({ hook_event_name: 'SessionEnd' });
+console.log(JSON.stringify({ type: 'turn.completed' }));
+`, { mode: 0o755 });
+  const { planHooks, bindingsFor } = await import(pathToFileURL(join(root, 'src/install/hooks.js')).href);
+  const base = { hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', timeout: 5, command: '/usr/local/bin/codex-bash-only' }] }] } };
+  const planned = planHooks({ text: JSON.stringify(base, null, 2), harness: 'codex', relayBin: join(root, 'bin/relay.js'),
+    subscribersPath: join(dir, 'subscribers.json'), nodeBin: process.execPath, bindings: bindingsFor('codex') });
+  const settings = join(dir, 'hooks.json');
+  writeFileSync(settings, planned);
+  const runDir = join(dir, 'codex-run'), env = childEnv(dir);
+  const run = spawnSync(process.execPath, [selection, 'run', '--harness', 'codex', '--settings', settings, '--output', runDir, '--side', 'candidate',
+    '--mode', 'print', '--program', 'routes', '--codex', fake], { encoding: 'utf8', env, timeout: 90000 });
+  assert.equal(run.status, 0, `${run.stderr || run.stdout}\n${readFileSync(join(runDir, 'driver.log'), 'utf8')}`);
+  assert.deepEqual(JSON.parse(readFileSync(join(runDir, 'probe.json'), 'utf8')),
+    { harness: 'codex', side: 'candidate', sleep: 0, mode: 'print', program: 'routes' });
+  const turns = readFileSync(join(runDir, 'home', 'argv.log'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  const flags = ['--json', '--dangerously-bypass-hook-trust', '--skip-git-repo-check'];
+  assert.deepEqual(turns, [['exec', ...flags, 'selection routes: run the command'],
+    ['exec', 'resume', ...flags, 'codex-exec-thread', 'selection routes: spawn a child']]);
+  for (const route of ['SessionStart', 'SubagentStart', 'UserPromptSubmit', 'PreToolUse', 'PermissionRequest', 'Stop', 'SubagentStop', 'SessionEnd']) {
+    const result = spawnSync(process.execPath, [selection, 'verdict', '--harness', 'codex', '--route', route, '--version', '0.177.3', '--mode', 'print', runDir], { encoding: 'utf8', env });
+    assert.equal(result.status, 0, `${route}: ${result.stderr || result.stdout}`);
+  }
 });

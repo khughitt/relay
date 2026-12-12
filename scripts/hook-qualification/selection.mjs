@@ -303,9 +303,6 @@ export function judgeRoute(runDirs, { route: routeKey, version, mode, sleep = 0,
     const probe = readJson(join(runDir, 'probe.json'));
     const runHarness = probe.harness ?? 'claude-code';
     requireThat(SELECTION_HARNESSES.includes(runHarness), `${runDir}: unsupported probe harness ${runHarness}`);
-    if (harness === 'codex' || (harness === undefined && runHarness === 'codex')) {
-      requireThat(mode === 'interactive', 'codex selection runs in interactive mode only');
-    }
     if (harness !== undefined && runHarness !== harness) fail(`harness ${runHarness} (expected ${harness})`);
     const route = routeOf(routeKey, runHarness);
     const recorded = recordedVersion(runDir, runHarness);
@@ -432,16 +429,15 @@ export const PROGRAMS = {
  */
 export async function runSelection({ settings, output, side, mode, harness = 'claude-code', program: name = null, sleep = 0, claude, codex }) {
   requireThat(SELECTION_HARNESSES.includes(harness), '--harness must be claude-code or codex');
+  requireThat(['interactive', 'print'].includes(mode), 'run needs --mode interactive or print');
   if (harness === 'codex') {
-    requireThat(mode === 'interactive', 'codex selection runs in interactive mode only');
     requireThat(name === 'routes', 'codex selection requires --program routes');
     const result = prepareSelection({ settings: resolve(settings), output, side, sleep, harness: 'codex' });
     writeJson(join(result.runDir, 'probe.json'), { harness: 'codex', side, sleep, mode, program: 'routes' });
     const { runCodexTurns } = await import('./live.mjs');
-    await runCodexTurns({ runDir: result.runDir, codex, label: side, sleep });
+    await runCodexTurns({ runDir: result.runDir, codex, label: side, mode, sleep });
     return result;
   }
-  requireThat(['interactive', 'print'].includes(mode), 'run needs --mode interactive or print');
   requireThat(name === null || Object.hasOwn(PROGRAMS, name), `unknown --program; choose from ${Object.keys(PROGRAMS).join(', ')}`);
   const result = prepareSelection({ settings: resolve(settings), output, side, sleep });
   const program = name === null ? null : PROGRAMS[/** @type {keyof typeof PROGRAMS} */ (name)];

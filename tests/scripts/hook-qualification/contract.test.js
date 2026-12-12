@@ -171,13 +171,15 @@ test('a harness that cannot start is tried once and never retried on an unestabl
   for (let pass = 1; pass <= 3; pass++) {
     fixture.clock.now = new Date(Date.parse('2026-12-04T10:00:00Z') + pass * 3600000);
     await watchPass(fixture.host, { detect, preflight });
-    assert.equal(fixture.launches.length, 1, `pass ${pass}: launched once in all`);
-    assert.equal(fixture.notices.filter((alarm) => alarm.kind === 'cannot-run').length, 1, `pass ${pass}: shown once when raised`);
-    assert.equal(fixture.logs.filter((line) => /cannot run: codex 0\.173\.0/.test(line)).length, pass, `pass ${pass}: the cannot-run alarm is logged every pass`);
+    assert.deepEqual(fixture.launches.map((run) => run.mode), ['interactive', 'print'], `pass ${pass}: launched once per mode in all`);
+    assert.equal(fixture.notices.filter((alarm) => alarm.kind === 'cannot-run').length, 2, `pass ${pass}: each mode's alarm shown once when raised`);
+    for (const mode of ['interactive', 'print']) {
+      assert.equal(fixture.logs.filter((line) => new RegExp(`cannot run: codex 0\\.173\\.0 ${mode}`).test(line)).length, pass, `pass ${pass}: the ${mode} cannot-run alarm is logged every pass`);
+    }
   }
   const store = await readStore(storePath('codex', fixture.env), 'codex');
-  assert.deepEqual(store.attempts['0.173.0'].interactive.map((a) => [a.outcome, a.established]), [['failed-to-run', false]]);
-  assert.match(store.alarms[0].text, /cannot run: codex 0\.173\.0 interactive: failed-to-run: the harness exited 1 with no output\. Not retried automatically/);
+  for (const mode of ['interactive', 'print']) assert.deepEqual(store.attempts['0.173.0'][mode].map((a) => [a.outcome, a.established]), [['failed-to-run', false]]);
+  assert.match(store.alarms.find((alarm) => alarm.mode === 'interactive').text, /cannot run: codex 0\.173\.0 interactive: failed-to-run: the harness exited 1 with no output\. Not retried automatically/);
 });
 
 test('an alarm is a desktop notice once when raised; later passes log it and send one summary a day while alarms stay active', async (t) => {
@@ -187,18 +189,18 @@ test('an alarm is a desktop notice once when raised; later passes log it and sen
   const pass = async (hours) => { fixture.clock.now = new Date(Date.parse('2026-12-04T10:00:00Z') + hours * 3600000); await watchPass(fixture.host, { detect, preflight }); };
   const logged = () => fixture.logs.filter((line) => /cannot run: codex 0\.173\.0 interactive/.test(line)).length;
   await pass(0);
-  assert.deepEqual(fixture.notices.map((notice) => notice.kind), ['cannot-run'], 'the new alarm is shown once');
+  assert.deepEqual(fixture.notices.map((notice) => [notice.kind, notice.mode]), [['cannot-run', 'interactive'], ['cannot-run', 'print']], 'each new alarm is shown once');
   for (const hours of [1, 2, 23]) await pass(hours);
-  assert.equal(fixture.notices.length, 1, 'no notice while every active alarm was shown within the last day');
+  assert.equal(fixture.notices.length, 2, 'no notice while every active alarm was shown within the last day');
   assert.equal(logged(), 4, 'each pass still logs the alarm');
   await pass(24);
-  assert.deepEqual(fixture.notices.map((notice) => notice.kind), ['cannot-run', 'summary'], 'a day on, one summary');
-  assert.match(fixture.notices[1].text, /^1 relay contract alarm is still active: codex 0\.173\.0 interactive: 1 cannot-run\./);
-  assert.match(fixture.notices[1].text, /contract\.mjs alarms/);
+  assert.deepEqual(fixture.notices.map((notice) => notice.kind), ['cannot-run', 'cannot-run', 'summary'], 'a day on, one summary for both');
+  assert.match(fixture.notices[2].text, /^2 relay contract alarms are still active: codex 0\.173\.0 interactive: 1 cannot-run; codex 0\.173\.0 print: 1 cannot-run\./);
+  assert.match(fixture.notices[2].text, /contract\.mjs alarms/);
   await pass(25);
-  assert.equal(fixture.notices.length, 2, 'not repeated within the day');
+  assert.equal(fixture.notices.length, 3, 'not repeated within the day');
   await pass(48);
-  assert.deepEqual(fixture.notices.map((notice) => notice.kind), ['cannot-run', 'summary', 'summary'], 'then daily');
+  assert.deepEqual(fixture.notices.map((notice) => notice.kind), ['cannot-run', 'cannot-run', 'summary', 'summary'], 'then daily');
 });
 
 test('a notice that was not delivered is not recorded: the next pass sends the summary', async (t) => {
@@ -249,25 +251,28 @@ test('tmux missing: one refused attempt, an alarm logged every pass, one retry o
   const dir = scratch(t), fixture = fixtureHost({ root: dir, behaviour: { args: ['crash'] } });
   const detect = () => [{ harness: 'codex', binary: '/usr/bin/true', version: '0.173.0' }];
   let tmux = false;
-  const preflight = () => (tmux ? { ok: true } : { ok: false, cause: 'tmux is not on PATH', established: true });
+  // As the real preflight: only an interactive run needs tmux; the print mode's own attempt is not this test's.
+  const preflight = ({ mode }) => (tmux || mode !== 'interactive' ? { ok: true } : { ok: false, cause: 'tmux is not on PATH', established: true });
   const pass = async (n) => { fixture.clock.now = new Date(Date.parse('2026-12-04T10:00:00Z') + n * 3600000); await watchPass(fixture.host, { detect, preflight }); };
   const attempts = async () => (await readStore(storePath('codex', fixture.env), 'codex')).attempts['0.173.0'].interactive;
+  const launched = () => fixture.launches.filter((run) => run.mode === 'interactive').length;
+  const shown = () => fixture.notices.filter((alarm) => alarm.kind === 'cannot-run' && alarm.mode === 'interactive');
   await pass(1); await pass(2);
-  assert.equal(fixture.launches.length, 0, 'the preflight refused; nothing launched');
+  assert.equal(launched(), 0, 'the preflight refused; nothing launched');
   assert.deepEqual((await attempts()).map((a) => [a.outcome, a.cause, a.established]), [['failed-to-run', 'tmux is not on PATH', true]]);
-  const cannotRun = () => fixture.logs.filter((line) => line.startsWith('relay contract probe cannot run: codex 0.173.0'));
+  const cannotRun = () => fixture.logs.filter((line) => line.startsWith('relay contract probe cannot run: codex 0.173.0 interactive'));
   assert.equal(cannotRun().length, 2, 'logged on both passes');
-  assert.equal(fixture.notices.filter((alarm) => alarm.kind === 'cannot-run').length, 1, 'shown once when raised');
-  assert.match(fixture.notices[0].text, /waiting for: tmux is not on PATH/);
+  assert.equal(shown().length, 1, 'shown once when raised');
+  assert.match(shown()[0].text, /waiting for: tmux is not on PATH/);
   tmux = true;
   await pass(3);
-  assert.equal(fixture.launches.length, 1, 'retried once the cause cleared');
+  assert.equal(launched(), 1, 'retried once the cause cleared');
   for (const n of [4, 5]) await pass(n);
-  assert.equal(fixture.launches.length, 1, 'never a third attempt');
+  assert.equal(launched(), 1, 'never a third attempt');
   assert.equal((await attempts()).length, 2);
   assert.match(cannotRun().at(-1), /Attempts exhausted \(2 of 2\)/);
   assert.equal(cannotRun().length, 5, 'logged when raised and on every later pass, the retry pass included');
-  assert.equal(fixture.notices.length, 1, 'still shown only once within the day');
+  assert.equal(shown().length, 1, 'still shown only once within the day');
 });
 
 test('a retry rechecks the recorded cause: a harness --version error still present launches nothing', async (t) => {
@@ -283,14 +288,14 @@ test('a retry rechecks the recorded cause: a harness --version error still prese
     ? { ok: false, cause: `the recorded cause still holds: ${recorded}`, established: true } : { ok: true });
   const pass = async (n) => { fixture.clock.now = new Date(Date.parse('2026-12-04T10:00:00Z') + n * 3600000); await watchPass(fixture.host, { detect, preflight }); };
   await pass(1);
-  assert.equal(fixture.launches.length, 1);
+  assert.equal(fixture.launches.length, 2, 'one launch per mode');
   await pass(2);
-  assert.equal(fixture.launches.length, 1, 'the --version error still holds: no second launch');
-  const alarm = (await readStore(storePath('codex', fixture.env), 'codex')).alarms.find((entry) => entry.kind === 'cannot-run');
+  assert.equal(fixture.launches.length, 2, 'the --version error still holds: no second launch in either mode');
+  const alarm = (await readStore(storePath('codex', fixture.env), 'codex')).alarms.find((entry) => entry.kind === 'cannot-run' && entry.mode === 'interactive');
   assert.match(alarm.text, /A retry runs once the cause clears \(waiting for: the recorded cause still holds: harness error at start/);
   writeFileSync(binary, fixed, { mode: 0o755 });
   await pass(3);
-  assert.equal(fixture.launches.length, 2, 'retried once --version reads again');
+  assert.equal(fixture.launches.length, 4, 'each mode retried once --version reads again');
 });
 
 test('harnessErrorHolds reads --version again only for a recorded harness error', (t) => {
@@ -527,13 +532,14 @@ test('a pass killed after it reserves and launches leaves an interrupted attempt
     fixture.clock.now = new Date(Date.parse('2026-12-04T10:00:00Z') + n * 3600000);
     await watchPass(fixture.host, { detect, preflight: () => ({ ok: true }) });
   }
-  assert.equal(fixture.launches.length, 0, 'not relaunched');
+  assert.equal(fixture.launches.filter((run) => run.mode === 'interactive').length, 0, 'not relaunched');
   const attempts = (await readStore(storePath('codex', fixture.env), 'codex')).attempts['0.173.0'].interactive;
   assert.deepEqual(attempts.map((a) => [a.outcome, a.established]), [['interrupted', false]]);
   assert.match(attempts[0].cause, /the process that reserved it \(pid \d+\) is gone/);
-  assert.equal(fixture.notices.filter((alarm) => alarm.kind === 'cannot-run').length, 1, 'shown once when raised');
+  const shown = fixture.notices.filter((alarm) => alarm.kind === 'cannot-run' && alarm.mode === 'interactive');
+  assert.equal(shown.length, 1, 'shown once when raised');
   assert.equal(fixture.logs.filter((line) => /cannot run: codex 0\.173\.0 interactive: interrupted/.test(line)).length, 2, 'raised, then logged again');
-  assert.match(fixture.notices[0].text, /interrupted/);
+  assert.match(shown[0].text, /interrupted/);
 });
 
 test('a running attempt whose pid now belongs to another process (a different start time) is interrupted', async (t) => {
@@ -595,8 +601,9 @@ test('an overlapping pass skips while another holds the watch lock', async (t) =
   while (!fixture.launches.length) await new Promise((done) => setTimeout(done, 20));
   const second = await watchPass(fixture.host, { detect, preflight });
   assert.match(second.skipped, /holds the watch lock/);
+  assert.equal(fixture.launches.length, 1, 'the skipped pass launched nothing');
   assert.equal((await first).skipped, null);
-  assert.equal(fixture.launches.length, 1);
+  assert.deepEqual(fixture.launches.map((run) => run.mode), ['interactive', 'print'], 'the first pass launched each mode once');
 });
 
 test('run directories past 14 days are pruned by their stamp; others stay', (t) => {
@@ -745,4 +752,21 @@ test('harnessSelection wires Codex installer bindings into passed, drift and unk
     { encoding: 'utf8', env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: cliDir, RELAY_STATE_DIR: join(cliDir, 'state') } });
   assert.equal(wrongSettings.status, 2);
   assert.match(wrongSettings.stderr, /codex hooks file.*wires relay hooks for claude-code, not codex/i);
+});
+
+test('a watch pass probes Codex in interactive and print mode, and the preflight asks for tmux only in interactive', async (t) => {
+  // Break caught: hq admits a Codex binding per session mode it serves; with no print block every Codex route
+  // failed admission in non-interactive sessions, so the watch must reserve and run the print mode too.
+  const dir = scratch(t), fixture = fixtureHost({ root: dir, behaviour: { args: ['crash'] } });
+  const detect = () => [{ harness: 'codex', binary: '/usr/bin/true', version: '0.177.3' }], preflight = () => ({ ok: true });
+  await watchPass(fixture.host, { detect, preflight });
+  assert.deepEqual(fixture.launches.map((run) => [run.harness, run.mode]), [['codex', 'interactive'], ['codex', 'print']]);
+  const { PROBED, preflight: real } = await import('../../../scripts/hook-qualification/contract/host.mjs');
+  assert.deepEqual(PROBED.codex.modes, ['interactive', 'print']);
+  const missing = join(dir, 'no-tmux');
+  mkdirSync(missing);
+  const refused = real({ harness: 'codex', mode: 'interactive', binary: '/usr/bin/true', path: missing, checkout: root, wrapped: false, cause: null });
+  assert.deepEqual(refused, { ok: false, cause: 'tmux is not on PATH', established: true });
+  const print = real({ harness: 'codex', mode: 'print', binary: '/nonexistent/codex', path: missing, checkout: root, wrapped: false, cause: null });
+  assert.equal(print.cause, 'the codex binary /nonexistent/codex is not executable', 'print mode goes past the tmux check');
 });

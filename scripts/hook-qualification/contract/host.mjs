@@ -12,7 +12,7 @@ import { checkoutIdentity } from '../probes/cli.mjs';
 /** The harnesses the probe runs, the command each is on PATH as, and the session modes it automates. */
 export const PROBED = Object.freeze({
   'claude-code': Object.freeze({ command: 'claude', modes: Object.freeze(['interactive', 'print']) }),
-  codex: Object.freeze({ command: 'codex', modes: Object.freeze(['interactive']) }),
+  codex: Object.freeze({ command: 'codex', modes: Object.freeze(['interactive', 'print']) }),
 });
 
 /** The executable a name resolves to on this PATH, or null. @param {string} name @param {string|undefined} path */

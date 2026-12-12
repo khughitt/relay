@@ -237,6 +237,43 @@ export async function printTurns({ executable, args, env, cwd, root, owner, log,
   return ids;
 }
 
+/** What every `codex exec` turn passes: JSONL events, the probe's scratch hooks run untrusted for this invocation only. */
+export const CODEX_EXEC_FLAGS = Object.freeze(['--json', '--dangerously-bypass-hook-trust', '--skip-git-repo-check']);
+
+/**
+ * The Codex print driver: `codex exec` turns of one thread. A turn may resume the first turn's thread
+ * (`codex exec resume THREAD`), and one expected to fail may say so (its thread id is then null). The
+ * thread id is the first turn's `thread.started` event. Each turn leaves result-N.jsonl and stderr-N.log
+ * in root. Standard input is closed, so exec reads no prompt from it.
+ * @param {{executable: string, args: string[], env: Record<string, string>, cwd: string, root: string,
+ *   owner: ReturnType<typeof ownedProcesses>, log: (message: string) => void, turns: PrintTurn[]}} options
+ * @returns {Promise<(string|null)[]>}
+ */
+export async function codexExecTurns({ executable, args, env, cwd, root, owner, log, turns }) {
+  requireThat(turns.length > 0 && !turns[0].resume, 'the first print turn starts the thread');
+  /** @type {string|null} */
+  let thread = null;
+  const ids = [];
+  for (const [offset, turn] of turns.entries()) {
+    const number = offset + 1;
+    requireThat(!turn.resume || thread !== null, `print turn ${number} resumes a thread the first turn never reported`);
+    const argv = ['exec', ...(turn.resume ? ['resume'] : []), ...CODEX_EXEC_FLAGS, ...args, ...(turn.resume ? [/** @type {string} */ (thread)] : []), turn.prompt];
+    const result = await owner.run(executable, argv, { cwd, env });
+    writeFileSync(join(root, `result-${number}.jsonl`), result.stdout, { mode: 0o600 });
+    writeFileSync(join(root, `stderr-${number}.log`), result.stderr, { mode: 0o600 });
+    log(`print turn ${number} rc=${result.code ?? result.signal}`);
+    if (turn.allowFailure === true && result.code !== 0) { ids.push(null); continue; }
+    requireThat(result.code === 0, `print turn ${number} failed; see stderr-${number}.log`);
+    const started = result.stdout.split('\n').flatMap((line) => {
+      try { const event = JSON.parse(line); return event?.type === 'thread.started' && typeof event.thread_id === 'string' ? [event.thread_id] : []; } catch { return []; }
+    });
+    requireThat(started.length === 1, `print turn ${number} reported ${started.length} thread.started events`);
+    thread ??= started[0];
+    ids.push(started[0]);
+  }
+  return ids;
+}
+
 /**
  * Run one startup session and one resumed session against a private Claude Code home. A caller program
  * replaces those default turns: `print` is a list of `-p` turns (each may resume the first turn's session,
@@ -320,14 +357,32 @@ export async function runClaudeTurns({ runDir, mode, claude, label, replies, sle
 }
 
 /**
- * Run the Codex interactive routes selection session against a private CODEX_HOME whose hooks.json was
- * prepared by selection.mjs: startup (SessionStart), a prompt calling an escalated exec_command (UserPromptSubmit,
- * PreToolUse Bash, PermissionRequest, Stop), a second prompt calling spawn_agent (PreToolUse spawn_agent,
- * SubagentStart, SubagentStop, Stop), and /quit (SessionEnd).
- * @param {{runDir: string, codex?: string, label: string, sleep?: number, timeoutMs?: number}} options
+ * The agent id a Codex spawn_agent call returned (its output is `{"agent_id": …}`), for the wait_agent call
+ * that keeps a `codex exec` parent turn open until the child stops.
+ * @param {{functionCallOutputs: {callId: string, output: string}[]}} request @param {string} callId
  */
-export async function runCodexTurns({ runDir, codex, label, sleep = 0, timeoutMs = 120000 }) {
+export function spawnedAgent(request, callId) {
+  const output = request.functionCallOutputs.find((item) => item.callId === callId)?.output;
+  let id;
+  try { id = JSON.parse(output ?? '')?.agent_id; } catch {}
+  requireThat(typeof id === 'string' && id.length > 0, `spawn_agent ${callId} returned no agent id: ${output}`);
+  return id;
+}
+
+/**
+ * Run the Codex routes selection session against a private CODEX_HOME whose hooks.json was prepared by
+ * selection.mjs: a prompt calling an escalated exec_command (SessionStart, UserPromptSubmit, PreToolUse Bash,
+ * PermissionRequest, Stop) and a second prompt calling spawn_agent (PreToolUse spawn_agent, SubagentStart,
+ * SubagentStop, Stop). Interactive mode drives one TUI session in a private tmux server, approves the
+ * escalation and ends with /quit (SessionEnd). Print mode runs the prompts as two `codex exec` turns, the
+ * second resuming the first's thread, so SessionStart shows startup and resume and each turn ends with
+ * SessionEnd; exec rejects the escalation itself, and the parent waits on its child (wait_agent), since
+ * exec ends the process when the parent's turn ends.
+ * @param {{runDir: string, codex?: string, label: string, mode?: string, sleep?: number, timeoutMs?: number}} options
+ */
+export async function runCodexTurns({ runDir, codex, label, mode = 'interactive', sleep = 0, timeoutMs = 120000 }) {
   requireThat(typeof label === 'string' && label.length > 0, 'runCodexTurns needs a caller-supplied label');
+  requireThat(['interactive', 'print'].includes(mode), 'runCodexTurns runs in interactive or print mode');
   const [{ assistantMessage, completed, functionCall, responseCreated, startScriptedProvider }, { probeEnvironment }] = await Promise.all([
     import('../codex-question/provider.mjs'),
     import('../codex-question/private-server.mjs'),
@@ -350,6 +405,7 @@ export async function runCodexTurns({ runDir, codex, label, sleep = 0, timeoutMs
     if (r.userTexts.some((/** @type {string} */ t) => t.includes('CHILD-TASK'))) return say('child task done');
     if (last.includes('selection routes: spawn a child')) {
       if (!answered('spawn-routes')) return call('spawn-routes', 'spawn_agent', { message: 'CHILD-TASK: reply and stop' });
+      if (mode === 'print' && !answered('wait-routes')) return call('wait-routes', 'wait_agent', { targets: [spawnedAgent(r, 'spawn-routes')], timeout_ms: 120000 });
       return say('selection routes spawn done');
     }
     if (last.includes('selection routes: run the command')) {
@@ -382,6 +438,13 @@ export async function runCodexTurns({ runDir, codex, label, sleep = 0, timeoutMs
     const version = await owner.run(executable, ['--version'], { cwd: work, env, timeout: 10000 });
     requireThat(version.code === 0, `codex --version failed: ${version.stderr}`);
     writeFileSync(join(root, 'codex-version.txt'), version.stdout, { mode: 0o600 });
+    if (mode === 'print') {
+      await codexExecTurns({ executable, args: [], env, cwd: work, root, owner, log: driver,
+        turns: [{ prompt: 'selection routes: run the command' }, { prompt: 'selection routes: spawn a child', resume: true }] });
+      await delay(Math.round(sleep * 1000));
+      driver('done');
+      return { runDir: root, mode, label, codex: executable, version: version.stdout.trim() };
+    }
     const terminal = privateTmux({ root, label, owner, log: driver });
     try {
       const command = ['env', '-i', ...Object.entries(env).map(([key, value]) => `${key}=${value}`), executable,
