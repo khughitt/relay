@@ -26,7 +26,7 @@ export function presenterRoute(event) {
  * @param {{socketPath: string, actor: import('./types.js').PeerMember, boundary: 'mid-turn'|'turn-end', deadline: number}} request
  * @returns {Promise<LookupOutcome>} */
 export async function lookupPending({ socketPath, actor, boundary, deadline }) {
-  const remaining = deadline - monotonicMs();
+  const remaining = Math.floor(deadline - monotonicMs());
   if (remaining <= 0) return 'deadline';
   const signal = AbortSignal.timeout(remaining);
   let conn;

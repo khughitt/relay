@@ -84,3 +84,9 @@ test('a mid-turn presenter launches only on a positive lookup; the Stop presente
     lookup: async () => { throw new Error('the Stop presenter must not look up'); } }), true);
   assert.deepEqual(diagnostics, []);
 });
+
+test('a fractional lookup deadline is bounded, not refused', async (t) => {
+  const socketPath = await socketDir(t);
+  await fixture(t, socketPath, { ok: true, pending: true });
+  assert.equal(await lookupPending({ socketPath, actor, boundary: 'mid-turn', deadline: monotonicMs() + 1500.75 }), 'pending');
+});

@@ -2409,6 +2409,7 @@ options = [
   { names = ["--model"], value = "string" },
   { names = ["--registers"], value = "string", repeatable = true },
   { names = ["--dataset"], value = "string", required = true },
+  { names = ["--reads"], value = "string", repeatable = true },
   { names = ["--equivalence-rule"], value = "string", required = true },
   { names = ["--falsification"], value = "string", required = true },
   { names = ["--interpretation-rule"], value = "string", required = true },
@@ -4367,6 +4368,11 @@ path = ["addressed", "recover"]
 output = "json"
 summary = "Recover an addressed question from a local terminal"
 args = [{ name = "verb", value = "enum", values = ["status", "withdraw", "take"], required = true }, { name = "id", value = "string", required = true }]
+
+[[cli.relay.commands]]
+path = ["addressed", "context"]
+summary = "Present queued addressed notices before a busy session's next tool call"
+protocol = "relay guard: stdout is the reply"
 
 [[cli.relay.commands]]
 path = ["addressed", "stop"]

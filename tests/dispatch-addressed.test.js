@@ -14,7 +14,7 @@ import { createProcessOps } from '../src/bus/proc.js';
 import { relayError } from '../src/protocol.js';
 import { monotonicMs } from "../src/identity/addressed.js";
 import { TEST_SEARCH_PATH, tempPaths, writeSubscribers } from './fixtures/relay-state.js';
-import { CWD, guard, observer, strip, hook, published } from './fixtures/dispatch.js';
+import { CWD, guard, observer, strip, hook, payload, published } from './fixtures/dispatch.js';
 
 const addressedStop = { name: 'addressed', purpose: 'addressed-delivery', role: 'guard', kinds: ['turn-end'],
   harnesses: ['claude-code'], nativeEvents: ['Stop'], argv: ['relay', 'addressed', 'stop'], timeoutMs: 750 };
@@ -508,4 +508,99 @@ test('an empty mid-turn lookup spawns no presenter; a positive one does; the man
       else assert.match(result.stderr, new RegExp(`ADDRESSED_DELIVERY_SKIPPED: PreToolUse ${outcome}`), label);
     }
   }
+});
+
+// A busy session on a real service with one notice queued, and the real mid-turn presenter configured.
+async function contextWorld(t, harness, mandatory = []) {
+  const p = await tempPaths(t);
+  const home = join(p.stateDir, 'home');
+  await mkdir(home, { recursive: true, mode: 0o700 });
+  await symlink(new URL('../bin/relay.js', import.meta.url).pathname, join(p.stateDir, 'relay'));
+  const searchPath = [p.stateDir, ...TEST_SEARCH_PATH];
+  const ops = createProcessOps(), recipient = { agentId: `${harness}:sess`, process: ops.handleOf(process.pid) };
+  const now = Date.now();
+  const { n, sender } = addressedNotice({ createdAt: now, to: { kind: 'agent', agentId: recipient.agentId }, body: { expiresAt: now + 60_000, text: 'PRIVATE_NOTICE' } });
+  const agents = addressedRegistry(recipient, sender);
+  Object.assign(agents[recipient.agentId], { cwd: CWD, repoRoot: null, remote: null, projectKey: CWD, project: 'fixture', state: 'working', updatedAt: now });
+  await writeFile(p.agentsPath, JSON.stringify({ schema: 2, generation: randomUUID(), revision: 1,
+    agents: { [recipient.agentId]: agents[recipient.agentId] } }), { mode: 0o600 });
+  const { inbox } = await openInbox({ stateDir: p.stateDir, addressedAdmission: true, noticeAdmission: true,
+    readAgents: async () => agents, processOps: { ...ops, probe: () => ({ status: 'alive' }) } });
+  const service = await serveSocket({ inbox, socketPath: join(p.stateDir, 'serve.sock'), processOps: ops, log: () => {} });
+  t.after(() => service.close());
+  await inbox.addressed.submit(sender, recipient, n);
+  const presenter = { name: 'addressed', role: 'guard', purpose: 'addressed-delivery', kinds: ['before-tool'], harnesses: [harness],
+    nativeEvents: ['PreToolUse'], argv: ['relay', 'addressed', 'context'], privateFields: [], timeoutMs: 3000 };
+  await writeSubscribers(p, [...mandatory, presenter], { searchPath });
+  const env = { PATH: searchPath.join(':'), HOME: home, USER: 'fixture', RELAY_STATE_DIR: p.stateDir, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+  const tool = (deps = {}, body = payload()) => hook(p, { harness, nativeEvent: 'PreToolUse', body, deps: { env, apply: async () => published, ...deps } });
+  return { p, inbox, n, sender, recipient, tool };
+}
+
+for (const harness of ['claude-code', 'codex']) {
+  test(`${harness} PreToolUse presents a notice pointer as context once, leaving the tool call alone`, async (t) => {
+    const { inbox, n, sender, recipient, tool } = await contextWorld(t, harness);
+    const first = await tool();
+    assert.equal(first.exitCode, 0, first.stderr);
+    const output = JSON.parse(first.stdout);
+    const text = JSON.stringify(output);
+    assert.ok(text.includes(n.id) && text.includes(sender.agentId), first.stdout);
+    assert.ok(text.includes('relay addressed receive ID'));
+    assert.ok(!text.includes('PRIVATE_NOTICE'));
+    // The native decision and tool input are untouched: no denial, no rewritten input.
+    assert.doesNotMatch(text, /deny|block|updatedInput|permissionDecision/);
+    const saved = inbox.retained().find((e) => e.id === n.id);
+    assert.deepEqual([saved.route.push?.route, saved.route.fallback], [`${harness}:PreToolUse`, null]);
+    // The push slot is spent: the next tool call finds nothing pending and spawns nothing.
+    const second = await tool();
+    assert.deepEqual([second.exitCode, second.stdout], [0, '']);
+    assert.match(second.stderr, /ADDRESSED_DELIVERY_SKIPPED: PreToolUse empty/);
+    assert.equal((await inbox.addressed.get(recipient, n.id)).entry.state, 'pending');
+  });
+}
+
+test('mid-turn presenter never denies a tool call', async (t) => {
+  const { tool } = await contextWorld(t, 'claude-code');
+  const pending = { lookupPending: async () => 'pending' };
+  const denied = await tool({ ...pending, run: async () => guardExit({ decision: 'deny', reason: 'presenter denial' }) });
+  assert.deepEqual([denied.exitCode, denied.stdout], [0, '']);
+  assert.match(denied.stderr, /ADDRESSED_DELIVERY_FAILED: addressed PreToolUse INVALID_REPLY/);
+  // With only the presenter configured, an oversized tool input keeps the guardless exemption.
+  const big = await tool({ run: async () => assert.fail('nothing runs on oversized input') },
+    payload({ tool_input: { command: 'z'.repeat(4500 * 1024) } }));
+  assert.deepEqual([big.exitCode, big.stdout], [0, '']);
+  assert.match(big.stderr, /INPUT_TOO_LARGE/);
+});
+
+test('mid-turn presenter abstains after a mandatory outcome and its context never displaces the mandatory one', async (t) => {
+  const mandatory = strip(guard('required', 'allow', { kinds: ['before-tool'], harnesses: ['claude-code'] }));
+  const { inbox, n, tool } = await contextWorld(t, 'claude-code', [mandatory]);
+  const lookups = [];
+  const lookupPending = async (request) => { lookups.push(request); return 'pending'; };
+  const seen = [];
+  const run = (verdict) => async (_argv, input) => {
+    const { subscriber } = JSON.parse(input);
+    seen.push(subscriber);
+    if (subscriber === 'required') return verdict === 'deny' ? guardExit({ decision: 'deny', reason: 'Required reason' })
+      : verdict === 'error' ? guardExit({}, { exitCode: 3 }) : guardExit({ decision: 'allow', context: `MANDATORY_CONTEXT ${'m'.repeat(6000)}` });
+    // Each context fits the native limit alone; together they do not.
+    return guardExit({ decision: 'allow', context: 'x'.repeat(6000) });
+  };
+  // An event without a valid identity never reaches a guard here (registry publication refuses first);
+  // presenterRoute's own identity check is covered in tests/dispatch-presenter.test.js.
+  for (const verdict of ['deny', 'error']) {
+    seen.length = 0;
+    const result = await tool({ lookupPending, run: run(verdict) });
+    assert.deepEqual([seen, lookups.length], [['required'], 0], verdict);
+    assert.match(result.stdout, verdict === 'deny' ? /Required reason/ : /guard required exited 3/, verdict);
+  }
+  // A presenter whose context does not fit is dropped whole; the mandatory context stands.
+  seen.length = 0;
+  const kept = await tool({ lookupPending, run: run('allow') });
+  assert.deepEqual(seen, ['required', 'addressed']);
+  assert.match(kept.stdout, /MANDATORY_CONTEXT/);
+  assert.doesNotMatch(kept.stdout, /xxxx/);
+  assert.match(kept.stderr, /ADDRESSED_CONTEXT_DROPPED: addressed PreToolUse/);
+  const saved = inbox.retained().find((e) => e.id === n.id);
+  assert.deepEqual([saved.route.push, saved.route.fallback], [null, null]);
 });

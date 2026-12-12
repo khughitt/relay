@@ -447,3 +447,23 @@ test('addressed usage and message errors name notices', async (t) => {
   await assert.rejects(runAddressed({ ...base, action: 'submit', args: [], file: '-', stdin: Readable.from([JSON.stringify({ ...n, to: { kind: 'user' } })]) }),
     { code: 'INVALID_MESSAGE', message: /agent-addressed question or notice/ });
 });
+
+test('addressed context allows silently outside an eligible mid-turn tool call', async () => {
+  const { main } = await import('../../bin/relay.js');
+  const { Readable, Writable } = await import('node:stream');
+  const run = async (input) => {
+    let stdout = '', stderr = '';
+    const sink = (write) => new Writable({ write(buf, _enc, done) { write(String(buf)); done(); } });
+    const code = await main(['addressed', 'context'], { env: { HOME: '/nonexistent', RELAY_STATE_DIR: '/nonexistent' },
+      stdin: Readable.from([input]), stdout: sink((s) => { stdout += s; }), stderr: sink((s) => { stderr += s; }) });
+    return { code, stdout, stderr };
+  };
+  const stopFrame = { schema: 2, type: 'event', event: { harness: 'claude-code', kind: 'turn-end', nativeEvent: 'Stop',
+    identity: { status: 'valid', value: { agentId: 'claude-code:s', sessionId: 's' } }, facts: { stopHookActive: { status: 'valid', value: false } } } };
+  assert.deepEqual(await run(JSON.stringify(stopFrame)), { code: 0, stdout: '{"decision":"allow"}\n', stderr: '' });
+  assert.deepEqual(await run('not json'), { code: 0, stdout: '{"decision":"allow"}\n', stderr: 'ADDRESSED_LOOKUP_FAILED: UNCONFIRMED\n' });
+  // An identity whose agent ID is not the harness session it names is never bound.
+  const mismatched = { schema: 2, type: 'event', deliveryDeadline: 1, sessionHandle: null, event: { harness: 'codex', kind: 'before-tool', nativeEvent: 'PreToolUse',
+    identity: { status: 'valid', value: { agentId: 'claude-code:s', sessionId: 's' } }, facts: {} } };
+  assert.deepEqual(await run(JSON.stringify(mismatched)), { code: 0, stdout: '{"decision":"allow"}\n', stderr: 'ADDRESSED_LOOKUP_FAILED: UNCONFIRMED\n' });
+});

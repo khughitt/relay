@@ -102,6 +102,8 @@ export const COMMANDS = [
   { path: ['addressed', 'recover'], summary: 'Recover an addressed question from a local terminal', output: 'json',
     args: [{ name: 'verb', value: 'enum', values: ['status', 'withdraw', 'take'], required: true },
       { name: 'id', value: 'string', required: true }] },
+  { path: ['addressed', 'context'], summary: "Present queued addressed notices before a busy session's next tool call",
+    protocol: 'relay guard: stdout is the reply' },
   { path: ['addressed', 'stop'], summary: 'Present queued addressed questions and notices at an eligible Claude Code Stop',
     protocol: 'relay guard: stdout is the reply', options: [{ names: ['--include-broadcasts'], value: 'none' },
       { names: ['--include-notices'], value: 'none' }] },

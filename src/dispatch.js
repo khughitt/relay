@@ -214,6 +214,8 @@ async function runGuards(guards, event, capability, { clock, workDeadline, optio
       let reply;
       try { reply = parseReply(result.stdout); } catch (caught) { const cause = /** @type {import('./types.js').Failure} */ (caught); throw relayError(cause.code, `guard ${guard.name}: ${cause.message}`, cause); }
       if (reply.decision === 'deny') {
+        // Only the Stop presenter's denial is its continuation; a mid-turn presenter never denies a tool call.
+        if (optional && event.kind !== 'turn-end') throw relayError('INVALID_REPLY', `guard ${guard.name} denied outside Stop`);
         if (optional) optionalDenial ??= /** @type {string} */ (reply.reason);
         else denial ??= /** @type {string} */ (reply.reason);
       } else if (reply.context !== undefined) {

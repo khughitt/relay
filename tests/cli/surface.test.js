@@ -190,6 +190,7 @@ test('protocol rows ignore RELAY_FORMAT', async (t) => {
   const cases = {
     hook: [['hook', '--harness', 'claude-code', '--subscribers', subscribers, 'PreToolUse'], pre],
     ask: [['ask', '--harness', 'claude-code', '--handback', 'PreToolUse'], ask],
+    'addressed context': [['addressed', 'context'], '{}'],
     'addressed stop': [['addressed', 'stop'], '{}'],
     'addressed watch': [['addressed', 'watch'], undefined, 1],
   };

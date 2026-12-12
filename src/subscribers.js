@@ -7,6 +7,7 @@ import { CLEANUP_MS, SUPERVISOR_STARTUP_MS } from './child.js';
 import { adapterFor, hookEventOf } from './adapters/index.js';
 import { HOOK_KINDS, TOOL_KINDS } from './adapters/hook-event.js';
 import { checkPrivate } from './bus/store.js';
+import { NOTICE_ROUTES } from './routes/notice-routes.js';
 
 export const RECONCILE = 'reconcile';
 export const SCHEMA = 3;
@@ -85,11 +86,8 @@ function validateSubscriber(v, index) {
   if (!Array.isArray(v.argv) || !v.argv.length || !v.argv.every((arg) => typeof arg === 'string') || !commandName(v.argv[0])) fail(`${where}: argv must be strings starting with a command basename found through searchPath (no slash)`);
   if (!Number.isInteger(v.timeoutMs) || v.timeoutMs < 1 || v.timeoutMs > MAX_TIMEOUT_MS) fail(`${where}: timeoutMs must be an integer from 1 to ${MAX_TIMEOUT_MS}`);
   const selector = { harnesses: admitted(harnesses), kinds: hookKinds, nativeEvents };
-  if (v.purpose !== undefined
-      && (v.purpose !== 'addressed-delivery' || v.role !== 'guard' || v.kinds.length !== 1 || v.kinds[0] !== 'turn-end'
-        || harnesses?.length !== 1 || harnesses[0] !== 'claude-code' || nativeEvents?.length !== 1 || nativeEvents[0] !== 'Stop'
-        || tools !== null || !stopFlags(v.argv.slice(3)) || v.argv[0] !== 'relay' || v.argv[1] !== 'addressed' || v.argv[2] !== 'stop')) {
-    fail(`${where}: purpose addressed-delivery requires relay addressed stop as an exact Claude Code Stop guard`);
+  if (v.purpose !== undefined && (v.purpose !== 'addressed-delivery' || presenterRoute(v) === null)) {
+    fail(`${where}: purpose addressed-delivery requires a guard matching a notice route: relay addressed stop at Claude Code Stop, or relay addressed context with privateFields [] at PreToolUse`);
   }
   const base = { name: v.name, role: v.role, kinds: [...v.kinds], harnesses: harnesses && [...harnesses], tools: tools && [...tools],
     nativeEvents: nativeEvents && [...nativeEvents], argv: [...v.argv], timeoutMs: v.timeoutMs, ...(v.purpose === undefined ? {} : { purpose: v.purpose }) };
@@ -123,6 +121,24 @@ function validateSearchPath(v) {
 const stopFlags = (flags) => new Set(flags).size === flags.length
   && flags.every((flag) => flag === '--include-broadcasts' || flag === '--include-notices');
 
+/** The notice route an addressed-delivery guard binds, or null: one harness and native event of a NOTICE_ROUTES row
+ * with that row's argv, or the Claude Code Stop question and broadcast forms. A mid-turn presenter projects no
+ * private fields (`privateFields: []`).
+ * @param {Record<string, any>} v */
+function presenterRoute(v) {
+  const [harness] = v.harnesses ?? [], [nativeEvent] = v.nativeEvents ?? [];
+  if (v.role !== 'guard' || v.kinds?.length !== 1 || v.harnesses?.length !== 1 || v.nativeEvents?.length !== 1 || (v.tools ?? null) !== null) return null;
+  const route = NOTICE_ROUTES.find((row) => row.harness === harness && row.nativeEvent === nativeEvent) ?? null;
+  // The kind already agrees with the native event: nativeEvents validation above refuses any it does not select.
+  if (route === null) return null;
+  if (route.boundary === 'turn-end') {
+    const [command, group, verb, ...flags] = v.argv;
+    return command === 'relay' && group === 'addressed' && verb === 'stop' && stopFlags(flags) ? route : null;
+  }
+  const exact = v.argv.length === route.argv.length && route.argv.every((arg, index) => v.argv[index] === arg);
+  return exact && Array.isArray(v.privateFields) && v.privateFields.length === 0 ? route : null;
+}
+
 /** @param {unknown} v @returns {import("./types.js").Subscribers} */
 export function validateSubscribers(v) {
   if (object(v) && (v.schema === 1 || v.schema === 2)) fail(`subscriber config schema ${v.schema} is no longer read; migrate it to schema ${SCHEMA} (docs/api.md, "Subscriber configuration")`);
@@ -133,11 +149,14 @@ export function validateSubscribers(v) {
   const subscribers = v.subscribers.map(validateSubscriber);
   if (subscribers.length > 0 && searchPath.length === 0) fail('searchPath must list the directories that hold the subscriber commands');
   if (new Set(subscribers.map((subscriber) => subscriber.name)).size !== subscribers.length) fail('subscriber names must be unique');
-  const addressed = subscribers.findIndex((s) => s.purpose === 'addressed-delivery');
+  const presenters = subscribers.filter((s) => s.purpose === 'addressed-delivery');
+  const boundaries = presenters.map((s) => `${s.harnesses?.[0]} ${s.nativeEvents?.[0]}`);
+  if (new Set(boundaries).size !== boundaries.length) fail('at most one addressed-delivery presenter may match a harness boundary');
+  const addressed = subscribers.findIndex((s) => s.purpose === 'addressed-delivery' && s.kinds.includes('turn-end'));
   if (addressed !== -1 && subscribers.slice(addressed + 1).some((s) => s.role === 'guard'
     && s.kinds.includes('turn-end') && (s.harnesses === null || s.harnesses.includes('claude-code'))
     && (s.nativeEvents === null || s.nativeEvents.includes('Stop')))) {
-    fail('addressed-delivery must be the only such binding and the last matching Claude Code Stop guard');
+    fail('the Stop addressed-delivery presenter must be the last matching Claude Code Stop guard');
   }
   return { schema: SCHEMA, searchPath, subscribers };
 }
@@ -188,7 +207,9 @@ export const matchReconcile = (config) => config.subscribers.filter((subscriber)
 /** Whether config defines any guard for (harness, kind, nativeEvent), ignoring tools.
  * @param {import("./types.js").Subscribers} config @param {string} harness @param {string} kind @param {string} nativeEvent */
 export function hasConfiguredGuard(config, harness, kind, nativeEvent) {
+  // A mid-turn presenter never refuses, so it leaves the guardless oversized-input exemption in place.
   return config.subscribers.some((subscriber) => subscriber.role === 'guard'
+    && !(subscriber.purpose === 'addressed-delivery' && kind !== 'turn-end')
     && (/** @type {string[]} */ (subscriber.kinds)).includes(kind)
     && admits(subscriber, harness)
     && selects(subscriber, nativeEvent));

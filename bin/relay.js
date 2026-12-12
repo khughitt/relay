@@ -189,6 +189,14 @@ export async function main(rawArgs, { env = process.env,
     if (cmdName === 'reap') return await (await import('../src/cli/registry.js')).reap(parse(rest, { harness: false }), output, reap);
     if (cmdName === 'serve') return await (await import('../src/cli/service.js')).serve(rest, env);
     if (cmdName === 'ask') return await (await import('../src/cli/service.js')).ask(rest, output, env, stdin);
+    if (cmdName === 'addressed-context') {
+      flags(rest, cmd);
+      const { runAddressedContext } = await import('../src/cli/addressed-context.js');
+      const result = await runAddressedContext(stdin, env);
+      await out(`${JSON.stringify(result.reply)}\n`);
+      if (result.diagnostic) await err(`ADDRESSED_LOOKUP_FAILED: ${result.diagnostic}\n`);
+      return 0;
+    }
     if (cmdName === 'addressed-stop') {
       const f = flags(rest, cmd);
       const { runAddressedStop } = await import('../src/cli/addressed-stop.js');
