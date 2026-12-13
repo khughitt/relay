@@ -25,7 +25,10 @@ test('the qualification workload is the frozen table, and the pilot bounds are u
     supervisorAlone: { samples: 50, bounds: { combinedP99Ms: 150, combinedMaxMs: 250 } },
     noSubscriber: { warmups: 20, samples: 200 },
   });
-  assert.deepEqual(q.schedules, { 'claude-code': { kind: 'parallel', evidence: 'https://code.claude.com/docs/en/hooks#hook-handler-fields' } });
+  assert.deepEqual(Object.keys(q.schedules).sort(), ['claude-code', 'codex']);
+  assert.deepEqual(q.schedules['claude-code'], { kind: 'parallel', evidence: 'https://code.claude.com/docs/en/hooks#hook-handler-fields' });
+  assert.equal(q.schedules.codex.kind, 'parallel');
+  assert.match(q.schedules.codex.evidence, /relay-ab1911.*Codex 0\.172\.0/);
 });
 
 // One complete, passing result for one host and runtime; each test perturbs a copy.
@@ -98,6 +101,14 @@ test('one host per platform: a single host on Node 22 and the development runtim
   assert.equal(judge(samples, workload).passed, false);
 });
 
+test('a Codex route is judged against the verified Codex schedule', () => {
+  const codex = oneHost().map((r) => ({ ...r, route: { ...r.route, harness: 'codex' }, manifest: { ...r.manifest, harness: 'codex' } }));
+  const verdict = judge(codex, workload);
+  assert.deepEqual(verdict.failures, []);
+  assert.equal(verdict.passed, true);
+  assert.ok(verdict.evidence.every((e) => e.includes('codex PreToolUse')));
+});
+
 test('the judge refuses incomplete, mismatched or unsound evidence', () => {
   assert.deepEqual(judge([], workload).failures, ['no results']);
   const cases = [
@@ -130,7 +141,7 @@ test('the judge refuses incomplete, mismatched or unsound evidence', () => {
     ['supervisor alone tail', /supervisor-alone/, (s) => { s[0].conditions.supervisorAlone[0].combinedMs = 251; }],
     ['pilot results', /pilot/, (s) => { s[0].mode = 'pilot'; }],
     ['speculative start unobserved', /speculative/, (s) => { Object.assign(s[0].conditions.noSubscriber, { speculative: range(200, () => 95) }); s[0].conditions.noSubscriber.starts.speculative = false; }],
-    ['unscheduled harness', /scheduling evidence/, (s) => { for (const r of s) { r.route.harness = 'codex'; r.manifest.harness = 'codex'; } }],
+    ['unscheduled harness', /scheduling evidence/, (s) => { for (const r of s) { r.route.harness = 'agy'; r.manifest.harness = 'agy'; } }],
     ['no harness ancestor check', /harness ancestor/, (s) => { delete s[0].harnessAncestor; }],
     ['hooks borrowed another session', /harness ancestor/, (s) => { s[3].harnessAncestor.resolved = 1; }],
   ];

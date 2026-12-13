@@ -17,7 +17,10 @@
     "note": "Final route qualification table (plan revision 3, Final route qualification): calls per path/event/runtime/host and Binding gates, verbatim. Baseline is the per-host/event deployed composition or native-only path.",
     "outerMs": 20000, "timeoutMs": 1000, "contextChars": 64, "payloadBytes": 1024, "wallMs": 600000,
     "runtimes": {"floorMajor": 22, "development": "any other major"},
-    "schedules": {"claude-code": {"kind": "parallel", "evidence": "https://code.claude.com/docs/en/hooks#hook-handler-fields"}},
+    "schedules": {
+      "claude-code": {"kind": "parallel", "evidence": "https://code.claude.com/docs/en/hooks#hook-handler-fields"},
+      "codex": {"kind": "parallel", "evidence": "relay-ab1911 live schedule probe, Codex 0.172.0 interactive on linux at relay b66a180 (attachment codex-0.172.0-probe-verdicts-b66a180.json, sha256 1647bb7d0dd5d0446625554495a84973a639a29634240458d59ddbc086ed0aa5): two 2 s hooks per event started together and overlapped 1917-2015 ms on all 11 dispatches across SessionStart, UserPromptSubmit, PreToolUse, PermissionRequest, Stop, SubagentStart and SubagentStop; Codex 0.165.0 source runs matching handlers through FuturesUnordered (hooks/src/engine/dispatcher.rs)"}
+    },
     "conditions": {
       "warm": {"warmups": 20, "samples": 200, "bounds": {"p95DeltaMs": 100, "p99DeltaMs": 150, "maxDeltaMs": 250, "absoluteMaxMs": 1000}},
       "cold": {"samples": 50, "bounds": {"p99DeltaMs": 200, "maxDeltaMs": 300, "absoluteMaxMs": 1500}},

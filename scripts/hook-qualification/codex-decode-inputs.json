@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "note": "Decode-only timed inputs for Codex routes until relay-2da1aa freezes Codex latency manifests (docs/runbooks/hook-qualification.md, Codex decode-only timed inputs). The contract probe and decode.mjs build each timed input from harness, event, fixture, payload and padField exactly as run.mjs times one; run.mjs refuses this set. The Codex latency manifests reuse each payload and padField.",
+  "note": "Decode-only timed inputs for every Codex installer route (docs/runbooks/hook-qualification.md, Codex decode-only timed inputs). The contract probe and decode.mjs build each timed input from harness, event, fixture, payload and padField exactly as run.mjs times one; run.mjs refuses this set. Each route but SessionEnd carries the payload and padField its frozen Codex latency manifest times (relay-2da1aa), so a host's contract probe decodes every route against the measured input without that host's manifest set.",
   "manifests": [
     {
       "schema": 1,
@@ -16,8 +16,170 @@
         "permission_mode": "default",
         "transcript_path": "/home/u/.codex/sessions/rollout.jsonl"
       },
-      "padField": ["model"],
+      "padField": [
+        "model"
+      ],
       "note": "tests/fixtures/hook-events/codex.SessionStart.input.json minus cwd, plus the permission_mode field Codex 0.177.1 sends; padded on model, which stays a valid fact at the workload's payloadBytes."
+    },
+    {
+      "schema": 1,
+      "harness": "codex",
+      "mode": "interactive",
+      "event": "SubagentStart",
+      "fixture": "fixture",
+      "payload": {
+        "session_id": "qualification-SubagentStart",
+        "hook_event_name": "SubagentStart",
+        "model": "gpt-6",
+        "permission_mode": "default",
+        "transcript_path": "/home/u/.codex/sessions/rollout.jsonl",
+        "turn_id": "turn-1",
+        "agent_id": "worker-1",
+        "agent_type": "default"
+      },
+      "padField": [
+        "model"
+      ],
+      "note": "The payload and padField the frozen Codex latency manifest for this route times: relay tests/fixtures/hook-events codex.<event>.input.json at 1f1c28da minus cwd; plus the raw fields Codex 0.177.3 sends on this event (contract run codex-0.177.3-interactive-20261212T090125Z selection-routes payloads)."
+    },
+    {
+      "schema": 1,
+      "harness": "codex",
+      "mode": "interactive",
+      "event": "UserPromptSubmit",
+      "fixture": "fixture",
+      "payload": {
+        "session_id": "qualification-UserPromptSubmit",
+        "hook_event_name": "UserPromptSubmit",
+        "model": "gpt-6",
+        "permission_mode": "default",
+        "transcript_path": "/home/u/.codex/sessions/rollout.jsonl",
+        "turn_id": "turn-1",
+        "agent_id": "worker-1",
+        "agent_type": "default",
+        "prompt": "continue"
+      },
+      "padField": [
+        "prompt"
+      ],
+      "note": "The payload and padField the frozen Codex latency manifest for this route times: relay tests/fixtures/hook-events codex.<event>.input.json at 1f1c28da minus cwd; plus the raw fields Codex 0.177.3 sends on this event (contract run codex-0.177.3-interactive-20261212T090125Z selection-routes payloads); agent_id and agent_type as on a worker thread's prompt, so the root identity a worker prompt decodes is timed too."
+    },
+    {
+      "schema": 1,
+      "harness": "codex",
+      "mode": "interactive",
+      "event": "PreToolUse",
+      "fixture": "fixture",
+      "payload": {
+        "session_id": "qualification-PreToolUse",
+        "hook_event_name": "PreToolUse",
+        "model": "gpt-6",
+        "permission_mode": "default",
+        "transcript_path": "/home/u/.codex/sessions/rollout.jsonl",
+        "turn_id": "turn-1",
+        "tool_name": "Bash",
+        "tool_use_id": "call_1",
+        "tool_input": {
+          "command": "ls",
+          "message": "spawn a worker",
+          "targets": [
+            "worker-1"
+          ],
+          "timeout_ms": 120000
+        }
+      },
+      "padField": [
+        "tool_input",
+        "command"
+      ],
+      "note": "The payload and padField the frozen Codex latency manifest for this route times: relay tests/fixtures/hook-events codex.<event>.input.json at 1f1c28da minus cwd; plus the raw fields Codex 0.177.3 sends on this event (contract run codex-0.177.3-interactive-20261212T090125Z selection-routes payloads); tool_input also carries the keys of spawn_agent (message) and wait_agent (targets, timeout_ms), which the route's one case (matcher *) also selects (wait_agent seen in codex-0.177.3-print-20261212T100411Z)."
+    },
+    {
+      "schema": 1,
+      "harness": "codex",
+      "mode": "interactive",
+      "event": "PermissionRequest",
+      "fixture": "fixture",
+      "payload": {
+        "session_id": "qualification-PermissionRequest",
+        "hook_event_name": "PermissionRequest",
+        "model": "gpt-6",
+        "permission_mode": "default",
+        "transcript_path": "/home/u/.codex/sessions/rollout.jsonl",
+        "turn_id": "turn-1",
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "rm -rf build",
+          "description": "remove the build directory"
+        }
+      },
+      "padField": [
+        "tool_input",
+        "command"
+      ],
+      "note": "The payload and padField the frozen Codex latency manifest for this route times: relay tests/fixtures/hook-events codex.<event>.input.json at 1f1c28da minus cwd; plus the raw fields Codex 0.177.3 sends on this event (contract run codex-0.177.3-interactive-20261212T090125Z selection-routes payloads)."
+    },
+    {
+      "schema": 1,
+      "harness": "codex",
+      "mode": "interactive",
+      "event": "Stop",
+      "fixture": "fixture",
+      "payload": {
+        "session_id": "qualification-Stop",
+        "hook_event_name": "Stop",
+        "model": "gpt-6",
+        "permission_mode": "default",
+        "transcript_path": "/home/u/.codex/sessions/rollout.jsonl",
+        "turn_id": "turn-1",
+        "stop_hook_active": true,
+        "last_assistant_message": "done"
+      },
+      "padField": [
+        "last_assistant_message"
+      ],
+      "note": "The payload and padField the frozen Codex latency manifest for this route times: relay tests/fixtures/hook-events codex.<event>.input.json at 1f1c28da minus cwd; plus the raw fields Codex 0.177.3 sends on this event (contract run codex-0.177.3-interactive-20261212T090125Z selection-routes payloads)."
+    },
+    {
+      "schema": 1,
+      "harness": "codex",
+      "mode": "interactive",
+      "event": "SubagentStop",
+      "fixture": "fixture",
+      "payload": {
+        "session_id": "qualification-SubagentStop",
+        "hook_event_name": "SubagentStop",
+        "model": "gpt-6",
+        "permission_mode": "default",
+        "transcript_path": "/home/u/.codex/sessions/rollout.jsonl",
+        "turn_id": "turn-1",
+        "agent_transcript_path": "/home/u/.codex/sessions/worker.jsonl",
+        "agent_id": "worker-1",
+        "agent_type": "default",
+        "stop_hook_active": false,
+        "last_assistant_message": "child done"
+      },
+      "padField": [
+        "last_assistant_message"
+      ],
+      "note": "The payload and padField the frozen Codex latency manifest for this route times: relay tests/fixtures/hook-events codex.<event>.input.json at 1f1c28da minus cwd; plus the raw fields Codex 0.177.3 sends on this event (contract run codex-0.177.3-interactive-20261212T090125Z selection-routes payloads)."
+    },
+    {
+      "schema": 1,
+      "harness": "codex",
+      "mode": "interactive",
+      "event": "SessionEnd",
+      "fixture": "fixture",
+      "payload": {
+        "session_id": "qualification-SessionEnd",
+        "hook_event_name": "SessionEnd",
+        "reason": "other",
+        "transcript_path": "/home/u/.codex/sessions/rollout.jsonl"
+      },
+      "padField": [
+        "session_id"
+      ],
+      "note": "tests/fixtures/hook-events/codex.SessionEnd.input.json minus cwd, plus the reason and transcript_path fields Codex 0.177.3 sends; decode-only, since no subscriber in the measured composition selects a Codex session end."
     }
   ]
 }
