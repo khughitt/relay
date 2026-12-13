@@ -329,6 +329,40 @@ test('a Stop template may declare the addressed guard as candidate-only work', (
   assert.equal(validateManifest(manifest, { harness: 'claude-code', event: 'Stop' }).candidateOnly, 'candidate:addressed-delivery');
 });
 
+// The same template with a new notice declared as a candidate notice.
+const NOTICE = { name: 'late-notice', role: 'notice', kinds: ['session-start'], harnesses: ['claude-code'], argv: ['relay-fixture-notice'], timeoutMs: 1000 };
+function declareNotice(f) {
+  const templateFile = join(f.root, 'template.json'), candidateFile = join(f.root, 'candidate.json');
+  const template = JSON.parse(readFileSync(templateFile, 'utf8')), candidate = JSON.parse(readFileSync(candidateFile, 'utf8'));
+  candidate.subscribers.push(NOTICE);
+  template.manifests[0].candidate.configSha256 = f.write(candidateFile, candidate);
+  template.manifests[0].candidateNotices = ['candidate:late-notice'];
+  f.write(templateFile, template);
+}
+
+test('a template may declare a candidate notice, and the freeze refuses one the live deployment runs', async (t) => {
+  await t.test('declared', (tt) => {
+    const f = setup(tt, 'SessionStart', 'session-start', 'startup|resume', start);
+    declareNotice(f);
+    const result = f.freeze();
+    assert.equal(result.status, 0, result.stderr);
+    const [manifest] = JSON.parse(readFileSync(join(f.output, 'sessionstart-manifest.json'), 'utf8')).manifests;
+    assert.deepEqual(validateManifest(manifest, { harness: 'claude-code', event: 'SessionStart' }).candidateNotices, ['candidate:late-notice']);
+  });
+  await t.test('already deployed', (tt) => {
+    const f = setup(tt, 'SessionStart', 'session-start', 'startup|resume', start);
+    declareNotice(f);
+    // The live deployment and its fixture both run it, so only the declaration is wrong.
+    for (const file of [join(f.root, 'installed subscribers.json'), join(f.root, f.deployedName)]) {
+      const config = JSON.parse(readFileSync(file, 'utf8')); config.subscribers.push({ ...NOTICE, harnesses: undefined, argv: ['relay-fixture-observer'] }); f.write(file, config);
+    }
+    const result = f.freeze();
+    assert.equal(result.status, 1, result.stdout);
+    assert.match(result.stderr, /deployed side already runs late-notice/);
+    assert.equal(existsSync(f.output), false);
+  });
+});
+
 test('the freeze refuses a declared addition the configurations do not bear out', async (t) => {
   const deployedGuard = { name: 'addressed', role: 'guard', kinds: ['turn-end'], argv: ['relay', 'addressed', 'stop'], timeoutMs: 1000 };
   const cases = [

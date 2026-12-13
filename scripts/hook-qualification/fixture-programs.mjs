@@ -27,6 +27,9 @@ export const fixturePrograms = (contextChars) => ({
   relay: { work: ADDRESSED_WORK, reply: ALLOW },
 });
 
+/** The work digest every stand-in but the addressed guard's runs, which a declared candidate notice must have run. */
+export const FIXTURE_WORK_SHA256 = digestOf(WORK);
+
 /** The work digest of the addressed guard's stand-in, which a declared addition must have run. */
 export const ADDRESSED_WORK_SHA256 = digestOf(ADDRESSED_WORK);
 

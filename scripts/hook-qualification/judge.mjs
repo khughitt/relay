@@ -15,7 +15,7 @@ import { readFileSync } from 'node:fs';
 import { isEntry } from './entry.mjs';
 import { statistics } from './statistics.mjs';
 import { validateManifest, checkRetainedWork } from './baseline.mjs';
-import { ADDRESSED_WORK_SHA256 } from './fixture-programs.mjs';
+import { ADDRESSED_WORK_SHA256, FIXTURE_WORK_SHA256 } from './fixture-programs.mjs';
 
 /** @param {string} runtime */
 const major = (runtime) => Number(/^v(\d+)\./.exec(runtime)?.[1] ?? NaN);
@@ -58,6 +58,8 @@ export function judge(samples, workload) {
   // declaration and the same selected program.
   const additions = new Set(samples.map((r) => JSON.stringify([r.manifest?.candidateOnly ?? null, r.addition?.invocation ?? null, r.addition?.sha256 ?? null, r.addition?.work ?? null])));
   if (additions.size !== 1) failures.push('the candidate-only addition metadata differs across results');
+  const notices = new Set(samples.map((r) => JSON.stringify([r.manifest?.candidateNotices ?? null, r.notices ?? null])));
+  if (notices.size !== 1) failures.push('the candidate notice metadata differs across results');
   const schedule = q.schedules[route.harness];
   if (!schedule) failures.push(`${route.harness} has no verified scheduling evidence; its routes stay unmeasured`);
   for (const r of samples) {
@@ -79,6 +81,7 @@ export function judge(samples, workload) {
       if (!base || base !== cand) failures.push(`${where}: ${entry.invocation} runs different fixture work on the two sides`);
     }
     if (manifest.candidateOnly !== undefined) judgeAddition(r, where, manifest.candidateOnly, failures);
+    for (const notice of manifest.candidateNotices ?? []) judgeNotice(r, where, notice, failures);
     judgeConditions(r, where, manifest, c, failures, incomplete, rows);
     const warm = r.conditions?.warm;
     if (warm?.baseline?.length && warm?.candidate?.length) {
@@ -177,6 +180,18 @@ function judgeAddition(r, where, addition, failures) {
       if (off.length) failures.push(`${where}: ${off.length} ${name} ${side} sample(s) did not run the addressed guard ${runs === 1 ? 'exactly once' : 'zero times'} (observed ${[...new Set(off.map((/** @type {any} */ s) => s.addressedInvocations ?? 'none'))].join(', ')})`);
     }
   }
+}
+
+/**
+ * A declared candidate notice's own evidence: its selected program ran the standard fixture work. Its
+ * one run per timed candidate sample is in that sample's invocation count, and its cost inside the
+ * candidate durations the unchanged gates judge.
+ * @param {any} r @param {string} where @param {string} notice @param {string[]} failures
+ */
+function judgeNotice(r, where, notice, failures) {
+  const n = Array.isArray(r.notices) ? r.notices.find((/** @type {any} */ x) => x?.invocation === notice) : undefined;
+  if (!n || !/^[0-9a-f]{64}$/.test(n.sha256 ?? '')) { failures.push(`${where}: the candidate notice ${notice} has no selected program evidence`); return; }
+  if (n.work !== FIXTURE_WORK_SHA256 || r.fixtures?.candidate?.[notice] !== FIXTURE_WORK_SHA256) failures.push(`${where}: the candidate notice ${notice} ran work that is not the standard fixture work`);
 }
 
 /** Every branch had started before the first one finished. @param {{startedMs: number, elapsedMs: number}[]|undefined} branches */

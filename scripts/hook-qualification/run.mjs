@@ -22,7 +22,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { cpus } from 'node:os';
 import { isEntry } from './entry.mjs';
 import { statistics } from './statistics.mjs';
-import { validateManifest, checkAddition, checkRetainedWork, runBaseline, workLists } from './baseline.mjs';
+import { validateManifest, checkAddition, checkNotices, checkRetainedWork, runBaseline, workLists } from './baseline.mjs';
 import { judge } from './judge.mjs';
 import { packageFiles } from './deployment.mjs';
 import { CANDIDATE_HOOK_PATH, renderCandidate, selectPrograms } from './candidate-config.mjs';
@@ -244,6 +244,7 @@ async function runRoute(options) {
   const migrating = baselineBranches.filter((/** @type {any} */ b) => b.role === 'native' && b.migrates !== false);
   const lists = workLists({ deployed: deployedSubscribers, candidate: candidateSubscribers, native: migrating.map((/** @type {any} */ b) => b.name) });
   const addition = checkAddition(manifest, { candidate: candidateSubscribers, deployed: deployedSubscribers ? [deployedSubscribers] : [] });
+  const notices = checkNotices(manifest, { candidate: candidateSubscribers, deployed: deployedSubscribers ? [deployedSubscribers] : [] });
   checkRetainedWork(manifest, lists);
   // Each baseline invocation is identified by the work its fixture program does; a program that is
   // not the prepared one, or changed since, identifies nothing.
@@ -254,6 +255,7 @@ async function runRoute(options) {
   const first = candidateSubscribers.subscribers[0];
   if (!first) refuse(`${options.one}: the candidate config has no subscriber for the failure conditions`);
   if (first.name === addition) refuse(`${options.one}: the failure probes would replace the addressed guard ${addition}; they replace a retained subscriber`);
+  if (notices.includes(first.name)) refuse(`${options.one}: the failure probes would replace the candidate notice ${first.name}; they replace a retained subscriber`);
   const derived = (/** @type {string} */ name, /** @type {any} */ change) => {
     const value = structuredClone(candidateSubscribers);
     value.subscribers[0] = { ...value.subscribers[0], ...change };
@@ -418,6 +420,7 @@ async function runRoute(options) {
       entry: join(candidate, 'bin/relay.js'), configSha256: manifest.candidate.configSha256, measuredConfigSha256: sha(candidateConfig), selected },
     manifest, manifestSetSha256: sha(setFile), workloadSha256: sha(workloadFile), deployedDigest, workLists: lists, fixtures,
     ...(addition === null ? {} : { addition: { invocation: manifest.candidateOnly, subscriber: addition, program: selected[addition].path, sha256: selected[addition].sha256, work: selected[addition].work } }),
+    ...(notices.length === 0 ? {} : { notices: notices.map((name) => ({ invocation: `candidate:${name}`, subscriber: name, program: selected[name].path, sha256: selected[name].sha256, work: selected[name].work })) }),
     derivedConfigs: { missing: sha(missingConfig), timeout: sha(hangConfig) }, payloadBytes: Buffer.byteLength(payload), conditions,
     label: 'synthetic transport evidence: fixture bodies stand in for policy commands, whose own cost is replayed before each policy cutover',
   };
