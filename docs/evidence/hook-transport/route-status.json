@@ -2954,6 +2954,273 @@
       "harness": "codex",
       "build": [
         {
+          "relayCommit": "1f1c28da62e7867caf3acaddf16ba13079a37e85",
+          "configDigest": "8b6b51ee070ed5c21e89be454a741516d2a75bc3db3a6104543d4f3960fb99c2",
+          "platform": "linux",
+          "note": "relay-2da1aa: host-a's deployed Codex composition at relay v0.5.0 (the subscriber config the Claude Code six-route entry also measured): familiar observer on SessionStart, UserPromptSubmit, PreToolUse, PermissionRequest and Stop, familiar-codex-workers on SubagentStart and SubagentStop; native lines (claude-profile, capture-notice, claim-guard, harness-state-refresh, turn-pause) stay native. Measured at outerMs 20000, no larger than the 600 s bindings. SessionEnd is absent: no subscriber selects a Codex session end, so it was not measured (relay-d6346d).",
+          "routes": [
+            {
+              "event": "SessionStart",
+              "role": "observer",
+              "outerMs": 600000,
+              "cases": [
+                "all"
+              ],
+              "failure": {
+                "status": "passed",
+                "evidence": [
+                  "fixture failure replies (test/dispatch.test.js, test/stop-recovery.test.js) on Node 22.23.2 and 26.5.0 at 1f1c28da62e7867caf3acaddf16ba13079a37e85 (89 tests, 2026-11-24)"
+                ]
+              },
+              "cleanup": {
+                "status": "unsupported",
+                "evidence": [
+                  "relay v0.5.0 predates relay-e200ec's fix (810d9703456b, first released in v0.12.0): on a Codex hook timeout Codex kills relay's process group and hung subscribers outlive the dispatcher and supervisor (relay-ab1911 live outer-timeout probe, codex 0.172.0 interactive, relay b66a180a07ac, verdicts attached to relay-ab1911 as codex-0.172.0-probe-verdicts-b66a180.json)"
+                ],
+                "owner": "relay-d6346d"
+              },
+              "latency": {
+                "status": "passed",
+                "evidence": [
+                  "host=host-a outerMs=20000 runtime=v22.23.2 codex SessionStart commit=1f1c28da62e7867caf3acaddf16ba13079a37e85 baseline=deployed-relay-plus-native warm p95 delta -6.1 p99 delta -7.0 max delta -0.8 ms",
+                  "host=host-a outerMs=20000 runtime=v26.5.0 codex SessionStart commit=1f1c28da62e7867caf3acaddf16ba13079a37e85 baseline=deployed-relay-plus-native warm p95 delta -4.6 p99 delta -3.6 max delta -5.2 ms",
+                  "judge.mjs at 5e61636b11bae361599f11d2add5bc96de8cc13f (its judge function, run through the task scratch tools/judge-codex.mjs with workload.json at relay eeb38a7, sha256 22494fe225ba2d9e930461b012439ae3a5c2e716e7e7d3607fce8010706df63a): passed, complete, no failures over host-a's results (Node 22.23.2 and 26.5.0; manifest set 544815d2, codex 0.177.3 recorded), 2026-12-13; judge output sha256 ade157c9fe3b463a0287120c416ce69f844dbb7d669c9b628867692835fc1053; summary attached to relay-2da1aa as judge-codex-summary.md",
+                  "candidate config sha256 prefix 58140e17b31073a7: the deployed v0.5.0 subscriber for this event (familiar, config 8b6b51ee070ed5c21e89be454a741516d2a75bc3db3a6104543d4f3960fb99c2) normalized to the 1000 ms fixture observer; native lines retained on both sides: claude-profile, capture-notice (composition ruling, relay-2da1aa, 2026-12-12)"
+                ]
+              },
+              "policyEquivalence": {
+                "status": "passed",
+                "evidence": [
+                  "observer familiar: relay's ruling on relay-d487c1 (2026-11-24) that no policy equivalence is owed for familiar, relay's already-deployed observer line with no native counterpart and no displaced policy; familiar-codex-workers runs the same familiar observe command for Codex child events (relay-2da1aa, 2026-12-13)",
+                  "composition ruling on relay-2da1aa (2026-12-12): the candidate is host-a's deployed v0.5.0 subscriber for this Codex event and migrates no native line"
+                ]
+              }
+            },
+            {
+              "event": "SubagentStart",
+              "role": "observer",
+              "outerMs": 600000,
+              "cases": [
+                "all"
+              ],
+              "failure": {
+                "status": "passed",
+                "evidence": [
+                  "fixture failure replies (test/dispatch.test.js, test/stop-recovery.test.js) on Node 22.23.2 and 26.5.0 at 1f1c28da62e7867caf3acaddf16ba13079a37e85 (89 tests, 2026-11-24)"
+                ]
+              },
+              "cleanup": {
+                "status": "unsupported",
+                "evidence": [
+                  "relay v0.5.0 predates relay-e200ec's fix (810d9703456b, first released in v0.12.0): on a Codex hook timeout Codex kills relay's process group and hung subscribers outlive the dispatcher and supervisor (relay-ab1911 live outer-timeout probe, codex 0.172.0 interactive, relay b66a180a07ac, verdicts attached to relay-ab1911 as codex-0.172.0-probe-verdicts-b66a180.json)"
+                ],
+                "owner": "relay-d6346d"
+              },
+              "latency": {
+                "status": "passed",
+                "evidence": [
+                  "host=host-a outerMs=20000 runtime=v22.23.2 codex SubagentStart commit=1f1c28da62e7867caf3acaddf16ba13079a37e85 baseline=deployed-relay-plus-native warm p95 delta 2.2 p99 delta -1.7 max delta -1.9 ms",
+                  "host=host-a outerMs=20000 runtime=v26.5.0 codex SubagentStart commit=1f1c28da62e7867caf3acaddf16ba13079a37e85 baseline=deployed-relay-plus-native warm p95 delta -0.6 p99 delta 0.9 max delta 2.0 ms",
+                  "judge.mjs at 5e61636b11bae361599f11d2add5bc96de8cc13f (its judge function, run through the task scratch tools/judge-codex.mjs with workload.json at relay eeb38a7, sha256 22494fe225ba2d9e930461b012439ae3a5c2e716e7e7d3607fce8010706df63a): passed, complete, no failures over host-a's results (Node 22.23.2 and 26.5.0; manifest set 544815d2, codex 0.177.3 recorded), 2026-12-13; judge output sha256 21b8e2b610005f4c98a64d2081d5368b867889608d3b12b04b9246f8288911c9; summary attached to relay-2da1aa as judge-codex-summary.md",
+                  "candidate config sha256 prefix 3e69fd15fa69ea1c: the deployed v0.5.0 subscriber for this event (familiar-codex-workers, config 8b6b51ee070ed5c21e89be454a741516d2a75bc3db3a6104543d4f3960fb99c2) normalized to the 1000 ms fixture observer; native lines retained on both sides: turn-pause (composition ruling, relay-2da1aa, 2026-12-12)"
+                ]
+              },
+              "policyEquivalence": {
+                "status": "passed",
+                "evidence": [
+                  "observer familiar-codex-workers: relay's ruling on relay-d487c1 (2026-11-24) that no policy equivalence is owed for familiar, relay's already-deployed observer line with no native counterpart and no displaced policy; familiar-codex-workers runs the same familiar observe command for Codex child events (relay-2da1aa, 2026-12-13)",
+                  "composition ruling on relay-2da1aa (2026-12-12): the candidate is host-a's deployed v0.5.0 subscriber for this Codex event and migrates no native line"
+                ]
+              }
+            },
+            {
+              "event": "UserPromptSubmit",
+              "role": "observer",
+              "outerMs": 600000,
+              "cases": [
+                "all"
+              ],
+              "failure": {
+                "status": "passed",
+                "evidence": [
+                  "fixture failure replies (test/dispatch.test.js, test/stop-recovery.test.js) on Node 22.23.2 and 26.5.0 at 1f1c28da62e7867caf3acaddf16ba13079a37e85 (89 tests, 2026-11-24)"
+                ]
+              },
+              "cleanup": {
+                "status": "unsupported",
+                "evidence": [
+                  "relay v0.5.0 predates relay-e200ec's fix (810d9703456b, first released in v0.12.0): on a Codex hook timeout Codex kills relay's process group and hung subscribers outlive the dispatcher and supervisor (relay-ab1911 live outer-timeout probe, codex 0.172.0 interactive, relay b66a180a07ac, verdicts attached to relay-ab1911 as codex-0.172.0-probe-verdicts-b66a180.json)"
+                ],
+                "owner": "relay-d6346d"
+              },
+              "latency": {
+                "status": "passed",
+                "evidence": [
+                  "host=host-a outerMs=20000 runtime=v22.23.2 codex UserPromptSubmit commit=1f1c28da62e7867caf3acaddf16ba13079a37e85 baseline=deployed-relay-plus-native warm p95 delta 0.5 p99 delta 2.8 max delta 0.9 ms",
+                  "host=host-a outerMs=20000 runtime=v26.5.0 codex UserPromptSubmit commit=1f1c28da62e7867caf3acaddf16ba13079a37e85 baseline=deployed-relay-plus-native warm p95 delta 0.0 p99 delta 1.8 max delta -2.8 ms",
+                  "judge.mjs at 5e61636b11bae361599f11d2add5bc96de8cc13f (its judge function, run through the task scratch tools/judge-codex.mjs with workload.json at relay eeb38a7, sha256 22494fe225ba2d9e930461b012439ae3a5c2e716e7e7d3607fce8010706df63a): passed, complete, no failures over host-a's results (Node 22.23.2 and 26.5.0; manifest set 544815d2, codex 0.177.3 recorded), 2026-12-13; judge output sha256 54cd729045b9be605efde7e07d508a5131bfe532177149cac96e764ed08bb7d2; summary attached to relay-2da1aa as judge-codex-summary.md",
+                  "candidate config sha256 prefix 9619652df29e46f9: the deployed v0.5.0 subscriber for this event (familiar, config 8b6b51ee070ed5c21e89be454a741516d2a75bc3db3a6104543d4f3960fb99c2) normalized to the 1000 ms fixture observer; native lines retained on both sides: turn-pause (composition ruling, relay-2da1aa, 2026-12-12)"
+                ]
+              },
+              "policyEquivalence": {
+                "status": "passed",
+                "evidence": [
+                  "observer familiar: relay's ruling on relay-d487c1 (2026-11-24) that no policy equivalence is owed for familiar, relay's already-deployed observer line with no native counterpart and no displaced policy; familiar-codex-workers runs the same familiar observe command for Codex child events (relay-2da1aa, 2026-12-13)",
+                  "composition ruling on relay-2da1aa (2026-12-12): the candidate is host-a's deployed v0.5.0 subscriber for this Codex event and migrates no native line"
+                ]
+              }
+            },
+            {
+              "event": "PreToolUse",
+              "role": "observer",
+              "outerMs": 600000,
+              "cases": [
+                "all"
+              ],
+              "failure": {
+                "status": "passed",
+                "evidence": [
+                  "fixture failure replies (test/dispatch.test.js, test/stop-recovery.test.js) on Node 22.23.2 and 26.5.0 at 1f1c28da62e7867caf3acaddf16ba13079a37e85 (89 tests, 2026-11-24)"
+                ]
+              },
+              "cleanup": {
+                "status": "unsupported",
+                "evidence": [
+                  "relay v0.5.0 predates relay-e200ec's fix (810d9703456b, first released in v0.12.0): on a Codex hook timeout Codex kills relay's process group and hung subscribers outlive the dispatcher and supervisor (relay-ab1911 live outer-timeout probe, codex 0.172.0 interactive, relay b66a180a07ac, verdicts attached to relay-ab1911 as codex-0.172.0-probe-verdicts-b66a180.json)"
+                ],
+                "owner": "relay-d6346d"
+              },
+              "latency": {
+                "status": "passed",
+                "evidence": [
+                  "host=host-a outerMs=20000 runtime=v22.23.2 codex PreToolUse commit=1f1c28da62e7867caf3acaddf16ba13079a37e85 baseline=deployed-relay-plus-native warm p95 delta 1.8 p99 delta 1.6 max delta 0.9 ms",
+                  "host=host-a outerMs=20000 runtime=v26.5.0 codex PreToolUse commit=1f1c28da62e7867caf3acaddf16ba13079a37e85 baseline=deployed-relay-plus-native warm p95 delta -0.4 p99 delta -0.3 max delta 1.1 ms",
+                  "judge.mjs at 5e61636b11bae361599f11d2add5bc96de8cc13f (its judge function, run through the task scratch tools/judge-codex.mjs with workload.json at relay eeb38a7, sha256 22494fe225ba2d9e930461b012439ae3a5c2e716e7e7d3607fce8010706df63a): passed, complete, no failures over host-a's results (Node 22.23.2 and 26.5.0; manifest set 544815d2, codex 0.177.3 recorded), 2026-12-13; judge output sha256 0645b04c60a3839fc14bac71ac236379675857f8cd15827f1bb78f199834bb14; summary attached to relay-2da1aa as judge-codex-summary.md",
+                  "candidate config sha256 prefix c0f4f33326550b26: the deployed v0.5.0 subscriber for this event (familiar, config 8b6b51ee070ed5c21e89be454a741516d2a75bc3db3a6104543d4f3960fb99c2) normalized to the 1000 ms fixture observer; native lines retained on both sides: turn-pause (composition ruling, relay-2da1aa, 2026-12-12)"
+                ]
+              },
+              "policyEquivalence": {
+                "status": "passed",
+                "evidence": [
+                  "observer familiar: relay's ruling on relay-d487c1 (2026-11-24) that no policy equivalence is owed for familiar, relay's already-deployed observer line with no native counterpart and no displaced policy; familiar-codex-workers runs the same familiar observe command for Codex child events (relay-2da1aa, 2026-12-13)",
+                  "composition ruling on relay-2da1aa (2026-12-12): the candidate is host-a's deployed v0.5.0 subscriber for this Codex event and migrates no native line"
+                ]
+              }
+            },
+            {
+              "event": "PermissionRequest",
+              "role": "observer",
+              "outerMs": 600000,
+              "cases": [
+                "all"
+              ],
+              "failure": {
+                "status": "passed",
+                "evidence": [
+                  "fixture failure replies (test/dispatch.test.js, test/stop-recovery.test.js) on Node 22.23.2 and 26.5.0 at 1f1c28da62e7867caf3acaddf16ba13079a37e85 (89 tests, 2026-11-24)"
+                ]
+              },
+              "cleanup": {
+                "status": "unsupported",
+                "evidence": [
+                  "relay v0.5.0 predates relay-e200ec's fix (810d9703456b, first released in v0.12.0): on a Codex hook timeout Codex kills relay's process group and hung subscribers outlive the dispatcher and supervisor (relay-ab1911 live outer-timeout probe, codex 0.172.0 interactive, relay b66a180a07ac, verdicts attached to relay-ab1911 as codex-0.172.0-probe-verdicts-b66a180.json)"
+                ],
+                "owner": "relay-d6346d"
+              },
+              "latency": {
+                "status": "passed",
+                "evidence": [
+                  "host=host-a outerMs=20000 runtime=v22.23.2 codex PermissionRequest commit=1f1c28da62e7867caf3acaddf16ba13079a37e85 baseline=deployed-relay-plus-native warm p95 delta 0.8 p99 delta -3.7 max delta 1.0 ms",
+                  "host=host-a outerMs=20000 runtime=v26.5.0 codex PermissionRequest commit=1f1c28da62e7867caf3acaddf16ba13079a37e85 baseline=deployed-relay-plus-native warm p95 delta -1.4 p99 delta -2.9 max delta -0.3 ms",
+                  "judge.mjs at 5e61636b11bae361599f11d2add5bc96de8cc13f (its judge function, run through the task scratch tools/judge-codex.mjs with workload.json at relay eeb38a7, sha256 22494fe225ba2d9e930461b012439ae3a5c2e716e7e7d3607fce8010706df63a): passed, complete, no failures over host-a's results (Node 22.23.2 and 26.5.0; manifest set 544815d2, codex 0.177.3 recorded), 2026-12-13; judge output sha256 912849202faf76e47a5a7666033c07bbe7255b41d385725d4e7524ef6b74dafe; summary attached to relay-2da1aa as judge-codex-summary.md",
+                  "candidate config sha256 prefix f2ef3c93e72fe2b0: the deployed v0.5.0 subscriber for this event (familiar, config 8b6b51ee070ed5c21e89be454a741516d2a75bc3db3a6104543d4f3960fb99c2) normalized to the 1000 ms fixture observer; native lines retained on both sides: none (composition ruling, relay-2da1aa, 2026-12-12)"
+                ]
+              },
+              "policyEquivalence": {
+                "status": "passed",
+                "evidence": [
+                  "observer familiar: relay's ruling on relay-d487c1 (2026-11-24) that no policy equivalence is owed for familiar, relay's already-deployed observer line with no native counterpart and no displaced policy; familiar-codex-workers runs the same familiar observe command for Codex child events (relay-2da1aa, 2026-12-13)",
+                  "composition ruling on relay-2da1aa (2026-12-12): the candidate is host-a's deployed v0.5.0 subscriber for this Codex event and migrates no native line"
+                ]
+              }
+            },
+            {
+              "event": "Stop",
+              "role": "observer",
+              "outerMs": 600000,
+              "cases": [
+                "all"
+              ],
+              "failure": {
+                "status": "passed",
+                "evidence": [
+                  "fixture failure replies (test/dispatch.test.js, test/stop-recovery.test.js) on Node 22.23.2 and 26.5.0 at 1f1c28da62e7867caf3acaddf16ba13079a37e85 (89 tests, 2026-11-24)"
+                ]
+              },
+              "cleanup": {
+                "status": "unsupported",
+                "evidence": [
+                  "relay v0.5.0 predates relay-e200ec's fix (810d9703456b, first released in v0.12.0): on a Codex hook timeout Codex kills relay's process group and hung subscribers outlive the dispatcher and supervisor (relay-ab1911 live outer-timeout probe, codex 0.172.0 interactive, relay b66a180a07ac, verdicts attached to relay-ab1911 as codex-0.172.0-probe-verdicts-b66a180.json)"
+                ],
+                "owner": "relay-d6346d"
+              },
+              "latency": {
+                "status": "passed",
+                "evidence": [
+                  "host=host-a outerMs=20000 runtime=v22.23.2 codex Stop commit=1f1c28da62e7867caf3acaddf16ba13079a37e85 baseline=deployed-relay-plus-native warm p95 delta -3.2 p99 delta -4.8 max delta -8.4 ms",
+                  "host=host-a outerMs=20000 runtime=v26.5.0 codex Stop commit=1f1c28da62e7867caf3acaddf16ba13079a37e85 baseline=deployed-relay-plus-native warm p95 delta -3.5 p99 delta -4.7 max delta 1.8 ms",
+                  "judge.mjs at 5e61636b11bae361599f11d2add5bc96de8cc13f (its judge function, run through the task scratch tools/judge-codex.mjs with workload.json at relay eeb38a7, sha256 22494fe225ba2d9e930461b012439ae3a5c2e716e7e7d3607fce8010706df63a): passed, complete, no failures over host-a's results (Node 22.23.2 and 26.5.0; manifest set 544815d2, codex 0.177.3 recorded), 2026-12-13; judge output sha256 66a92122f8ce2c26c94dd0c160386333d3310148ecbf292620ae60404ae77c17; summary attached to relay-2da1aa as judge-codex-summary.md",
+                  "candidate config sha256 prefix e7107ddc5e5b8a7f: the deployed v0.5.0 subscriber for this event (familiar, config 8b6b51ee070ed5c21e89be454a741516d2a75bc3db3a6104543d4f3960fb99c2) normalized to the 1000 ms fixture observer; native lines retained on both sides: claim-guard, harness-state-refresh, turn-pause (composition ruling, relay-2da1aa, 2026-12-12)"
+                ]
+              },
+              "policyEquivalence": {
+                "status": "passed",
+                "evidence": [
+                  "observer familiar: relay's ruling on relay-d487c1 (2026-11-24) that no policy equivalence is owed for familiar, relay's already-deployed observer line with no native counterpart and no displaced policy; familiar-codex-workers runs the same familiar observe command for Codex child events (relay-2da1aa, 2026-12-13)",
+                  "composition ruling on relay-2da1aa (2026-12-12): the candidate is host-a's deployed v0.5.0 subscriber for this Codex event and migrates no native line"
+                ]
+              }
+            },
+            {
+              "event": "SubagentStop",
+              "role": "observer",
+              "outerMs": 600000,
+              "cases": [
+                "all"
+              ],
+              "failure": {
+                "status": "passed",
+                "evidence": [
+                  "fixture failure replies (test/dispatch.test.js, test/stop-recovery.test.js) on Node 22.23.2 and 26.5.0 at 1f1c28da62e7867caf3acaddf16ba13079a37e85 (89 tests, 2026-11-24)"
+                ]
+              },
+              "cleanup": {
+                "status": "unsupported",
+                "evidence": [
+                  "relay v0.5.0 predates relay-e200ec's fix (810d9703456b, first released in v0.12.0): on a Codex hook timeout Codex kills relay's process group and hung subscribers outlive the dispatcher and supervisor (relay-ab1911 live outer-timeout probe, codex 0.172.0 interactive, relay b66a180a07ac, verdicts attached to relay-ab1911 as codex-0.172.0-probe-verdicts-b66a180.json)"
+                ],
+                "owner": "relay-d6346d"
+              },
+              "latency": {
+                "status": "passed",
+                "evidence": [
+                  "host=host-a outerMs=20000 runtime=v22.23.2 codex SubagentStop commit=1f1c28da62e7867caf3acaddf16ba13079a37e85 baseline=deployed-relay-plus-native warm p95 delta -2.4 p99 delta -5.7 max delta -6.1 ms",
+                  "host=host-a outerMs=20000 runtime=v26.5.0 codex SubagentStop commit=1f1c28da62e7867caf3acaddf16ba13079a37e85 baseline=deployed-relay-plus-native warm p95 delta -2.1 p99 delta 0.8 max delta -5.8 ms",
+                  "judge.mjs at 5e61636b11bae361599f11d2add5bc96de8cc13f (its judge function, run through the task scratch tools/judge-codex.mjs with workload.json at relay eeb38a7, sha256 22494fe225ba2d9e930461b012439ae3a5c2e716e7e7d3607fce8010706df63a): passed, complete, no failures over host-a's results (Node 22.23.2 and 26.5.0; manifest set 544815d2, codex 0.177.3 recorded), 2026-12-13; judge output sha256 26420f14479065ee7dd8e535a9b1a90ecd1cd216ade150e9c6ae914f27a12013; summary attached to relay-2da1aa as judge-codex-summary.md",
+                  "candidate config sha256 prefix f85207ffc65038d1: the deployed v0.5.0 subscriber for this event (familiar-codex-workers, config 8b6b51ee070ed5c21e89be454a741516d2a75bc3db3a6104543d4f3960fb99c2) normalized to the 1000 ms fixture observer; native lines retained on both sides: claim-guard, turn-pause (composition ruling, relay-2da1aa, 2026-12-12)"
+                ]
+              },
+              "policyEquivalence": {
+                "status": "passed",
+                "evidence": [
+                  "observer familiar-codex-workers: relay's ruling on relay-d487c1 (2026-11-24) that no policy equivalence is owed for familiar, relay's already-deployed observer line with no native counterpart and no displaced policy; familiar-codex-workers runs the same familiar observe command for Codex child events (relay-2da1aa, 2026-12-13)",
+                  "composition ruling on relay-2da1aa (2026-12-12): the candidate is host-a's deployed v0.5.0 subscriber for this Codex event and migrates no native line"
+                ]
+              }
+            }
+          ]
+        },
+        {
           "relayCommit": "8fc96c7397d4f70770ef3167ae762bed082aa392",
           "configDigest": null,
           "platform": "linux",
@@ -2981,9 +3248,10 @@
               "latency": {
                 "status": "unknown",
                 "evidence": [
-                  "The contract and cleanup probes did not measure route latency."
+                  "The contract and cleanup probes did not measure route latency.",
+                  "this entry names no composition (configDigest null), so no measurement can fill it; Codex latency for host-a's deployed v0.5.0 composition is in the 1f1c28da / 8b6b51ee entry (relay-2da1aa, 2026-12-13)"
                 ],
-                "owner": "relay-2da1aa"
+                "owner": "relay-d6346d"
               },
               "policyEquivalence": {
                 "status": "unknown",
@@ -3015,9 +3283,10 @@
               "latency": {
                 "status": "unknown",
                 "evidence": [
-                  "The contract and cleanup probes did not measure route latency."
+                  "The contract and cleanup probes did not measure route latency.",
+                  "this entry names no composition (configDigest null), so no measurement can fill it; Codex latency for host-a's deployed v0.5.0 composition is in the 1f1c28da / 8b6b51ee entry (relay-2da1aa, 2026-12-13)"
                 ],
-                "owner": "relay-2da1aa"
+                "owner": "relay-d6346d"
               },
               "policyEquivalence": {
                 "status": "unknown",
@@ -3049,9 +3318,10 @@
               "latency": {
                 "status": "unknown",
                 "evidence": [
-                  "The contract and cleanup probes did not measure route latency."
+                  "The contract and cleanup probes did not measure route latency.",
+                  "this entry names no composition (configDigest null), so no measurement can fill it; Codex latency for host-a's deployed v0.5.0 composition is in the 1f1c28da / 8b6b51ee entry (relay-2da1aa, 2026-12-13)"
                 ],
-                "owner": "relay-2da1aa"
+                "owner": "relay-d6346d"
               },
               "policyEquivalence": {
                 "status": "unknown",
@@ -3083,9 +3353,10 @@
               "latency": {
                 "status": "unknown",
                 "evidence": [
-                  "The contract and cleanup probes did not measure route latency."
+                  "The contract and cleanup probes did not measure route latency.",
+                  "this entry names no composition (configDigest null), so no measurement can fill it; Codex latency for host-a's deployed v0.5.0 composition is in the 1f1c28da / 8b6b51ee entry (relay-2da1aa, 2026-12-13)"
                 ],
-                "owner": "relay-2da1aa"
+                "owner": "relay-d6346d"
               },
               "policyEquivalence": {
                 "status": "unknown",
@@ -3117,9 +3388,10 @@
               "latency": {
                 "status": "unknown",
                 "evidence": [
-                  "The contract and cleanup probes did not measure route latency."
+                  "The contract and cleanup probes did not measure route latency.",
+                  "this entry names no composition (configDigest null), so no measurement can fill it; Codex latency for host-a's deployed v0.5.0 composition is in the 1f1c28da / 8b6b51ee entry (relay-2da1aa, 2026-12-13)"
                 ],
-                "owner": "relay-2da1aa"
+                "owner": "relay-d6346d"
               },
               "policyEquivalence": {
                 "status": "unknown",
@@ -3151,9 +3423,10 @@
               "latency": {
                 "status": "unknown",
                 "evidence": [
-                  "The contract and cleanup probes did not measure route latency."
+                  "The contract and cleanup probes did not measure route latency.",
+                  "this entry names no composition (configDigest null), so no measurement can fill it; Codex latency for host-a's deployed v0.5.0 composition is in the 1f1c28da / 8b6b51ee entry (relay-2da1aa, 2026-12-13)"
                 ],
-                "owner": "relay-2da1aa"
+                "owner": "relay-d6346d"
               },
               "policyEquivalence": {
                 "status": "unknown",
@@ -3185,9 +3458,10 @@
               "latency": {
                 "status": "unknown",
                 "evidence": [
-                  "The contract and cleanup probes did not measure route latency."
+                  "The contract and cleanup probes did not measure route latency.",
+                  "this entry names no composition (configDigest null), so no measurement can fill it; Codex latency for host-a's deployed v0.5.0 composition is in the 1f1c28da / 8b6b51ee entry (relay-2da1aa, 2026-12-13)"
                 ],
-                "owner": "relay-2da1aa"
+                "owner": "relay-d6346d"
               },
               "policyEquivalence": {
                 "status": "unknown",
@@ -3228,9 +3502,10 @@
               "latency": {
                 "status": "unknown",
                 "evidence": [
-                  "not measured; Codex 0.172.0 runs matching hooks in parallel (host-a agent-driven live probe schedule 3f92b145804b 2026-11-28, codex 0.172.0 interactive, relay b66a180a07ac6c61954d0f32f6e56c2e351d83fb; scripts/hook-qualification/probes/cli.mjs at b66a180a07ac6c61954d0f32f6e56c2e351d83fb (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts judged at 0cfaaa4, attached to relay-ab1911 as codex-0.172.0-probe-verdicts-b66a180.json: two 2 s native hooks per dispatch started 0-98 ms apart and overlapped by at least 1917 ms in all 11 dispatches across seven events)"
+                  "not measured; Codex 0.172.0 runs matching hooks in parallel (host-a agent-driven live probe schedule 3f92b145804b 2026-11-28, codex 0.172.0 interactive, relay b66a180a07ac6c61954d0f32f6e56c2e351d83fb; scripts/hook-qualification/probes/cli.mjs at b66a180a07ac6c61954d0f32f6e56c2e351d83fb (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts judged at 0cfaaa4, attached to relay-ab1911 as codex-0.172.0-probe-verdicts-b66a180.json: two 2 s native hooks per dispatch started 0-98 ms apart and overlapped by at least 1917 ms in all 11 dispatches across seven events)",
+                  "this entry names no composition (configDigest null), so no measurement can fill it; Codex latency for host-a's deployed v0.5.0 composition is in the 1f1c28da / 8b6b51ee entry (relay-2da1aa, 2026-12-13)"
                 ],
-                "owner": "relay-2da1aa"
+                "owner": "relay-d6346d"
               },
               "policyEquivalence": {
                 "status": "unknown",
@@ -3263,9 +3538,10 @@
               "latency": {
                 "status": "unknown",
                 "evidence": [
-                  "not measured; Codex 0.172.0 runs matching hooks in parallel (host-a agent-driven live probe schedule 3f92b145804b 2026-11-28, codex 0.172.0 interactive, relay b66a180a07ac6c61954d0f32f6e56c2e351d83fb; scripts/hook-qualification/probes/cli.mjs at b66a180a07ac6c61954d0f32f6e56c2e351d83fb (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts judged at 0cfaaa4, attached to relay-ab1911 as codex-0.172.0-probe-verdicts-b66a180.json: two 2 s native hooks per dispatch started 0-98 ms apart and overlapped by at least 1917 ms in all 11 dispatches across seven events)"
+                  "not measured; Codex 0.172.0 runs matching hooks in parallel (host-a agent-driven live probe schedule 3f92b145804b 2026-11-28, codex 0.172.0 interactive, relay b66a180a07ac6c61954d0f32f6e56c2e351d83fb; scripts/hook-qualification/probes/cli.mjs at b66a180a07ac6c61954d0f32f6e56c2e351d83fb (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts judged at 0cfaaa4, attached to relay-ab1911 as codex-0.172.0-probe-verdicts-b66a180.json: two 2 s native hooks per dispatch started 0-98 ms apart and overlapped by at least 1917 ms in all 11 dispatches across seven events)",
+                  "this entry names no composition (configDigest null), so no measurement can fill it; Codex latency for host-a's deployed v0.5.0 composition is in the 1f1c28da / 8b6b51ee entry (relay-2da1aa, 2026-12-13)"
                 ],
-                "owner": "relay-2da1aa"
+                "owner": "relay-d6346d"
               },
               "policyEquivalence": {
                 "status": "unknown",
@@ -3298,9 +3574,10 @@
               "latency": {
                 "status": "unknown",
                 "evidence": [
-                  "not measured; Codex 0.172.0 runs matching hooks in parallel (host-a agent-driven live probe schedule 3f92b145804b 2026-11-28, codex 0.172.0 interactive, relay b66a180a07ac6c61954d0f32f6e56c2e351d83fb; scripts/hook-qualification/probes/cli.mjs at b66a180a07ac6c61954d0f32f6e56c2e351d83fb (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts judged at 0cfaaa4, attached to relay-ab1911 as codex-0.172.0-probe-verdicts-b66a180.json: two 2 s native hooks per dispatch started 0-98 ms apart and overlapped by at least 1917 ms in all 11 dispatches across seven events)"
+                  "not measured; Codex 0.172.0 runs matching hooks in parallel (host-a agent-driven live probe schedule 3f92b145804b 2026-11-28, codex 0.172.0 interactive, relay b66a180a07ac6c61954d0f32f6e56c2e351d83fb; scripts/hook-qualification/probes/cli.mjs at b66a180a07ac6c61954d0f32f6e56c2e351d83fb (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts judged at 0cfaaa4, attached to relay-ab1911 as codex-0.172.0-probe-verdicts-b66a180.json: two 2 s native hooks per dispatch started 0-98 ms apart and overlapped by at least 1917 ms in all 11 dispatches across seven events)",
+                  "this entry names no composition (configDigest null), so no measurement can fill it; Codex latency for host-a's deployed v0.5.0 composition is in the 1f1c28da / 8b6b51ee entry (relay-2da1aa, 2026-12-13)"
                 ],
-                "owner": "relay-2da1aa"
+                "owner": "relay-d6346d"
               },
               "policyEquivalence": {
                 "status": "unknown",
@@ -3333,9 +3610,10 @@
               "latency": {
                 "status": "unknown",
                 "evidence": [
-                  "not measured; Codex 0.172.0 runs matching hooks in parallel (host-a agent-driven live probe schedule 3f92b145804b 2026-11-28, codex 0.172.0 interactive, relay b66a180a07ac6c61954d0f32f6e56c2e351d83fb; scripts/hook-qualification/probes/cli.mjs at b66a180a07ac6c61954d0f32f6e56c2e351d83fb (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts judged at 0cfaaa4, attached to relay-ab1911 as codex-0.172.0-probe-verdicts-b66a180.json: two 2 s native hooks per dispatch started 0-98 ms apart and overlapped by at least 1917 ms in all 11 dispatches across seven events)"
+                  "not measured; Codex 0.172.0 runs matching hooks in parallel (host-a agent-driven live probe schedule 3f92b145804b 2026-11-28, codex 0.172.0 interactive, relay b66a180a07ac6c61954d0f32f6e56c2e351d83fb; scripts/hook-qualification/probes/cli.mjs at b66a180a07ac6c61954d0f32f6e56c2e351d83fb (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts judged at 0cfaaa4, attached to relay-ab1911 as codex-0.172.0-probe-verdicts-b66a180.json: two 2 s native hooks per dispatch started 0-98 ms apart and overlapped by at least 1917 ms in all 11 dispatches across seven events)",
+                  "this entry names no composition (configDigest null), so no measurement can fill it; Codex latency for host-a's deployed v0.5.0 composition is in the 1f1c28da / 8b6b51ee entry (relay-2da1aa, 2026-12-13)"
                 ],
-                "owner": "relay-2da1aa"
+                "owner": "relay-d6346d"
               },
               "policyEquivalence": {
                 "status": "unknown",
@@ -3368,9 +3646,10 @@
               "latency": {
                 "status": "unknown",
                 "evidence": [
-                  "not measured; Codex 0.172.0 runs matching hooks in parallel (host-a agent-driven live probe schedule 3f92b145804b 2026-11-28, codex 0.172.0 interactive, relay b66a180a07ac6c61954d0f32f6e56c2e351d83fb; scripts/hook-qualification/probes/cli.mjs at b66a180a07ac6c61954d0f32f6e56c2e351d83fb (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts judged at 0cfaaa4, attached to relay-ab1911 as codex-0.172.0-probe-verdicts-b66a180.json: two 2 s native hooks per dispatch started 0-98 ms apart and overlapped by at least 1917 ms in all 11 dispatches across seven events)"
+                  "not measured; Codex 0.172.0 runs matching hooks in parallel (host-a agent-driven live probe schedule 3f92b145804b 2026-11-28, codex 0.172.0 interactive, relay b66a180a07ac6c61954d0f32f6e56c2e351d83fb; scripts/hook-qualification/probes/cli.mjs at b66a180a07ac6c61954d0f32f6e56c2e351d83fb (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts judged at 0cfaaa4, attached to relay-ab1911 as codex-0.172.0-probe-verdicts-b66a180.json: two 2 s native hooks per dispatch started 0-98 ms apart and overlapped by at least 1917 ms in all 11 dispatches across seven events)",
+                  "this entry names no composition (configDigest null), so no measurement can fill it; Codex latency for host-a's deployed v0.5.0 composition is in the 1f1c28da / 8b6b51ee entry (relay-2da1aa, 2026-12-13)"
                 ],
-                "owner": "relay-2da1aa"
+                "owner": "relay-d6346d"
               },
               "policyEquivalence": {
                 "status": "unknown",
@@ -3403,9 +3682,10 @@
               "latency": {
                 "status": "unknown",
                 "evidence": [
-                  "not measured; Codex 0.172.0 runs matching hooks in parallel (host-a agent-driven live probe schedule 3f92b145804b 2026-11-28, codex 0.172.0 interactive, relay b66a180a07ac6c61954d0f32f6e56c2e351d83fb; scripts/hook-qualification/probes/cli.mjs at b66a180a07ac6c61954d0f32f6e56c2e351d83fb (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts judged at 0cfaaa4, attached to relay-ab1911 as codex-0.172.0-probe-verdicts-b66a180.json: two 2 s native hooks per dispatch started 0-98 ms apart and overlapped by at least 1917 ms in all 11 dispatches across seven events)"
+                  "not measured; Codex 0.172.0 runs matching hooks in parallel (host-a agent-driven live probe schedule 3f92b145804b 2026-11-28, codex 0.172.0 interactive, relay b66a180a07ac6c61954d0f32f6e56c2e351d83fb; scripts/hook-qualification/probes/cli.mjs at b66a180a07ac6c61954d0f32f6e56c2e351d83fb (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts judged at 0cfaaa4, attached to relay-ab1911 as codex-0.172.0-probe-verdicts-b66a180.json: two 2 s native hooks per dispatch started 0-98 ms apart and overlapped by at least 1917 ms in all 11 dispatches across seven events)",
+                  "this entry names no composition (configDigest null), so no measurement can fill it; Codex latency for host-a's deployed v0.5.0 composition is in the 1f1c28da / 8b6b51ee entry (relay-2da1aa, 2026-12-13)"
                 ],
-                "owner": "relay-2da1aa"
+                "owner": "relay-d6346d"
               },
               "policyEquivalence": {
                 "status": "unknown",
@@ -3438,9 +3718,10 @@
               "latency": {
                 "status": "unknown",
                 "evidence": [
-                  "not measured; Codex 0.172.0 runs matching hooks in parallel (host-a agent-driven live probe schedule 3f92b145804b 2026-11-28, codex 0.172.0 interactive, relay b66a180a07ac6c61954d0f32f6e56c2e351d83fb; scripts/hook-qualification/probes/cli.mjs at b66a180a07ac6c61954d0f32f6e56c2e351d83fb (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts judged at 0cfaaa4, attached to relay-ab1911 as codex-0.172.0-probe-verdicts-b66a180.json: two 2 s native hooks per dispatch started 0-98 ms apart and overlapped by at least 1917 ms in all 11 dispatches across seven events)"
+                  "not measured; Codex 0.172.0 runs matching hooks in parallel (host-a agent-driven live probe schedule 3f92b145804b 2026-11-28, codex 0.172.0 interactive, relay b66a180a07ac6c61954d0f32f6e56c2e351d83fb; scripts/hook-qualification/probes/cli.mjs at b66a180a07ac6c61954d0f32f6e56c2e351d83fb (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts judged at 0cfaaa4, attached to relay-ab1911 as codex-0.172.0-probe-verdicts-b66a180.json: two 2 s native hooks per dispatch started 0-98 ms apart and overlapped by at least 1917 ms in all 11 dispatches across seven events)",
+                  "this entry names no composition (configDigest null), so no measurement can fill it; Codex latency for host-a's deployed v0.5.0 composition is in the 1f1c28da / 8b6b51ee entry (relay-2da1aa, 2026-12-13)"
                 ],
-                "owner": "relay-2da1aa"
+                "owner": "relay-d6346d"
               },
               "policyEquivalence": {
                 "status": "unknown",
@@ -3471,9 +3752,10 @@
               "latency": {
                 "status": "unknown",
                 "evidence": [
-                  "not measured; Codex 0.172.0 runs matching hooks in parallel (host-a agent-driven live probe schedule 3f92b145804b 2026-11-28, codex 0.172.0 interactive, relay b66a180a07ac6c61954d0f32f6e56c2e351d83fb; scripts/hook-qualification/probes/cli.mjs at b66a180a07ac6c61954d0f32f6e56c2e351d83fb (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts judged at 0cfaaa4, attached to relay-ab1911 as codex-0.172.0-probe-verdicts-b66a180.json: two 2 s native hooks per dispatch started 0-98 ms apart and overlapped by at least 1917 ms in all 11 dispatches across seven events)"
+                  "not measured; Codex 0.172.0 runs matching hooks in parallel (host-a agent-driven live probe schedule 3f92b145804b 2026-11-28, codex 0.172.0 interactive, relay b66a180a07ac6c61954d0f32f6e56c2e351d83fb; scripts/hook-qualification/probes/cli.mjs at b66a180a07ac6c61954d0f32f6e56c2e351d83fb (real TUI in a private tmux server, scratch CODEX_HOME, loopback scripted Responses provider, no model service); verdicts judged at 0cfaaa4, attached to relay-ab1911 as codex-0.172.0-probe-verdicts-b66a180.json: two 2 s native hooks per dispatch started 0-98 ms apart and overlapped by at least 1917 ms in all 11 dispatches across seven events)",
+                  "this entry names no composition (configDigest null), so no measurement can fill it; Codex latency for host-a's deployed v0.5.0 composition is in the 1f1c28da / 8b6b51ee entry (relay-2da1aa, 2026-12-13)"
                 ],
-                "owner": "relay-2da1aa"
+                "owner": "relay-d6346d"
               },
               "policyEquivalence": {
                 "status": "unknown",
