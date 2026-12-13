@@ -386,6 +386,20 @@ test('every cell status has its own evidence rule; failed is retired and carried
   ]) assert.throws(() => parseQualification(text), { code: 'INVALID_QUALIFICATION' }, name);
 });
 
+test('latency belongs to a composition: an entry that names none records it not-applicable, with or without evidence', () => {
+  const ROUTE = { event: 'UserPromptSubmit', role: 'observer', outerMs: 600000 };
+  const entry = (configDigest, latency, cases = []) => { const value = qualificationFor({ harness: 'claude-code', version: '2.1.335', routes: [ROUTE] });
+    Object.assign(value.build[0], { configDigest }); Object.assign(value.build[0].routes[0], { cases, latency }); return JSON.stringify(value); };
+  const kept = { status: 'not-applicable', evidence: ['host=host-a outerMs=20000 warm p95 delta 1.0 ms at another commit, kept as history'] };
+  assert.equal(parseQualification(entry(null, kept)).build[0].routes[0].latency.status, 'not-applicable');
+  assert.equal(parseQualification(entry(null, { status: 'not-applicable', evidence: [] })).build[0].routes[0].latency.evidence.length, 0);
+  assert.throws(() => parseQualification(entry(null, { status: 'unknown', evidence: ['not measured'], owner: 'relay-123abc' })),
+    { code: 'INVALID_QUALIFICATION', message: /latency must be not-applicable for an entry that names no composition/ });
+  assert.throws(() => parseQualification(entry(null, { status: 'passed', evidence: ['host=host-a outerMs=20000 measured'] }, ['all'])),
+    { code: 'INVALID_QUALIFICATION', message: /names no composition/ });
+  assert.throws(() => parseQualification(entry(DIGEST, kept)), { code: 'INVALID_QUALIFICATION', message: /latency cannot be not-applicable/ }, 'a named composition still owes latency');
+});
+
 test('harness versions order numerically, segment by segment', () => {
   assert.equal(compareVersions('2.1.335', '2.1.40') > 0, true, '335 is later than 40, unlike string order');
   assert.equal(compareVersions('0.172.0', '0.168.0') > 0, true);

@@ -91,14 +91,14 @@ function parseCases(cases, where) {
   return /** @type {string[]} */ (cases);
 }
 
-/** @param {unknown} value @param {string} where @param {boolean} required */
-function parseBuildCheck(value, where, required) {
+/** @param {unknown} value @param {string} where @param {boolean} required @param {string} [exemption] why the check is not required, when the reason is not the role and event */
+function parseBuildCheck(value, where, required, exemption = 'this role and event') {
   if (!object(value)) invalid(`${where} must be {status, evidence[], owner?}`);
   only(value, ['status', 'evidence', 'owner'], where);
   if (!BUILD_STATUSES.includes(value.status)) invalid(`${where} status must be one of ${BUILD_STATUSES.join(', ')}, not ${JSON.stringify(value.status)}`);
   parseEvidence(value.evidence, where, value.status !== 'not-applicable');
   parseOwner(value.owner, where);
-  if ((value.status === 'not-applicable') === required) invalid(required ? `${where} cannot be not-applicable for this role and event` : `${where} must be not-applicable for this role and event`);
+  if ((value.status === 'not-applicable') === required) invalid(required ? `${where} cannot be not-applicable for this role and event` : `${where} must be not-applicable for ${exemption}`);
   if (!['passed', 'not-applicable'].includes(value.status) && !value.owner) invalid(`${where} ${value.status} needs an owner`);
 }
 
@@ -146,7 +146,12 @@ function parseBuildEntry(harness, value, where) {
     if (seen.has(key)) invalid(`${where} has a duplicate route (${row.event},${row.role},${row.outerMs})`);
     seen.add(key);
     const required = applicableChecks(harness, /** @type {{event: string, role: string}} */ (row));
-    for (const check of BUILD_CHECKS) parseBuildCheck(row[check], `${name} ${check}`, required.includes(check));
+    for (const check of BUILD_CHECKS) {
+      // Latency times a composition against its native baseline; an entry that names none has
+      // nothing to time, and since it matches no installation no later run could fill the cell.
+      if (check === 'latency' && value.configDigest === null) parseBuildCheck(row[check], `${name} ${check}`, false, 'an entry that names no composition');
+      else parseBuildCheck(row[check], `${name} ${check}`, required.includes(check));
+    }
     if (row.latency.status === 'passed' && !row.cases.length) invalid(`${name} passed latency must name the matcher cases it covered`);
   }
   return /** @type {import("../types.js").BuildEntry} */ (value);
