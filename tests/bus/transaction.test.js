@@ -390,13 +390,26 @@ test('a shell left running turns the idle prompt into idle', async t => {
   assert.equal(row.state, 'idle');
   assert.deepEqual(row.background, { agents: 0, other: 1 });
 });
-test('the idle prompt after the work finished is needs-input again', async t => {
+test('the idle prompt after the work finished stays done', async t => {
   const opts = localObservation(await tempState(t));
   await applyEvent(claude('Stop', bg([shell])), opts);
   await applyEvent(claude('Stop', bg([{ ...shell, status: 'completed' }])), opts);
   const row = claudeRow(await applyEvent(claude('Notification:idle_prompt'), opts));
-  assert.equal(row.state, 'needs-input');
+  assert.equal(row.state, 'done');
   assert.deepEqual(row.background, { agents: 0, other: 0 });
+});
+test('the idle prompt keeps a finished or failed turn and still publishes', async t => {
+  for (const [native, state] of [['Stop', 'done'], ['StopFailure', 'error']]) {
+    const opts = localObservation(await tempState(t));
+    const ended = await applyEvent(claude(native), opts);
+    const prompted = await applyEvent(claude('Notification:idle_prompt'), opts);
+    assert.equal(claudeRow(prompted).state, state);
+    assert.equal(prompted.snapshot.revision, ended.snapshot.revision + 1);
+  }
+});
+test('an idle prompt that creates the row is idle', async t => {
+  const opts = localObservation(await tempState(t));
+  assert.equal(claudeRow(await applyEvent(claude('Notification:idle_prompt'), opts)).state, 'idle');
 });
 test('an event that does not report carries the counts forward', async t => {
   const opts = localObservation(await tempState(t));
@@ -415,17 +428,17 @@ test('agent and shell, then shell only, then the idle prompt', async t => {
   assert.equal(claudeRow(await applyEvent(claude('Stop', bg([shell])), opts)).state, 'done');
   assert.equal(claudeRow(await applyEvent(claude('Notification:idle_prompt'), opts)).state, 'idle');
 });
-test('an agent-only Stop then the idle prompt is needs-input', async t => {
+test('an agent-only Stop then the idle prompt stays working', async t => {
   const opts = localObservation(await tempState(t));
   await applyEvent(claude('Stop', bg([agent])), opts);
-  assert.equal(claudeRow(await applyEvent(claude('Notification:idle_prompt'), opts)).state, 'needs-input');
+  assert.equal(claudeRow(await applyEvent(claude('Notification:idle_prompt'), opts)).state, 'working');
 });
 test('an unreadable report clears the counts', async t => {
   const opts = localObservation(await tempState(t));
   await applyEvent(claude('Stop', bg([shell])), opts);
   await applyEvent(claude('Stop', bg('x')), opts);
   const row = claudeRow(await applyEvent(claude('Notification:idle_prompt'), opts));
-  assert.equal(row.state, 'needs-input');
+  assert.equal(row.state, 'done');
   assert.equal(Object.hasOwn(row, 'background'), false);
   await applyEvent(claude('Stop', bg([agent])), opts);
   const cleared = claudeRow(await applyEvent(claude('Stop', bg('x')), opts));

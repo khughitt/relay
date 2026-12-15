@@ -46,8 +46,8 @@ test('only a Claude Stop is read', () => {
 });
 
 import { STATES } from '../../src/protocol.js';
-test('Claude reduction is the identity without counts', () => {
-  for (const level of [...STATES, null]) {
+test('Claude reduction is the identity without counts, except the idle prompt', () => {
+  for (const level of [...STATES.filter((state) => state !== 'needs-input'), null]) {
     assert.equal(reduceState(level, 'done'), level);
     assert.equal(reduceState(level, 'done', {}), level);
     assert.equal(reduceState(level, 'done', { background: { agents: 0, other: 0 } }), level);
@@ -58,9 +58,23 @@ test('a Stop with agent work in flight stays working', () => {
     assert.equal(reduceState('done', 'working', { background }), 'working');
   }
 });
-test('idle_prompt with other work in flight is idle; agent counts do not count', () => {
-  assert.equal(reduceState('needs-input', 'done', { background: { agents: 0, other: 1 } }), 'idle');
-  assert.equal(reduceState('needs-input', 'done', { background: { agents: 2, other: 0 } }), 'needs-input');
+test('idle_prompt keeps the previous state', () => {
+  for (const previous of STATES) {
+    assert.equal(reduceState('needs-input', previous), previous);
+    assert.equal(reduceState('needs-input', previous, { background: { agents: 0, other: 0 } }), previous);
+    assert.equal(reduceState('needs-input', previous, { background: { agents: 2, other: 0 } }), previous);
+  }
+});
+test('idle_prompt without a previous state is idle', () => {
+  assert.equal(reduceState('needs-input'), 'idle');
+  assert.equal(reduceState('needs-input', null, { background: { agents: 0, other: 0 } }), 'idle');
+});
+test('idle_prompt with other work in flight turns only done into idle', () => {
+  const background = { agents: 0, other: 1 };
+  assert.equal(reduceState('needs-input', 'done', { background }), 'idle');
+  for (const previous of STATES.filter((state) => state !== 'done')) {
+    assert.equal(reduceState('needs-input', previous, { background }), previous);
+  }
 });
 test('other levels ignore the counts', () => {
   for (const level of ['idle', 'working', 'needs-approval', 'error']) {

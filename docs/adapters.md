@@ -142,7 +142,7 @@ consumer rules, failure stdout and Darwin's decoded-environment qualification.
 | Claude, Codex | `UserPromptSubmit` | `prompt` | `working` | yes | yes |
 | Claude, Codex | `PreToolUse` | `before-tool` | `working` | yes | yes |
 | agy | `PreToolUse` | `before-tool` | `working` | yes | no |
-| Claude | `Notification:idle_prompt` | `needs-input` | `needs-input` | no | no |
+| Claude | `Notification:idle_prompt` | `needs-input` | reduce against prior | no | no |
 | Claude | `Notification:permission_prompt` | `needs-approval` | `needs-approval` | no | no |
 | Claude | `StopFailure` | `turn-error` | `error` | no | no |
 | Codex | `PermissionRequest` | `needs-approval` | `needs-approval` | no | no |
@@ -189,13 +189,17 @@ A pi started by another pi is its own process and row; `comm` is `pi` in interac
 
 Claude Code `Stop`'s optional `background_tasks` becomes `Event.background` (`src/adapters/claude-code.js`). A readable report is an array of non-null, non-array objects with string `type` and `status`. Entries with status `'running'` or `'pending'` count toward `agents` for types `'subagent'`, `'workflow'`, `'teammate'`, or `'cloud session'`, and toward `other` for every other type. An empty list reports `{ agents: 0, other: 0 }`; an absent field omits `background`; any unreadable entry or non-array value reports `background: null` (which emits a `BACKGROUND_UNREADABLE` diagnostic). `session_crons` is unread, and entry text is never copied.
 
-Claude Code reduces `level` using the row's carried background counts:
+Claude Code reduces `level` using the row's previous state and carried background counts:
 
 | Level | Condition | Reduced `State` |
 | --- | --- | --- |
 | `done` (`Stop`) | `background.agents > 0` | `working` |
-| `needs-input` (`idle_prompt`) | `background.other > 0` | `idle` |
+| `needs-input` (`idle_prompt`) | previous state `done` and `background.other > 0` | `idle` |
+| `needs-input` (`idle_prompt`) | no previous state | `idle` |
+| `needs-input` (`idle_prompt`) | otherwise | the previous state |
 | any | otherwise | the level |
+
+Claude Code sends `idle_prompt` once, about 60 s after any turn ends (`Stop` or `StopFailure`), whether or not the agent asked something, and not while a question, plan approval, permission dialog or MCP elicitation is open (observed on 2.1.346; on 2.1.348 for all but `StopFailure` and the permission dialog). It therefore never produces `needs-input`, and no other Claude Code event does. An open `AskUserQuestion` or `ExitPlanMode` dialog sends `permission_prompt` about 6 s after it opens and reads `needs-approval`; the notification does not name the tool.
 
 For each event that sets a level, the registry row carries `background` as:
 

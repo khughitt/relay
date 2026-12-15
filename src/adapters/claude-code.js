@@ -36,12 +36,13 @@ const hookEvents = Object.freeze({
   'PreCompact': Object.freeze({ kind: 'compact-start', registry: false }),
   'PostCompact': Object.freeze({ kind: 'compact-end', registry: false }),
 });
-// See docs/adapters.md ("Event mappings"): agents hand work
-// back to the session; a shell wait is idle rather than a request for user input.
+// See docs/adapters.md ("Event mappings"): agents hand work back to the session. The idle
+// prompt, the only needs-input level here, follows every ended turn whether or not the agent
+// asked something, so it keeps the state the turn ended in; a shell wait is idle.
 /** @type {import("../types.js").Adapter["reduceState"]} */
-function reduceState(level, _previous, { background } = {}) {
+function reduceState(level, previous, { background } = {}) {
   if (level === 'done' && (background?.agents ?? 0) > 0) return 'working';
-  if (level === 'needs-input' && (background?.other ?? 0) > 0) return 'idle';
+  if (level === 'needs-input') return previous === 'done' && (background?.other ?? 0) > 0 ? 'idle' : previous ?? 'idle';
   return level;
 }
 // See docs/adapters.md ("Event mappings"): Claude Code 2.1.302 label map.

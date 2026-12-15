@@ -73,7 +73,9 @@ test('session lookup takes the nearest harness process; terminal lookup the near
   }
 });
 test('Claude and Codex reducers preserve every explicit level including removal',()=>{
-  for(const harness of ['claude-code','codex'])for(const level of ['idle','working','needs-input','needs-approval','done','error',null])assert.equal(adapterFor(harness).reduceState(level,'error'),level);
+  // Claude's needs-input level is the idle prompt, which keeps the previous state (claude-code.test.js).
+  for(const harness of ['claude-code','codex'])for(const level of ['idle','working','needs-approval','done','error',null])assert.equal(adapterFor(harness).reduceState(level,'error'),level);
+  assert.equal(adapterFor('codex').reduceState('needs-input','error'),'needs-input');
 });
 test('input rejects expired data and EOF before the timeout callback runs',async()=>{
   for(const [deadline,expired] of [[10,10],[10000,5000]]) {
