@@ -7,7 +7,7 @@ import { basename, dirname, isAbsolute, join, normalize, relative, resolve } fro
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { matchSubscribers, validateSubscribers } from '../../src/subscribers.js';
-import { checkAddition, checkRetainedWork, validateManifest, workLists } from './baseline.mjs';
+import { checkAddition, checkNotices, checkRetainedWork, validateManifest, workLists } from './baseline.mjs';
 import { renderCandidate } from './candidate-config.mjs';
 import { packageFiles, packageListing } from './deployment.mjs';
 import { commandWords, parseRelayHookCommand, sameHooksTable } from './hook-settings.mjs';
@@ -165,6 +165,8 @@ async function freeze(options) {
     const native = manifest.branches.filter((b) => b.role === 'native' && b.migrates !== false).map((b) => b.name);
     // A declared addition is the candidate's exact addressed guard and runs nowhere on the observed deployment.
     checkAddition(manifest, { candidate: candidateFixture, deployed: [liveConfig, deployedFixture] });
+    // Each declared candidate notice is a candidate notice that the observed deployment does not run.
+    checkNotices(manifest, { candidate: candidateFixture, deployed: [liveConfig, deployedFixture] });
     checkRetainedWork(manifest, workLists({ deployed: deployedFixture, candidate: candidateFixture, native }));
 
     const configSha256 = sha(rawConfig);

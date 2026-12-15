@@ -2970,10 +2970,644 @@
       "harness": "codex",
       "build": [
         {
+          "relayCommit": "166347d99a07b5ddb36b6498dc64ce8c782ff4d7",
+          "configDigest": "334812c54178e3e4ba08f863eb9369a393c82b9493d36df9b11325532361316a",
+          "platform": "linux",
+          "note": "relay-2a834e: the personal Codex composition the hq cutover (hq-2e7bf4, render-3) activated at relay v0.13.0: familiar, tasks-halt-notice, lore-stale-notice, git-index-repair, lore-profile-notice and mindful-capture-notice on SessionStart, familiar on UserPromptSubmit, PreToolUse, PermissionRequest and Stop, familiar-codex-workers on SubagentStart and SubagentStop; other native lines stay native. SessionEnd stays native-only, so the install binds no registry route (user ruling, 2026-12-13; relay-c17498 holds that benchmark). Latency was measured on host-a only, at outerMs 20000, no larger than the 600 s bindings, against a historical v0.5.0 baseline that was no longer live (each latency cell says how). The SessionStart notice row stays unqualified until the halt notice has a policy-equivalence result (hq-b65c94).",
+          "routes": [
+            {
+              "event": "SessionStart",
+              "role": "notice",
+              "outerMs": 600000,
+              "cases": [
+                "all"
+              ],
+              "failure": {
+                "status": "passed",
+                "evidence": [
+                  "fixture failure replies (tests/dispatch.test.js, tests/stop-recovery.test.js) on Node 22.23.2 and 26.5.0 at 166347d99a07b5ddb36b6498dc64ce8c782ff4d7 (41 tests on each, 2026-12-15)"
+                ]
+              },
+              "cleanup": {
+                "status": "passed",
+                "evidence": [
+                  "tests/child-containment.test.js on Node 22.23.2 and 26.5.0 at 166347d99a07b5ddb36b6498dc64ce8c782ff4d7 (21 tests on each, 2026-12-15)",
+                  "outer-timeout probe (host-a, 2026-12-13, relay 166347d99a07, codex 0.177.4 interactive, loopback scripted provider; verdict sha256 4fe3b4d6b8a56cb6410cd34f52c1c551b8dc2febd16385735478f4ffee5936a9, attached to relay-2a834e as codex-outer-timeout-verdict.json): SessionStart passed: longest 2668 ms (bound 5000 ms), 0 survivors, 0 reap incidents",
+                  "outer-kill probe (host-a, 2026-12-13, relay 166347d99a07, codex 0.177.4 interactive, loopback scripted provider; verdict sha256 e5e8e331da9d97a0bc6b3053dbd836b873928de5a32978633ae893c7cb471d70, attached to relay-2a834e as codex-outer-kill-verdict.json): SessionStart passed: longest 901 ms (bound 3000 ms), 0 survivors, 0 reap incidents"
+                ]
+              },
+              "latency": {
+                "status": "passed",
+                "evidence": [
+                  "host=host-a outerMs=20000 runtime=v22.23.2 codex SessionStart commit=166347d99a07b5ddb36b6498dc64ce8c782ff4d7 baseline=deployed-relay-plus-native warm p95 delta 42.5 p99 delta 45.7 max delta 46.3 ms",
+                  "host=host-a outerMs=20000 runtime=v26.5.0 codex SessionStart commit=166347d99a07b5ddb36b6498dc64ce8c782ff4d7 baseline=deployed-relay-plus-native warm p95 delta 38.7 p99 delta 42.3 max delta 42.9 ms",
+                  "judge.mjs and run.mjs at b2d2436 (feat/relay-2a834e; judge function run through the task scratch tools/judge-codex.mjs, workload sha256 22494fe225ba2d9e930461b012439ae3a5c2e716e7e7d3607fce8010706df63a): passed, complete, no failures over host-a's results (Node 22.23.2 and 26.5.0; manifest set b77ecada, codex 0.177.4 recorded), 2026-12-15; judge output sha256 70a9e5277a3972ebe0a58446f42bc25e5241f78fc748afbfc4046dd9996de853; summary attached to relay-2a834e as judge-codex-v0.13.0-summary.md",
+                  "candidate config sha256 prefix 1b376c1eaa7bef98: the personal v0.13.0 subscribers for this event (familiar, tasks-halt-notice, lore-stale-notice, git-index-repair, lore-profile-notice, mindful-capture-notice; config 334812c54178e3e4ba08f863eb9369a393c82b9493d36df9b11325532361316a) normalized to fixture programs (1000 ms; the five notices 400 ms, so six subscribers admit at the 20 s measurement budget); native lines moved into relay: claude-profile -> lore-profile-notice, capture-notice -> mindful-capture-notice; new notices with no deployed Codex counterpart, charged to the candidate (candidateNotices): tasks-halt-notice, lore-stale-notice, git-index-repair",
+                  "historical baseline: the v0.5.0 relay package and config 8b6b51ee with hq/local's Codex hook table at 89e4492, the last commit before the 2026-12-13 cutover to v0.13.0. When timed, that table was no longer live, so the runbook's live-match check was replaced by equality with the committed blob (user decision cdab9bc4 on relay-2a834e, 2026-12-15)"
+                ]
+              },
+              "policyEquivalence": {
+                "status": "unknown",
+                "evidence": [
+                  "notices lore-profile-notice, mindful-capture-notice, lore-stale-notice and git-index-repair: hq-2e7bf4 equivalence run over render-3 (equivalence-3.txt sha256 55ba6c851fad9f9775b48d565cfe1c693dd35ca422a99b51a46b3be9165850b1, 2026-12-13, fixture replay at Codex 0.168.0 interactive and 0.177.4 interactive and non-interactive): policyEquivalence passed for policies profile, capture, stale and index at relay 166347d99a07b5ddb36b6498dc64ce8c782ff4d7, configDigest 334812c54178e3e4ba08f863eb9369a393c82b9493d36df9b11325532361316a",
+                  "that run exited 1: its 18 composition rows for this home failed because familiar exited 1 in the replay, which has no Codex ancestor to prove ownership (a replay artifact, hq-2e7bf4 notes, 2026-12-13); hq-2e7bf4 then saw a live personal Codex 0.177.4 session on host-a run the composition, with the profile and capture notices delivered and the session registered",
+                  "notice tasks-halt-notice: not replayed; hq's equivalence tool has no case that covers the halt policy"
+                ],
+                "owner": "hq-b65c94"
+              }
+            },
+            {
+              "event": "SessionStart",
+              "role": "observer",
+              "outerMs": 600000,
+              "cases": [
+                "all"
+              ],
+              "failure": {
+                "status": "passed",
+                "evidence": [
+                  "fixture failure replies (tests/dispatch.test.js, tests/stop-recovery.test.js) on Node 22.23.2 and 26.5.0 at 166347d99a07b5ddb36b6498dc64ce8c782ff4d7 (41 tests on each, 2026-12-15)"
+                ]
+              },
+              "cleanup": {
+                "status": "passed",
+                "evidence": [
+                  "tests/child-containment.test.js on Node 22.23.2 and 26.5.0 at 166347d99a07b5ddb36b6498dc64ce8c782ff4d7 (21 tests on each, 2026-12-15)",
+                  "outer-timeout probe (host-a, 2026-12-13, relay 166347d99a07, codex 0.177.4 interactive, loopback scripted provider; verdict sha256 4fe3b4d6b8a56cb6410cd34f52c1c551b8dc2febd16385735478f4ffee5936a9, attached to relay-2a834e as codex-outer-timeout-verdict.json): SessionStart passed: longest 2668 ms (bound 5000 ms), 0 survivors, 0 reap incidents",
+                  "outer-kill probe (host-a, 2026-12-13, relay 166347d99a07, codex 0.177.4 interactive, loopback scripted provider; verdict sha256 e5e8e331da9d97a0bc6b3053dbd836b873928de5a32978633ae893c7cb471d70, attached to relay-2a834e as codex-outer-kill-verdict.json): SessionStart passed: longest 901 ms (bound 3000 ms), 0 survivors, 0 reap incidents"
+                ]
+              },
+              "latency": {
+                "status": "passed",
+                "evidence": [
+                  "host=host-a outerMs=20000 runtime=v22.23.2 codex SessionStart commit=166347d99a07b5ddb36b6498dc64ce8c782ff4d7 baseline=deployed-relay-plus-native warm p95 delta 42.5 p99 delta 45.7 max delta 46.3 ms",
+                  "host=host-a outerMs=20000 runtime=v26.5.0 codex SessionStart commit=166347d99a07b5ddb36b6498dc64ce8c782ff4d7 baseline=deployed-relay-plus-native warm p95 delta 38.7 p99 delta 42.3 max delta 42.9 ms",
+                  "judge.mjs and run.mjs at b2d2436 (feat/relay-2a834e; judge function run through the task scratch tools/judge-codex.mjs, workload sha256 22494fe225ba2d9e930461b012439ae3a5c2e716e7e7d3607fce8010706df63a): passed, complete, no failures over host-a's results (Node 22.23.2 and 26.5.0; manifest set b77ecada, codex 0.177.4 recorded), 2026-12-15; judge output sha256 70a9e5277a3972ebe0a58446f42bc25e5241f78fc748afbfc4046dd9996de853; summary attached to relay-2a834e as judge-codex-v0.13.0-summary.md",
+                  "candidate config sha256 prefix 1b376c1eaa7bef98: the personal v0.13.0 subscribers for this event (familiar, tasks-halt-notice, lore-stale-notice, git-index-repair, lore-profile-notice, mindful-capture-notice; config 334812c54178e3e4ba08f863eb9369a393c82b9493d36df9b11325532361316a) normalized to fixture programs (1000 ms; the five notices 400 ms, so six subscribers admit at the 20 s measurement budget); native lines moved into relay: claude-profile -> lore-profile-notice, capture-notice -> mindful-capture-notice; new notices with no deployed Codex counterpart, charged to the candidate (candidateNotices): tasks-halt-notice, lore-stale-notice, git-index-repair",
+                  "historical baseline: the v0.5.0 relay package and config 8b6b51ee with hq/local's Codex hook table at 89e4492, the last commit before the 2026-12-13 cutover to v0.13.0. When timed, that table was no longer live, so the runbook's live-match check was replaced by equality with the committed blob (user decision cdab9bc4 on relay-2a834e, 2026-12-15)"
+                ]
+              },
+              "policyEquivalence": {
+                "status": "passed",
+                "evidence": [
+                  "observer familiar: relay's ruling on relay-d487c1 (2026-11-24) that no policy equivalence is owed for familiar, relay's already-deployed observer line with no native counterpart and no displaced policy; familiar-codex-workers runs the same familiar observe command for Codex child events (relay-2da1aa, 2026-12-13)"
+                ]
+              }
+            },
+            {
+              "event": "SubagentStart",
+              "role": "observer",
+              "outerMs": 600000,
+              "cases": [
+                "all"
+              ],
+              "failure": {
+                "status": "passed",
+                "evidence": [
+                  "fixture failure replies (tests/dispatch.test.js, tests/stop-recovery.test.js) on Node 22.23.2 and 26.5.0 at 166347d99a07b5ddb36b6498dc64ce8c782ff4d7 (41 tests on each, 2026-12-15)"
+                ]
+              },
+              "cleanup": {
+                "status": "passed",
+                "evidence": [
+                  "tests/child-containment.test.js on Node 22.23.2 and 26.5.0 at 166347d99a07b5ddb36b6498dc64ce8c782ff4d7 (21 tests on each, 2026-12-15)",
+                  "outer-timeout probe (host-a, 2026-12-13, relay 166347d99a07, codex 0.177.4 interactive, loopback scripted provider; verdict sha256 4fe3b4d6b8a56cb6410cd34f52c1c551b8dc2febd16385735478f4ffee5936a9, attached to relay-2a834e as codex-outer-timeout-verdict.json): SubagentStart passed: longest 2656 ms (bound 5000 ms), 0 survivors, 0 reap incidents",
+                  "outer-kill probe (host-a, 2026-12-13, relay 166347d99a07, codex 0.177.4 interactive, loopback scripted provider; verdict sha256 e5e8e331da9d97a0bc6b3053dbd836b873928de5a32978633ae893c7cb471d70, attached to relay-2a834e as codex-outer-kill-verdict.json): SubagentStart passed: longest 991 ms (bound 3000 ms), 0 survivors, 0 reap incidents"
+                ]
+              },
+              "latency": {
+                "status": "passed",
+                "evidence": [
+                  "host=host-a outerMs=20000 runtime=v22.23.2 codex SubagentStart commit=166347d99a07b5ddb36b6498dc64ce8c782ff4d7 baseline=deployed-relay-plus-native warm p95 delta 2.5 p99 delta -0.4 max delta 3.3 ms",
+                  "host=host-a outerMs=20000 runtime=v26.5.0 codex SubagentStart commit=166347d99a07b5ddb36b6498dc64ce8c782ff4d7 baseline=deployed-relay-plus-native warm p95 delta 2.5 p99 delta 1.2 max delta -1.3 ms",
+                  "judge.mjs and run.mjs at b2d2436 (feat/relay-2a834e; judge function run through the task scratch tools/judge-codex.mjs, workload sha256 22494fe225ba2d9e930461b012439ae3a5c2e716e7e7d3607fce8010706df63a): passed, complete, no failures over host-a's results (Node 22.23.2 and 26.5.0; manifest set b77ecada, codex 0.177.4 recorded), 2026-12-15; judge output sha256 46a24c5c9ef4bf94341dda77bf076c135e732d58072bfcd09e5a260e554d971f; summary attached to relay-2a834e as judge-codex-v0.13.0-summary.md",
+                  "candidate config sha256 prefix f5f6d93d8a51599b: the personal v0.13.0 subscribers for this event (familiar-codex-workers; config 334812c54178e3e4ba08f863eb9369a393c82b9493d36df9b11325532361316a) normalized to fixture programs (1000 ms); native lines retained on both sides: turn-pause",
+                  "historical baseline: the v0.5.0 relay package and config 8b6b51ee with hq/local's Codex hook table at 89e4492, the last commit before the 2026-12-13 cutover to v0.13.0. When timed, that table was no longer live, so the runbook's live-match check was replaced by equality with the committed blob (user decision cdab9bc4 on relay-2a834e, 2026-12-15)"
+                ]
+              },
+              "policyEquivalence": {
+                "status": "passed",
+                "evidence": [
+                  "observer familiar-codex-workers: relay's ruling on relay-d487c1 (2026-11-24) that no policy equivalence is owed for familiar, relay's already-deployed observer line with no native counterpart and no displaced policy; familiar-codex-workers runs the same familiar observe command for Codex child events (relay-2da1aa, 2026-12-13)"
+                ]
+              }
+            },
+            {
+              "event": "UserPromptSubmit",
+              "role": "observer",
+              "outerMs": 600000,
+              "cases": [
+                "all"
+              ],
+              "failure": {
+                "status": "passed",
+                "evidence": [
+                  "fixture failure replies (tests/dispatch.test.js, tests/stop-recovery.test.js) on Node 22.23.2 and 26.5.0 at 166347d99a07b5ddb36b6498dc64ce8c782ff4d7 (41 tests on each, 2026-12-15)"
+                ]
+              },
+              "cleanup": {
+                "status": "passed",
+                "evidence": [
+                  "tests/child-containment.test.js on Node 22.23.2 and 26.5.0 at 166347d99a07b5ddb36b6498dc64ce8c782ff4d7 (21 tests on each, 2026-12-15)",
+                  "outer-timeout probe (host-a, 2026-12-13, relay 166347d99a07, codex 0.177.4 interactive, loopback scripted provider; verdict sha256 4fe3b4d6b8a56cb6410cd34f52c1c551b8dc2febd16385735478f4ffee5936a9, attached to relay-2a834e as codex-outer-timeout-verdict.json): UserPromptSubmit passed: longest 2647 ms (bound 5000 ms), 0 survivors, 0 reap incidents",
+                  "outer-kill probe (host-a, 2026-12-13, relay 166347d99a07, codex 0.177.4 interactive, loopback scripted provider; verdict sha256 e5e8e331da9d97a0bc6b3053dbd836b873928de5a32978633ae893c7cb471d70, attached to relay-2a834e as codex-outer-kill-verdict.json): UserPromptSubmit passed: longest 1112 ms (bound 3000 ms), 0 survivors, 0 reap incidents"
+                ]
+              },
+              "latency": {
+                "status": "passed",
+                "evidence": [
+                  "host=host-a outerMs=20000 runtime=v22.23.2 codex UserPromptSubmit commit=166347d99a07b5ddb36b6498dc64ce8c782ff4d7 baseline=deployed-relay-plus-native warm p95 delta 3.7 p99 delta 0.7 max delta 1.1 ms",
+                  "host=host-a outerMs=20000 runtime=v26.5.0 codex UserPromptSubmit commit=166347d99a07b5ddb36b6498dc64ce8c782ff4d7 baseline=deployed-relay-plus-native warm p95 delta 3.5 p99 delta 2.2 max delta -1.0 ms",
+                  "judge.mjs and run.mjs at b2d2436 (feat/relay-2a834e; judge function run through the task scratch tools/judge-codex.mjs, workload sha256 22494fe225ba2d9e930461b012439ae3a5c2e716e7e7d3607fce8010706df63a): passed, complete, no failures over host-a's results (Node 22.23.2 and 26.5.0; manifest set b77ecada, codex 0.177.4 recorded), 2026-12-15; judge output sha256 7c1799f8fa044c37270803d12065a8c7b71b28e0dc420b06695f07312e7c6158; summary attached to relay-2a834e as judge-codex-v0.13.0-summary.md",
+                  "candidate config sha256 prefix dc5f028975e6d842: the personal v0.13.0 subscribers for this event (familiar; config 334812c54178e3e4ba08f863eb9369a393c82b9493d36df9b11325532361316a) normalized to fixture programs (1000 ms); native lines retained on both sides: turn-pause",
+                  "historical baseline: the v0.5.0 relay package and config 8b6b51ee with hq/local's Codex hook table at 89e4492, the last commit before the 2026-12-13 cutover to v0.13.0. When timed, that table was no longer live, so the runbook's live-match check was replaced by equality with the committed blob (user decision cdab9bc4 on relay-2a834e, 2026-12-15)"
+                ]
+              },
+              "policyEquivalence": {
+                "status": "passed",
+                "evidence": [
+                  "observer familiar: relay's ruling on relay-d487c1 (2026-11-24) that no policy equivalence is owed for familiar, relay's already-deployed observer line with no native counterpart and no displaced policy; familiar-codex-workers runs the same familiar observe command for Codex child events (relay-2da1aa, 2026-12-13)"
+                ]
+              }
+            },
+            {
+              "event": "PreToolUse",
+              "role": "observer",
+              "outerMs": 600000,
+              "cases": [
+                "all"
+              ],
+              "failure": {
+                "status": "passed",
+                "evidence": [
+                  "fixture failure replies (tests/dispatch.test.js, tests/stop-recovery.test.js) on Node 22.23.2 and 26.5.0 at 166347d99a07b5ddb36b6498dc64ce8c782ff4d7 (41 tests on each, 2026-12-15)"
+                ]
+              },
+              "cleanup": {
+                "status": "passed",
+                "evidence": [
+                  "tests/child-containment.test.js on Node 22.23.2 and 26.5.0 at 166347d99a07b5ddb36b6498dc64ce8c782ff4d7 (21 tests on each, 2026-12-15)",
+                  "outer-timeout probe (host-a, 2026-12-13, relay 166347d99a07, codex 0.177.4 interactive, loopback scripted provider; verdict sha256 4fe3b4d6b8a56cb6410cd34f52c1c551b8dc2febd16385735478f4ffee5936a9, attached to relay-2a834e as codex-outer-timeout-verdict.json): PreToolUse passed: longest 2648 ms (bound 5000 ms), 0 survivors, 0 reap incidents",
+                  "outer-kill probe (host-a, 2026-12-13, relay 166347d99a07, codex 0.177.4 interactive, loopback scripted provider; verdict sha256 e5e8e331da9d97a0bc6b3053dbd836b873928de5a32978633ae893c7cb471d70, attached to relay-2a834e as codex-outer-kill-verdict.json): PreToolUse passed: longest 918 ms (bound 3000 ms), 0 survivors, 0 reap incidents"
+                ]
+              },
+              "latency": {
+                "status": "passed",
+                "evidence": [
+                  "host=host-a outerMs=20000 runtime=v22.23.2 codex PreToolUse commit=166347d99a07b5ddb36b6498dc64ce8c782ff4d7 baseline=deployed-relay-plus-native warm p95 delta 6.0 p99 delta 1.1 max delta -0.5 ms",
+                  "host=host-a outerMs=20000 runtime=v26.5.0 codex PreToolUse commit=166347d99a07b5ddb36b6498dc64ce8c782ff4d7 baseline=deployed-relay-plus-native warm p95 delta 1.9 p99 delta 1.5 max delta 2.0 ms",
+                  "judge.mjs and run.mjs at b2d2436 (feat/relay-2a834e; judge function run through the task scratch tools/judge-codex.mjs, workload sha256 22494fe225ba2d9e930461b012439ae3a5c2e716e7e7d3607fce8010706df63a): passed, complete, no failures over host-a's results (Node 22.23.2 and 26.5.0; manifest set b77ecada, codex 0.177.4 recorded), 2026-12-15; judge output sha256 aafc46aa61cc71900c1f75459154dee5be725f763033a560c1d0b46108bf4857; summary attached to relay-2a834e as judge-codex-v0.13.0-summary.md",
+                  "candidate config sha256 prefix 4413321bdbead5ad: the personal v0.13.0 subscribers for this event (familiar; config 334812c54178e3e4ba08f863eb9369a393c82b9493d36df9b11325532361316a) normalized to fixture programs (1000 ms); native lines retained on both sides: turn-pause",
+                  "historical baseline: the v0.5.0 relay package and config 8b6b51ee with hq/local's Codex hook table at 89e4492, the last commit before the 2026-12-13 cutover to v0.13.0. When timed, that table was no longer live, so the runbook's live-match check was replaced by equality with the committed blob (user decision cdab9bc4 on relay-2a834e, 2026-12-15)"
+                ]
+              },
+              "policyEquivalence": {
+                "status": "passed",
+                "evidence": [
+                  "observer familiar: relay's ruling on relay-d487c1 (2026-11-24) that no policy equivalence is owed for familiar, relay's already-deployed observer line with no native counterpart and no displaced policy; familiar-codex-workers runs the same familiar observe command for Codex child events (relay-2da1aa, 2026-12-13)"
+                ]
+              }
+            },
+            {
+              "event": "PermissionRequest",
+              "role": "observer",
+              "outerMs": 600000,
+              "cases": [
+                "all"
+              ],
+              "failure": {
+                "status": "passed",
+                "evidence": [
+                  "fixture failure replies (tests/dispatch.test.js, tests/stop-recovery.test.js) on Node 22.23.2 and 26.5.0 at 166347d99a07b5ddb36b6498dc64ce8c782ff4d7 (41 tests on each, 2026-12-15)"
+                ]
+              },
+              "cleanup": {
+                "status": "passed",
+                "evidence": [
+                  "tests/child-containment.test.js on Node 22.23.2 and 26.5.0 at 166347d99a07b5ddb36b6498dc64ce8c782ff4d7 (21 tests on each, 2026-12-15)",
+                  "outer-timeout probe (host-a, 2026-12-13, relay 166347d99a07, codex 0.177.4 interactive, loopback scripted provider; verdict sha256 4fe3b4d6b8a56cb6410cd34f52c1c551b8dc2febd16385735478f4ffee5936a9, attached to relay-2a834e as codex-outer-timeout-verdict.json): PermissionRequest passed: longest 2648 ms (bound 5000 ms), 0 survivors, 0 reap incidents",
+                  "outer-kill probe (host-a, 2026-12-13, relay 166347d99a07, codex 0.177.4 interactive, loopback scripted provider; verdict sha256 e5e8e331da9d97a0bc6b3053dbd836b873928de5a32978633ae893c7cb471d70, attached to relay-2a834e as codex-outer-kill-verdict.json): PermissionRequest passed: longest 911 ms (bound 3000 ms), 0 survivors, 0 reap incidents"
+                ]
+              },
+              "latency": {
+                "status": "passed",
+                "evidence": [
+                  "host=host-a outerMs=20000 runtime=v22.23.2 codex PermissionRequest commit=166347d99a07b5ddb36b6498dc64ce8c782ff4d7 baseline=deployed-relay-plus-native warm p95 delta 5.9 p99 delta 3.2 max delta 2.1 ms",
+                  "host=host-a outerMs=20000 runtime=v26.5.0 codex PermissionRequest commit=166347d99a07b5ddb36b6498dc64ce8c782ff4d7 baseline=deployed-relay-plus-native warm p95 delta 1.7 p99 delta 0.4 max delta -0.9 ms",
+                  "judge.mjs and run.mjs at b2d2436 (feat/relay-2a834e; judge function run through the task scratch tools/judge-codex.mjs, workload sha256 22494fe225ba2d9e930461b012439ae3a5c2e716e7e7d3607fce8010706df63a): passed, complete, no failures over host-a's results (Node 22.23.2 and 26.5.0; manifest set b77ecada, codex 0.177.4 recorded), 2026-12-15; judge output sha256 d5e5dbc7b897ac695f1f1871b407fee6e6a4e461a2c20e22c4a6b714f5461725; summary attached to relay-2a834e as judge-codex-v0.13.0-summary.md",
+                  "candidate config sha256 prefix 7ba834240f8f2eee: the personal v0.13.0 subscribers for this event (familiar; config 334812c54178e3e4ba08f863eb9369a393c82b9493d36df9b11325532361316a) normalized to fixture programs (1000 ms)",
+                  "historical baseline: the v0.5.0 relay package and config 8b6b51ee with hq/local's Codex hook table at 89e4492, the last commit before the 2026-12-13 cutover to v0.13.0. When timed, that table was no longer live, so the runbook's live-match check was replaced by equality with the committed blob (user decision cdab9bc4 on relay-2a834e, 2026-12-15)"
+                ]
+              },
+              "policyEquivalence": {
+                "status": "passed",
+                "evidence": [
+                  "observer familiar: relay's ruling on relay-d487c1 (2026-11-24) that no policy equivalence is owed for familiar, relay's already-deployed observer line with no native counterpart and no displaced policy; familiar-codex-workers runs the same familiar observe command for Codex child events (relay-2da1aa, 2026-12-13)"
+                ]
+              }
+            },
+            {
+              "event": "Stop",
+              "role": "observer",
+              "outerMs": 600000,
+              "cases": [
+                "all"
+              ],
+              "failure": {
+                "status": "passed",
+                "evidence": [
+                  "fixture failure replies (tests/dispatch.test.js, tests/stop-recovery.test.js) on Node 22.23.2 and 26.5.0 at 166347d99a07b5ddb36b6498dc64ce8c782ff4d7 (41 tests on each, 2026-12-15)"
+                ]
+              },
+              "cleanup": {
+                "status": "passed",
+                "evidence": [
+                  "tests/child-containment.test.js on Node 22.23.2 and 26.5.0 at 166347d99a07b5ddb36b6498dc64ce8c782ff4d7 (21 tests on each, 2026-12-15)",
+                  "outer-timeout probe (host-a, 2026-12-13, relay 166347d99a07, codex 0.177.4 interactive, loopback scripted provider; verdict sha256 4fe3b4d6b8a56cb6410cd34f52c1c551b8dc2febd16385735478f4ffee5936a9, attached to relay-2a834e as codex-outer-timeout-verdict.json): Stop passed: longest 2656 ms (bound 5000 ms), 0 survivors, 0 reap incidents",
+                  "outer-kill probe (host-a, 2026-12-13, relay 166347d99a07, codex 0.177.4 interactive, loopback scripted provider; verdict sha256 e5e8e331da9d97a0bc6b3053dbd836b873928de5a32978633ae893c7cb471d70, attached to relay-2a834e as codex-outer-kill-verdict.json): Stop passed: longest 991 ms (bound 3000 ms), 0 survivors, 0 reap incidents"
+                ]
+              },
+              "latency": {
+                "status": "passed",
+                "evidence": [
+                  "host=host-a outerMs=20000 runtime=v22.23.2 codex Stop commit=166347d99a07b5ddb36b6498dc64ce8c782ff4d7 baseline=deployed-relay-plus-native warm p95 delta 1.2 p99 delta 4.1 max delta 3.8 ms",
+                  "host=host-a outerMs=20000 runtime=v26.5.0 codex Stop commit=166347d99a07b5ddb36b6498dc64ce8c782ff4d7 baseline=deployed-relay-plus-native warm p95 delta -1.1 p99 delta 0.8 max delta -0.5 ms",
+                  "judge.mjs and run.mjs at b2d2436 (feat/relay-2a834e; judge function run through the task scratch tools/judge-codex.mjs, workload sha256 22494fe225ba2d9e930461b012439ae3a5c2e716e7e7d3607fce8010706df63a): passed, complete, no failures over host-a's results (Node 22.23.2 and 26.5.0; manifest set b77ecada, codex 0.177.4 recorded), 2026-12-15; judge output sha256 ba097c68d3d74b2e9736ee0986dd41738749f4754e514bc29f803d45371c79b3; summary attached to relay-2a834e as judge-codex-v0.13.0-summary.md",
+                  "candidate config sha256 prefix bcc10a991c6e5269: the personal v0.13.0 subscribers for this event (familiar; config 334812c54178e3e4ba08f863eb9369a393c82b9493d36df9b11325532361316a) normalized to fixture programs (1000 ms); native lines retained on both sides: claim-guard, harness-state-refresh, turn-pause",
+                  "historical baseline: the v0.5.0 relay package and config 8b6b51ee with hq/local's Codex hook table at 89e4492, the last commit before the 2026-12-13 cutover to v0.13.0. When timed, that table was no longer live, so the runbook's live-match check was replaced by equality with the committed blob (user decision cdab9bc4 on relay-2a834e, 2026-12-15)"
+                ]
+              },
+              "policyEquivalence": {
+                "status": "passed",
+                "evidence": [
+                  "observer familiar: relay's ruling on relay-d487c1 (2026-11-24) that no policy equivalence is owed for familiar, relay's already-deployed observer line with no native counterpart and no displaced policy; familiar-codex-workers runs the same familiar observe command for Codex child events (relay-2da1aa, 2026-12-13)"
+                ]
+              }
+            },
+            {
+              "event": "SubagentStop",
+              "role": "observer",
+              "outerMs": 600000,
+              "cases": [
+                "all"
+              ],
+              "failure": {
+                "status": "passed",
+                "evidence": [
+                  "fixture failure replies (tests/dispatch.test.js, tests/stop-recovery.test.js) on Node 22.23.2 and 26.5.0 at 166347d99a07b5ddb36b6498dc64ce8c782ff4d7 (41 tests on each, 2026-12-15)"
+                ]
+              },
+              "cleanup": {
+                "status": "passed",
+                "evidence": [
+                  "tests/child-containment.test.js on Node 22.23.2 and 26.5.0 at 166347d99a07b5ddb36b6498dc64ce8c782ff4d7 (21 tests on each, 2026-12-15)",
+                  "outer-timeout probe (host-a, 2026-12-13, relay 166347d99a07, codex 0.177.4 interactive, loopback scripted provider; verdict sha256 4fe3b4d6b8a56cb6410cd34f52c1c551b8dc2febd16385735478f4ffee5936a9, attached to relay-2a834e as codex-outer-timeout-verdict.json): SubagentStop passed: longest 2381 ms (bound 5000 ms), 0 survivors, 0 reap incidents",
+                  "outer-kill probe (host-a, 2026-12-13, relay 166347d99a07, codex 0.177.4 interactive, loopback scripted provider; verdict sha256 e5e8e331da9d97a0bc6b3053dbd836b873928de5a32978633ae893c7cb471d70, attached to relay-2a834e as codex-outer-kill-verdict.json): SubagentStop passed: longest 966 ms (bound 3000 ms), 0 survivors, 0 reap incidents"
+                ]
+              },
+              "latency": {
+                "status": "passed",
+                "evidence": [
+                  "host=host-a outerMs=20000 runtime=v22.23.2 codex SubagentStop commit=166347d99a07b5ddb36b6498dc64ce8c782ff4d7 baseline=deployed-relay-plus-native warm p95 delta 2.4 p99 delta 1.6 max delta -2.5 ms",
+                  "host=host-a outerMs=20000 runtime=v26.5.0 codex SubagentStop commit=166347d99a07b5ddb36b6498dc64ce8c782ff4d7 baseline=deployed-relay-plus-native warm p95 delta 0.0 p99 delta 0.9 max delta -0.4 ms",
+                  "judge.mjs and run.mjs at b2d2436 (feat/relay-2a834e; judge function run through the task scratch tools/judge-codex.mjs, workload sha256 22494fe225ba2d9e930461b012439ae3a5c2e716e7e7d3607fce8010706df63a): passed, complete, no failures over host-a's results (Node 22.23.2 and 26.5.0; manifest set b77ecada, codex 0.177.4 recorded), 2026-12-15; judge output sha256 8b9fbb9244b04f32e018aca534646960d5726e7f166b08d23b47a5024cdf4705; summary attached to relay-2a834e as judge-codex-v0.13.0-summary.md",
+                  "candidate config sha256 prefix 50487fbcc9ab5c6c: the personal v0.13.0 subscribers for this event (familiar-codex-workers; config 334812c54178e3e4ba08f863eb9369a393c82b9493d36df9b11325532361316a) normalized to fixture programs (1000 ms); native lines retained on both sides: claim-guard, turn-pause",
+                  "historical baseline: the v0.5.0 relay package and config 8b6b51ee with hq/local's Codex hook table at 89e4492, the last commit before the 2026-12-13 cutover to v0.13.0. When timed, that table was no longer live, so the runbook's live-match check was replaced by equality with the committed blob (user decision cdab9bc4 on relay-2a834e, 2026-12-15)"
+                ]
+              },
+              "policyEquivalence": {
+                "status": "passed",
+                "evidence": [
+                  "observer familiar-codex-workers: relay's ruling on relay-d487c1 (2026-11-24) that no policy equivalence is owed for familiar, relay's already-deployed observer line with no native counterpart and no displaced policy; familiar-codex-workers runs the same familiar observe command for Codex child events (relay-2da1aa, 2026-12-13)"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "relayCommit": "166347d99a07b5ddb36b6498dc64ce8c782ff4d7",
+          "configDigest": "8f762e6261d6226367457802029e0f22d73d04c029784b4d00cc53f266060b27",
+          "platform": "linux",
+          "note": "relay-2a834e: the codex-work Codex composition the hq cutover (hq-2e7bf4, render-3) activated at relay v0.13.0: familiar and lore-profile-notice on SessionStart, familiar on UserPromptSubmit, PreToolUse, PermissionRequest and Stop, familiar-codex-workers on SubagentStart and SubagentStop; other native lines stay native. SessionEnd stays native-only, so the install binds no registry route (user ruling, 2026-12-13; relay-c17498 holds that benchmark). Latency was measured on host-a only, at outerMs 20000, no larger than the 600 s bindings, against a historical v0.5.0 baseline that was no longer live (each latency cell says how).",
+          "routes": [
+            {
+              "event": "SessionStart",
+              "role": "notice",
+              "outerMs": 600000,
+              "cases": [
+                "all"
+              ],
+              "failure": {
+                "status": "passed",
+                "evidence": [
+                  "fixture failure replies (tests/dispatch.test.js, tests/stop-recovery.test.js) on Node 22.23.2 and 26.5.0 at 166347d99a07b5ddb36b6498dc64ce8c782ff4d7 (41 tests on each, 2026-12-15)"
+                ]
+              },
+              "cleanup": {
+                "status": "passed",
+                "evidence": [
+                  "tests/child-containment.test.js on Node 22.23.2 and 26.5.0 at 166347d99a07b5ddb36b6498dc64ce8c782ff4d7 (21 tests on each, 2026-12-15)",
+                  "outer-timeout probe (host-a, 2026-12-13, relay 166347d99a07, codex 0.177.4 interactive, loopback scripted provider; verdict sha256 4fe3b4d6b8a56cb6410cd34f52c1c551b8dc2febd16385735478f4ffee5936a9, attached to relay-2a834e as codex-outer-timeout-verdict.json): SessionStart passed: longest 2668 ms (bound 5000 ms), 0 survivors, 0 reap incidents",
+                  "outer-kill probe (host-a, 2026-12-13, relay 166347d99a07, codex 0.177.4 interactive, loopback scripted provider; verdict sha256 e5e8e331da9d97a0bc6b3053dbd836b873928de5a32978633ae893c7cb471d70, attached to relay-2a834e as codex-outer-kill-verdict.json): SessionStart passed: longest 901 ms (bound 3000 ms), 0 survivors, 0 reap incidents"
+                ]
+              },
+              "latency": {
+                "status": "passed",
+                "evidence": [
+                  "host=host-a outerMs=20000 runtime=v22.23.2 codex SessionStart commit=166347d99a07b5ddb36b6498dc64ce8c782ff4d7 baseline=deployed-relay-plus-native warm p95 delta 14.7 p99 delta 16.7 max delta 17.5 ms",
+                  "host=host-a outerMs=20000 runtime=v26.5.0 codex SessionStart commit=166347d99a07b5ddb36b6498dc64ce8c782ff4d7 baseline=deployed-relay-plus-native warm p95 delta 11.5 p99 delta 13.4 max delta 13.8 ms",
+                  "judge.mjs and run.mjs at b2d2436 (feat/relay-2a834e; judge function run through the task scratch tools/judge-codex.mjs, workload sha256 22494fe225ba2d9e930461b012439ae3a5c2e716e7e7d3607fce8010706df63a): passed, complete, no failures over host-a's results (Node 22.23.2 and 26.5.0; manifest set da158d81, codex 0.177.4 recorded), 2026-12-15; judge output sha256 00f15a14c3ee60db32b02a9538c3cd244d69abca672611cbb769a4277f3050c0; summary attached to relay-2a834e as judge-codex-v0.13.0-summary.md",
+                  "candidate config sha256 prefix 7def2a00ffc20770: the codex-work v0.13.0 subscribers for this event (familiar, lore-profile-notice; config 8f762e6261d6226367457802029e0f22d73d04c029784b4d00cc53f266060b27) normalized to fixture programs (1000 ms); native lines moved into relay: claude-profile -> lore-profile-notice",
+                  "historical baseline: the v0.5.0 relay package and config 8b6b51ee with hq/local's Codex hook table at 89e4492, the last commit before the 2026-12-13 cutover to v0.13.0. When timed, that table was no longer live, so the runbook's live-match check was replaced by equality with the committed blob (user decision cdab9bc4 on relay-2a834e, 2026-12-15)"
+                ]
+              },
+              "policyEquivalence": {
+                "status": "passed",
+                "evidence": [
+                  "notice lore-profile-notice: hq-2e7bf4 equivalence run over render-3 (equivalence-3.txt sha256 55ba6c851fad9f9775b48d565cfe1c693dd35ca422a99b51a46b3be9165850b1, 2026-12-13, fixture replay at Codex 0.168.0 interactive and 0.177.4 interactive and non-interactive): policyEquivalence passed for policy profile on codex-work at relay 166347d99a07b5ddb36b6498dc64ce8c782ff4d7, configDigest 8f762e6261d6226367457802029e0f22d73d04c029784b4d00cc53f266060b27",
+                  "that run exited 1: its 6 composition rows for this home failed because familiar exited 1 in the replay, which has no Codex ancestor to prove ownership (a replay artifact, hq-2e7bf4 notes, 2026-12-13); hq-2e7bf4 then saw a live personal Codex 0.177.4 session on host-a run the composition, with the profile and capture notices delivered and the session registered; the work home was not checked live"
+                ]
+              }
+            },
+            {
+              "event": "SessionStart",
+              "role": "observer",
+              "outerMs": 600000,
+              "cases": [
+                "all"
+              ],
+              "failure": {
+                "status": "passed",
+                "evidence": [
+                  "fixture failure replies (tests/dispatch.test.js, tests/stop-recovery.test.js) on Node 22.23.2 and 26.5.0 at 166347d99a07b5ddb36b6498dc64ce8c782ff4d7 (41 tests on each, 2026-12-15)"
+                ]
+              },
+              "cleanup": {
+                "status": "passed",
+                "evidence": [
+                  "tests/child-containment.test.js on Node 22.23.2 and 26.5.0 at 166347d99a07b5ddb36b6498dc64ce8c782ff4d7 (21 tests on each, 2026-12-15)",
+                  "outer-timeout probe (host-a, 2026-12-13, relay 166347d99a07, codex 0.177.4 interactive, loopback scripted provider; verdict sha256 4fe3b4d6b8a56cb6410cd34f52c1c551b8dc2febd16385735478f4ffee5936a9, attached to relay-2a834e as codex-outer-timeout-verdict.json): SessionStart passed: longest 2668 ms (bound 5000 ms), 0 survivors, 0 reap incidents",
+                  "outer-kill probe (host-a, 2026-12-13, relay 166347d99a07, codex 0.177.4 interactive, loopback scripted provider; verdict sha256 e5e8e331da9d97a0bc6b3053dbd836b873928de5a32978633ae893c7cb471d70, attached to relay-2a834e as codex-outer-kill-verdict.json): SessionStart passed: longest 901 ms (bound 3000 ms), 0 survivors, 0 reap incidents"
+                ]
+              },
+              "latency": {
+                "status": "passed",
+                "evidence": [
+                  "host=host-a outerMs=20000 runtime=v22.23.2 codex SessionStart commit=166347d99a07b5ddb36b6498dc64ce8c782ff4d7 baseline=deployed-relay-plus-native warm p95 delta 14.7 p99 delta 16.7 max delta 17.5 ms",
+                  "host=host-a outerMs=20000 runtime=v26.5.0 codex SessionStart commit=166347d99a07b5ddb36b6498dc64ce8c782ff4d7 baseline=deployed-relay-plus-native warm p95 delta 11.5 p99 delta 13.4 max delta 13.8 ms",
+                  "judge.mjs and run.mjs at b2d2436 (feat/relay-2a834e; judge function run through the task scratch tools/judge-codex.mjs, workload sha256 22494fe225ba2d9e930461b012439ae3a5c2e716e7e7d3607fce8010706df63a): passed, complete, no failures over host-a's results (Node 22.23.2 and 26.5.0; manifest set da158d81, codex 0.177.4 recorded), 2026-12-15; judge output sha256 00f15a14c3ee60db32b02a9538c3cd244d69abca672611cbb769a4277f3050c0; summary attached to relay-2a834e as judge-codex-v0.13.0-summary.md",
+                  "candidate config sha256 prefix 7def2a00ffc20770: the codex-work v0.13.0 subscribers for this event (familiar, lore-profile-notice; config 8f762e6261d6226367457802029e0f22d73d04c029784b4d00cc53f266060b27) normalized to fixture programs (1000 ms); native lines moved into relay: claude-profile -> lore-profile-notice",
+                  "historical baseline: the v0.5.0 relay package and config 8b6b51ee with hq/local's Codex hook table at 89e4492, the last commit before the 2026-12-13 cutover to v0.13.0. When timed, that table was no longer live, so the runbook's live-match check was replaced by equality with the committed blob (user decision cdab9bc4 on relay-2a834e, 2026-12-15)"
+                ]
+              },
+              "policyEquivalence": {
+                "status": "passed",
+                "evidence": [
+                  "observer familiar: relay's ruling on relay-d487c1 (2026-11-24) that no policy equivalence is owed for familiar, relay's already-deployed observer line with no native counterpart and no displaced policy; familiar-codex-workers runs the same familiar observe command for Codex child events (relay-2da1aa, 2026-12-13)"
+                ]
+              }
+            },
+            {
+              "event": "SubagentStart",
+              "role": "observer",
+              "outerMs": 600000,
+              "cases": [
+                "all"
+              ],
+              "failure": {
+                "status": "passed",
+                "evidence": [
+                  "fixture failure replies (tests/dispatch.test.js, tests/stop-recovery.test.js) on Node 22.23.2 and 26.5.0 at 166347d99a07b5ddb36b6498dc64ce8c782ff4d7 (41 tests on each, 2026-12-15)"
+                ]
+              },
+              "cleanup": {
+                "status": "passed",
+                "evidence": [
+                  "tests/child-containment.test.js on Node 22.23.2 and 26.5.0 at 166347d99a07b5ddb36b6498dc64ce8c782ff4d7 (21 tests on each, 2026-12-15)",
+                  "outer-timeout probe (host-a, 2026-12-13, relay 166347d99a07, codex 0.177.4 interactive, loopback scripted provider; verdict sha256 4fe3b4d6b8a56cb6410cd34f52c1c551b8dc2febd16385735478f4ffee5936a9, attached to relay-2a834e as codex-outer-timeout-verdict.json): SubagentStart passed: longest 2656 ms (bound 5000 ms), 0 survivors, 0 reap incidents",
+                  "outer-kill probe (host-a, 2026-12-13, relay 166347d99a07, codex 0.177.4 interactive, loopback scripted provider; verdict sha256 e5e8e331da9d97a0bc6b3053dbd836b873928de5a32978633ae893c7cb471d70, attached to relay-2a834e as codex-outer-kill-verdict.json): SubagentStart passed: longest 991 ms (bound 3000 ms), 0 survivors, 0 reap incidents"
+                ]
+              },
+              "latency": {
+                "status": "passed",
+                "evidence": [
+                  "host=host-a outerMs=20000 runtime=v22.23.2 codex SubagentStart commit=166347d99a07b5ddb36b6498dc64ce8c782ff4d7 baseline=deployed-relay-plus-native warm p95 delta 2.5 p99 delta -0.4 max delta 3.3 ms",
+                  "host=host-a outerMs=20000 runtime=v26.5.0 codex SubagentStart commit=166347d99a07b5ddb36b6498dc64ce8c782ff4d7 baseline=deployed-relay-plus-native warm p95 delta 2.5 p99 delta 1.2 max delta -1.3 ms",
+                  "judge.mjs and run.mjs at b2d2436 (feat/relay-2a834e; judge function run through the task scratch tools/judge-codex.mjs, workload sha256 22494fe225ba2d9e930461b012439ae3a5c2e716e7e7d3607fce8010706df63a): passed, complete, no failures over host-a's results (Node 22.23.2 and 26.5.0; manifest set b77ecada, codex 0.177.4 recorded), 2026-12-15; judge output sha256 46a24c5c9ef4bf94341dda77bf076c135e732d58072bfcd09e5a260e554d971f; summary attached to relay-2a834e as judge-codex-v0.13.0-summary.md",
+                  "candidate config sha256 prefix f5f6d93d8a51599b: the personal v0.13.0 subscribers for this event (familiar-codex-workers; config 334812c54178e3e4ba08f863eb9369a393c82b9493d36df9b11325532361316a) normalized to fixture programs (1000 ms); native lines retained on both sides: turn-pause",
+                  "historical baseline: the v0.5.0 relay package and config 8b6b51ee with hq/local's Codex hook table at 89e4492, the last commit before the 2026-12-13 cutover to v0.13.0. When timed, that table was no longer live, so the runbook's live-match check was replaced by equality with the committed blob (user decision cdab9bc4 on relay-2a834e, 2026-12-15)",
+                  "measured once, on the personal composition 334812c5: both homes select the same subscriber, argv and timeout on this event beside the same native lines; the two configs differ only on SessionStart (ruling on relay-2a834e, 2026-12-13)"
+                ]
+              },
+              "policyEquivalence": {
+                "status": "passed",
+                "evidence": [
+                  "observer familiar-codex-workers: relay's ruling on relay-d487c1 (2026-11-24) that no policy equivalence is owed for familiar, relay's already-deployed observer line with no native counterpart and no displaced policy; familiar-codex-workers runs the same familiar observe command for Codex child events (relay-2da1aa, 2026-12-13)"
+                ]
+              }
+            },
+            {
+              "event": "UserPromptSubmit",
+              "role": "observer",
+              "outerMs": 600000,
+              "cases": [
+                "all"
+              ],
+              "failure": {
+                "status": "passed",
+                "evidence": [
+                  "fixture failure replies (tests/dispatch.test.js, tests/stop-recovery.test.js) on Node 22.23.2 and 26.5.0 at 166347d99a07b5ddb36b6498dc64ce8c782ff4d7 (41 tests on each, 2026-12-15)"
+                ]
+              },
+              "cleanup": {
+                "status": "passed",
+                "evidence": [
+                  "tests/child-containment.test.js on Node 22.23.2 and 26.5.0 at 166347d99a07b5ddb36b6498dc64ce8c782ff4d7 (21 tests on each, 2026-12-15)",
+                  "outer-timeout probe (host-a, 2026-12-13, relay 166347d99a07, codex 0.177.4 interactive, loopback scripted provider; verdict sha256 4fe3b4d6b8a56cb6410cd34f52c1c551b8dc2febd16385735478f4ffee5936a9, attached to relay-2a834e as codex-outer-timeout-verdict.json): UserPromptSubmit passed: longest 2647 ms (bound 5000 ms), 0 survivors, 0 reap incidents",
+                  "outer-kill probe (host-a, 2026-12-13, relay 166347d99a07, codex 0.177.4 interactive, loopback scripted provider; verdict sha256 e5e8e331da9d97a0bc6b3053dbd836b873928de5a32978633ae893c7cb471d70, attached to relay-2a834e as codex-outer-kill-verdict.json): UserPromptSubmit passed: longest 1112 ms (bound 3000 ms), 0 survivors, 0 reap incidents"
+                ]
+              },
+              "latency": {
+                "status": "passed",
+                "evidence": [
+                  "host=host-a outerMs=20000 runtime=v22.23.2 codex UserPromptSubmit commit=166347d99a07b5ddb36b6498dc64ce8c782ff4d7 baseline=deployed-relay-plus-native warm p95 delta 3.7 p99 delta 0.7 max delta 1.1 ms",
+                  "host=host-a outerMs=20000 runtime=v26.5.0 codex UserPromptSubmit commit=166347d99a07b5ddb36b6498dc64ce8c782ff4d7 baseline=deployed-relay-plus-native warm p95 delta 3.5 p99 delta 2.2 max delta -1.0 ms",
+                  "judge.mjs and run.mjs at b2d2436 (feat/relay-2a834e; judge function run through the task scratch tools/judge-codex.mjs, workload sha256 22494fe225ba2d9e930461b012439ae3a5c2e716e7e7d3607fce8010706df63a): passed, complete, no failures over host-a's results (Node 22.23.2 and 26.5.0; manifest set b77ecada, codex 0.177.4 recorded), 2026-12-15; judge output sha256 7c1799f8fa044c37270803d12065a8c7b71b28e0dc420b06695f07312e7c6158; summary attached to relay-2a834e as judge-codex-v0.13.0-summary.md",
+                  "candidate config sha256 prefix dc5f028975e6d842: the personal v0.13.0 subscribers for this event (familiar; config 334812c54178e3e4ba08f863eb9369a393c82b9493d36df9b11325532361316a) normalized to fixture programs (1000 ms); native lines retained on both sides: turn-pause",
+                  "historical baseline: the v0.5.0 relay package and config 8b6b51ee with hq/local's Codex hook table at 89e4492, the last commit before the 2026-12-13 cutover to v0.13.0. When timed, that table was no longer live, so the runbook's live-match check was replaced by equality with the committed blob (user decision cdab9bc4 on relay-2a834e, 2026-12-15)",
+                  "measured once, on the personal composition 334812c5: both homes select the same subscriber, argv and timeout on this event beside the same native lines; the two configs differ only on SessionStart (ruling on relay-2a834e, 2026-12-13)"
+                ]
+              },
+              "policyEquivalence": {
+                "status": "passed",
+                "evidence": [
+                  "observer familiar: relay's ruling on relay-d487c1 (2026-11-24) that no policy equivalence is owed for familiar, relay's already-deployed observer line with no native counterpart and no displaced policy; familiar-codex-workers runs the same familiar observe command for Codex child events (relay-2da1aa, 2026-12-13)"
+                ]
+              }
+            },
+            {
+              "event": "PreToolUse",
+              "role": "observer",
+              "outerMs": 600000,
+              "cases": [
+                "all"
+              ],
+              "failure": {
+                "status": "passed",
+                "evidence": [
+                  "fixture failure replies (tests/dispatch.test.js, tests/stop-recovery.test.js) on Node 22.23.2 and 26.5.0 at 166347d99a07b5ddb36b6498dc64ce8c782ff4d7 (41 tests on each, 2026-12-15)"
+                ]
+              },
+              "cleanup": {
+                "status": "passed",
+                "evidence": [
+                  "tests/child-containment.test.js on Node 22.23.2 and 26.5.0 at 166347d99a07b5ddb36b6498dc64ce8c782ff4d7 (21 tests on each, 2026-12-15)",
+                  "outer-timeout probe (host-a, 2026-12-13, relay 166347d99a07, codex 0.177.4 interactive, loopback scripted provider; verdict sha256 4fe3b4d6b8a56cb6410cd34f52c1c551b8dc2febd16385735478f4ffee5936a9, attached to relay-2a834e as codex-outer-timeout-verdict.json): PreToolUse passed: longest 2648 ms (bound 5000 ms), 0 survivors, 0 reap incidents",
+                  "outer-kill probe (host-a, 2026-12-13, relay 166347d99a07, codex 0.177.4 interactive, loopback scripted provider; verdict sha256 e5e8e331da9d97a0bc6b3053dbd836b873928de5a32978633ae893c7cb471d70, attached to relay-2a834e as codex-outer-kill-verdict.json): PreToolUse passed: longest 918 ms (bound 3000 ms), 0 survivors, 0 reap incidents"
+                ]
+              },
+              "latency": {
+                "status": "passed",
+                "evidence": [
+                  "host=host-a outerMs=20000 runtime=v22.23.2 codex PreToolUse commit=166347d99a07b5ddb36b6498dc64ce8c782ff4d7 baseline=deployed-relay-plus-native warm p95 delta 6.0 p99 delta 1.1 max delta -0.5 ms",
+                  "host=host-a outerMs=20000 runtime=v26.5.0 codex PreToolUse commit=166347d99a07b5ddb36b6498dc64ce8c782ff4d7 baseline=deployed-relay-plus-native warm p95 delta 1.9 p99 delta 1.5 max delta 2.0 ms",
+                  "judge.mjs and run.mjs at b2d2436 (feat/relay-2a834e; judge function run through the task scratch tools/judge-codex.mjs, workload sha256 22494fe225ba2d9e930461b012439ae3a5c2e716e7e7d3607fce8010706df63a): passed, complete, no failures over host-a's results (Node 22.23.2 and 26.5.0; manifest set b77ecada, codex 0.177.4 recorded), 2026-12-15; judge output sha256 aafc46aa61cc71900c1f75459154dee5be725f763033a560c1d0b46108bf4857; summary attached to relay-2a834e as judge-codex-v0.13.0-summary.md",
+                  "candidate config sha256 prefix 4413321bdbead5ad: the personal v0.13.0 subscribers for this event (familiar; config 334812c54178e3e4ba08f863eb9369a393c82b9493d36df9b11325532361316a) normalized to fixture programs (1000 ms); native lines retained on both sides: turn-pause",
+                  "historical baseline: the v0.5.0 relay package and config 8b6b51ee with hq/local's Codex hook table at 89e4492, the last commit before the 2026-12-13 cutover to v0.13.0. When timed, that table was no longer live, so the runbook's live-match check was replaced by equality with the committed blob (user decision cdab9bc4 on relay-2a834e, 2026-12-15)",
+                  "measured once, on the personal composition 334812c5: both homes select the same subscriber, argv and timeout on this event beside the same native lines; the two configs differ only on SessionStart (ruling on relay-2a834e, 2026-12-13)"
+                ]
+              },
+              "policyEquivalence": {
+                "status": "passed",
+                "evidence": [
+                  "observer familiar: relay's ruling on relay-d487c1 (2026-11-24) that no policy equivalence is owed for familiar, relay's already-deployed observer line with no native counterpart and no displaced policy; familiar-codex-workers runs the same familiar observe command for Codex child events (relay-2da1aa, 2026-12-13)"
+                ]
+              }
+            },
+            {
+              "event": "PermissionRequest",
+              "role": "observer",
+              "outerMs": 600000,
+              "cases": [
+                "all"
+              ],
+              "failure": {
+                "status": "passed",
+                "evidence": [
+                  "fixture failure replies (tests/dispatch.test.js, tests/stop-recovery.test.js) on Node 22.23.2 and 26.5.0 at 166347d99a07b5ddb36b6498dc64ce8c782ff4d7 (41 tests on each, 2026-12-15)"
+                ]
+              },
+              "cleanup": {
+                "status": "passed",
+                "evidence": [
+                  "tests/child-containment.test.js on Node 22.23.2 and 26.5.0 at 166347d99a07b5ddb36b6498dc64ce8c782ff4d7 (21 tests on each, 2026-12-15)",
+                  "outer-timeout probe (host-a, 2026-12-13, relay 166347d99a07, codex 0.177.4 interactive, loopback scripted provider; verdict sha256 4fe3b4d6b8a56cb6410cd34f52c1c551b8dc2febd16385735478f4ffee5936a9, attached to relay-2a834e as codex-outer-timeout-verdict.json): PermissionRequest passed: longest 2648 ms (bound 5000 ms), 0 survivors, 0 reap incidents",
+                  "outer-kill probe (host-a, 2026-12-13, relay 166347d99a07, codex 0.177.4 interactive, loopback scripted provider; verdict sha256 e5e8e331da9d97a0bc6b3053dbd836b873928de5a32978633ae893c7cb471d70, attached to relay-2a834e as codex-outer-kill-verdict.json): PermissionRequest passed: longest 911 ms (bound 3000 ms), 0 survivors, 0 reap incidents"
+                ]
+              },
+              "latency": {
+                "status": "passed",
+                "evidence": [
+                  "host=host-a outerMs=20000 runtime=v22.23.2 codex PermissionRequest commit=166347d99a07b5ddb36b6498dc64ce8c782ff4d7 baseline=deployed-relay-plus-native warm p95 delta 5.9 p99 delta 3.2 max delta 2.1 ms",
+                  "host=host-a outerMs=20000 runtime=v26.5.0 codex PermissionRequest commit=166347d99a07b5ddb36b6498dc64ce8c782ff4d7 baseline=deployed-relay-plus-native warm p95 delta 1.7 p99 delta 0.4 max delta -0.9 ms",
+                  "judge.mjs and run.mjs at b2d2436 (feat/relay-2a834e; judge function run through the task scratch tools/judge-codex.mjs, workload sha256 22494fe225ba2d9e930461b012439ae3a5c2e716e7e7d3607fce8010706df63a): passed, complete, no failures over host-a's results (Node 22.23.2 and 26.5.0; manifest set b77ecada, codex 0.177.4 recorded), 2026-12-15; judge output sha256 d5e5dbc7b897ac695f1f1871b407fee6e6a4e461a2c20e22c4a6b714f5461725; summary attached to relay-2a834e as judge-codex-v0.13.0-summary.md",
+                  "candidate config sha256 prefix 7ba834240f8f2eee: the personal v0.13.0 subscribers for this event (familiar; config 334812c54178e3e4ba08f863eb9369a393c82b9493d36df9b11325532361316a) normalized to fixture programs (1000 ms)",
+                  "historical baseline: the v0.5.0 relay package and config 8b6b51ee with hq/local's Codex hook table at 89e4492, the last commit before the 2026-12-13 cutover to v0.13.0. When timed, that table was no longer live, so the runbook's live-match check was replaced by equality with the committed blob (user decision cdab9bc4 on relay-2a834e, 2026-12-15)",
+                  "measured once, on the personal composition 334812c5: both homes select the same subscriber, argv and timeout on this event beside the same native lines; the two configs differ only on SessionStart (ruling on relay-2a834e, 2026-12-13)"
+                ]
+              },
+              "policyEquivalence": {
+                "status": "passed",
+                "evidence": [
+                  "observer familiar: relay's ruling on relay-d487c1 (2026-11-24) that no policy equivalence is owed for familiar, relay's already-deployed observer line with no native counterpart and no displaced policy; familiar-codex-workers runs the same familiar observe command for Codex child events (relay-2da1aa, 2026-12-13)"
+                ]
+              }
+            },
+            {
+              "event": "Stop",
+              "role": "observer",
+              "outerMs": 600000,
+              "cases": [
+                "all"
+              ],
+              "failure": {
+                "status": "passed",
+                "evidence": [
+                  "fixture failure replies (tests/dispatch.test.js, tests/stop-recovery.test.js) on Node 22.23.2 and 26.5.0 at 166347d99a07b5ddb36b6498dc64ce8c782ff4d7 (41 tests on each, 2026-12-15)"
+                ]
+              },
+              "cleanup": {
+                "status": "passed",
+                "evidence": [
+                  "tests/child-containment.test.js on Node 22.23.2 and 26.5.0 at 166347d99a07b5ddb36b6498dc64ce8c782ff4d7 (21 tests on each, 2026-12-15)",
+                  "outer-timeout probe (host-a, 2026-12-13, relay 166347d99a07, codex 0.177.4 interactive, loopback scripted provider; verdict sha256 4fe3b4d6b8a56cb6410cd34f52c1c551b8dc2febd16385735478f4ffee5936a9, attached to relay-2a834e as codex-outer-timeout-verdict.json): Stop passed: longest 2656 ms (bound 5000 ms), 0 survivors, 0 reap incidents",
+                  "outer-kill probe (host-a, 2026-12-13, relay 166347d99a07, codex 0.177.4 interactive, loopback scripted provider; verdict sha256 e5e8e331da9d97a0bc6b3053dbd836b873928de5a32978633ae893c7cb471d70, attached to relay-2a834e as codex-outer-kill-verdict.json): Stop passed: longest 991 ms (bound 3000 ms), 0 survivors, 0 reap incidents"
+                ]
+              },
+              "latency": {
+                "status": "passed",
+                "evidence": [
+                  "host=host-a outerMs=20000 runtime=v22.23.2 codex Stop commit=166347d99a07b5ddb36b6498dc64ce8c782ff4d7 baseline=deployed-relay-plus-native warm p95 delta 1.2 p99 delta 4.1 max delta 3.8 ms",
+                  "host=host-a outerMs=20000 runtime=v26.5.0 codex Stop commit=166347d99a07b5ddb36b6498dc64ce8c782ff4d7 baseline=deployed-relay-plus-native warm p95 delta -1.1 p99 delta 0.8 max delta -0.5 ms",
+                  "judge.mjs and run.mjs at b2d2436 (feat/relay-2a834e; judge function run through the task scratch tools/judge-codex.mjs, workload sha256 22494fe225ba2d9e930461b012439ae3a5c2e716e7e7d3607fce8010706df63a): passed, complete, no failures over host-a's results (Node 22.23.2 and 26.5.0; manifest set b77ecada, codex 0.177.4 recorded), 2026-12-15; judge output sha256 ba097c68d3d74b2e9736ee0986dd41738749f4754e514bc29f803d45371c79b3; summary attached to relay-2a834e as judge-codex-v0.13.0-summary.md",
+                  "candidate config sha256 prefix bcc10a991c6e5269: the personal v0.13.0 subscribers for this event (familiar; config 334812c54178e3e4ba08f863eb9369a393c82b9493d36df9b11325532361316a) normalized to fixture programs (1000 ms); native lines retained on both sides: claim-guard, harness-state-refresh, turn-pause",
+                  "historical baseline: the v0.5.0 relay package and config 8b6b51ee with hq/local's Codex hook table at 89e4492, the last commit before the 2026-12-13 cutover to v0.13.0. When timed, that table was no longer live, so the runbook's live-match check was replaced by equality with the committed blob (user decision cdab9bc4 on relay-2a834e, 2026-12-15)",
+                  "measured once, on the personal composition 334812c5: both homes select the same subscriber, argv and timeout on this event beside the same native lines; the two configs differ only on SessionStart (ruling on relay-2a834e, 2026-12-13)"
+                ]
+              },
+              "policyEquivalence": {
+                "status": "passed",
+                "evidence": [
+                  "observer familiar: relay's ruling on relay-d487c1 (2026-11-24) that no policy equivalence is owed for familiar, relay's already-deployed observer line with no native counterpart and no displaced policy; familiar-codex-workers runs the same familiar observe command for Codex child events (relay-2da1aa, 2026-12-13)"
+                ]
+              }
+            },
+            {
+              "event": "SubagentStop",
+              "role": "observer",
+              "outerMs": 600000,
+              "cases": [
+                "all"
+              ],
+              "failure": {
+                "status": "passed",
+                "evidence": [
+                  "fixture failure replies (tests/dispatch.test.js, tests/stop-recovery.test.js) on Node 22.23.2 and 26.5.0 at 166347d99a07b5ddb36b6498dc64ce8c782ff4d7 (41 tests on each, 2026-12-15)"
+                ]
+              },
+              "cleanup": {
+                "status": "passed",
+                "evidence": [
+                  "tests/child-containment.test.js on Node 22.23.2 and 26.5.0 at 166347d99a07b5ddb36b6498dc64ce8c782ff4d7 (21 tests on each, 2026-12-15)",
+                  "outer-timeout probe (host-a, 2026-12-13, relay 166347d99a07, codex 0.177.4 interactive, loopback scripted provider; verdict sha256 4fe3b4d6b8a56cb6410cd34f52c1c551b8dc2febd16385735478f4ffee5936a9, attached to relay-2a834e as codex-outer-timeout-verdict.json): SubagentStop passed: longest 2381 ms (bound 5000 ms), 0 survivors, 0 reap incidents",
+                  "outer-kill probe (host-a, 2026-12-13, relay 166347d99a07, codex 0.177.4 interactive, loopback scripted provider; verdict sha256 e5e8e331da9d97a0bc6b3053dbd836b873928de5a32978633ae893c7cb471d70, attached to relay-2a834e as codex-outer-kill-verdict.json): SubagentStop passed: longest 966 ms (bound 3000 ms), 0 survivors, 0 reap incidents"
+                ]
+              },
+              "latency": {
+                "status": "passed",
+                "evidence": [
+                  "host=host-a outerMs=20000 runtime=v22.23.2 codex SubagentStop commit=166347d99a07b5ddb36b6498dc64ce8c782ff4d7 baseline=deployed-relay-plus-native warm p95 delta 2.4 p99 delta 1.6 max delta -2.5 ms",
+                  "host=host-a outerMs=20000 runtime=v26.5.0 codex SubagentStop commit=166347d99a07b5ddb36b6498dc64ce8c782ff4d7 baseline=deployed-relay-plus-native warm p95 delta 0.0 p99 delta 0.9 max delta -0.4 ms",
+                  "judge.mjs and run.mjs at b2d2436 (feat/relay-2a834e; judge function run through the task scratch tools/judge-codex.mjs, workload sha256 22494fe225ba2d9e930461b012439ae3a5c2e716e7e7d3607fce8010706df63a): passed, complete, no failures over host-a's results (Node 22.23.2 and 26.5.0; manifest set b77ecada, codex 0.177.4 recorded), 2026-12-15; judge output sha256 8b9fbb9244b04f32e018aca534646960d5726e7f166b08d23b47a5024cdf4705; summary attached to relay-2a834e as judge-codex-v0.13.0-summary.md",
+                  "candidate config sha256 prefix 50487fbcc9ab5c6c: the personal v0.13.0 subscribers for this event (familiar-codex-workers; config 334812c54178e3e4ba08f863eb9369a393c82b9493d36df9b11325532361316a) normalized to fixture programs (1000 ms); native lines retained on both sides: claim-guard, turn-pause",
+                  "historical baseline: the v0.5.0 relay package and config 8b6b51ee with hq/local's Codex hook table at 89e4492, the last commit before the 2026-12-13 cutover to v0.13.0. When timed, that table was no longer live, so the runbook's live-match check was replaced by equality with the committed blob (user decision cdab9bc4 on relay-2a834e, 2026-12-15)",
+                  "measured once, on the personal composition 334812c5: both homes select the same subscriber, argv and timeout on this event beside the same native lines; the two configs differ only on SessionStart (ruling on relay-2a834e, 2026-12-13)"
+                ]
+              },
+              "policyEquivalence": {
+                "status": "passed",
+                "evidence": [
+                  "observer familiar-codex-workers: relay's ruling on relay-d487c1 (2026-11-24) that no policy equivalence is owed for familiar, relay's already-deployed observer line with no native counterpart and no displaced policy; familiar-codex-workers runs the same familiar observe command for Codex child events (relay-2da1aa, 2026-12-13)"
+                ]
+              }
+            }
+          ]
+        },
+        {
           "relayCommit": "1f1c28da62e7867caf3acaddf16ba13079a37e85",
           "configDigest": "8b6b51ee070ed5c21e89be454a741516d2a75bc3db3a6104543d4f3960fb99c2",
           "platform": "linux",
-          "note": "relay-2da1aa: host-a's deployed Codex composition at relay v0.5.0 (the subscriber config the Claude Code six-route entry also measured): familiar observer on SessionStart, UserPromptSubmit, PreToolUse, PermissionRequest and Stop, familiar-codex-workers on SubagentStart and SubagentStop; native lines (claude-profile, capture-notice, claim-guard, harness-state-refresh, turn-pause) stay native. Measured at outerMs 20000, no larger than the 600 s bindings. SessionEnd has no subscriber, so its row is relay's registry writer at the deployed 3 s binding; its latency was not measured (relay-d6346d's ruling: the seven routes' unsupported cleanup keeps this entry from qualifying an installation whatever it shows). Cleanup and SessionEnd latency are owed at the release the hq Codex cutover pins (relay-2a834e).",
+          "note": "relay-2da1aa: host-a's deployed Codex composition at relay v0.5.0 (the subscriber config the Claude Code six-route entry also measured): familiar observer on SessionStart, UserPromptSubmit, PreToolUse, PermissionRequest and Stop, familiar-codex-workers on SubagentStart and SubagentStop; native lines (claude-profile, capture-notice, claim-guard, harness-state-refresh, turn-pause) stay native. Measured at outerMs 20000, no larger than the 600 s bindings. SessionEnd has no subscriber, so its row is relay's registry writer at the deployed 3 s binding; its latency was not measured (relay-d6346d's ruling: the seven routes' unsupported cleanup keeps this entry from qualifying an installation whatever it shows). The cutover release supersedes this composition: the two 166347d9 entries (relay-2a834e) record its cleanup and latency, and SessionEnd latency is relay-c17498's.",
           "routes": [
             {
               "event": "SessionStart",
@@ -3253,9 +3887,9 @@
                 "status": "unknown",
                 "evidence": [
                   "not measured: host-a's deployed settings bind relay's SessionEnd writer at outerMs 3000 with no subscriber (relay-2da1aa bundle-1 settings-snapshot.json), so an installation of this composition needs this registry row, but its seven subscriber routes' cleanup is unsupported at v0.5.0, so no measurement here could qualify that installation (ruling on relay-d6346d, 2026-12-13)",
-                  "the benchmark needs a registry-only manifest form: scripts/hook-qualification/baseline.mjs refuses a manifest with an empty replacement map; owed at the release the hq Codex cutover (hq-2e7bf4) pins"
+                  "the benchmark needs a registry-only manifest form: scripts/hook-qualification/baseline.mjs refuses a manifest with an empty replacement map; the cutover release binds no Codex SessionEnd route, so the benchmark moved to relay-c17498 (user ruling on relay-2a834e, 2026-12-13)"
                 ],
-                "owner": "relay-2a834e"
+                "owner": "relay-c17498"
               },
               "policyEquivalence": {
                 "status": "not-applicable",
@@ -7112,7 +7746,7 @@
           ]
         }
       ],
-      "note": "Codex selection stayed unknown through the 0.174.0 blocks here, before the Codex routes selection program (relay-b3dc99) existed; the 0.177.1 block observes it. relay-e200ec (2026-12-05): the supervisor now leads its own process group. At relay 810d9703456b0627b7de84ee871734ed8f487109 the agent-driven outer-timeout and outer-kill probes passed on codex 0.174.0 interactive (host-a, loopback scripted provider): every hung subscriber on SessionStart, UserPromptSubmit, PreToolUse, PermissionRequest, Stop, SubagentStart and SubagentStop ended under a 3 s harness timeout (longest observed lifetime 2653 ms at 250 ms polling, bound 5000 ms), with no survivor and a clean relay reap; SessionEnd ran only its quick observer and was not exercised. The drift and unsupported cells here stay as observed at their own relay commits. Verdicts are attached to relay-e200ec as codex-0.174.0-outer-probes-810d970.txt. relay-2205db recorded the post-fix Codex 0.174.0 interactive contract block and seven observer cleanup results at 8fc96c7397d4f70770ef3167ae762bed082aa392 (relay-2205db attachment codex-post-fix-verdicts.json, attempt 0.174.0-interactive-20261205T112540Z-b945a3). relay-5d57bb recorded the Codex 0.177.1 interactive contract block at 3487fbfbc36a20f446dc4848255e5c99c5375e01 (attempt 0.177.1-interactive-20261212T024236Z-f3d467, a manual run after an attempt reset under the user's authority, relay-5d57bb attachment codex-0.177.1-interactive-block-3487fbf.json): SessionStart decode passed against the decode-only timed input scripts/hook-qualification/codex-decode-inputs.json; other routes' decode stays unknown with no Codex timed input. Owners added to that block's open cells: each other route's decode to relay-2da1aa (Codex latency manifests supply their timed inputs), SessionEnd outerFailure to relay-45e2e6. The 0.177.3 print block is the first Codex print-mode observation (relay-6ef5c7): the contract probe drives codex exec turns, the later ones resuming the first turn's thread. relay-2da1aa then discharged the decode cells of both the 0.177.1 interactive and 0.177.3 print blocks offline (decode.mjs --live at 37c53ae over the committed codex-decode-inputs.json; the print decode ran over contract run 100411Z, not the block's own 090819Z probe), and recorded the 1f1c28da / 8b6b51ee build entry for host-a's deployed composition, whose cleanup and SessionEnd latency relay-2a834e owns. Compositionless build entries record latency not-applicable (relay-d6346d)."
+      "note": "Codex selection stayed unknown through the 0.174.0 blocks here, before the Codex routes selection program (relay-b3dc99) existed; the 0.177.1 block observes it. relay-e200ec (2026-12-05): the supervisor now leads its own process group. At relay 810d9703456b0627b7de84ee871734ed8f487109 the agent-driven outer-timeout and outer-kill probes passed on codex 0.174.0 interactive (host-a, loopback scripted provider): every hung subscriber on SessionStart, UserPromptSubmit, PreToolUse, PermissionRequest, Stop, SubagentStart and SubagentStop ended under a 3 s harness timeout (longest observed lifetime 2653 ms at 250 ms polling, bound 5000 ms), with no survivor and a clean relay reap; SessionEnd ran only its quick observer and was not exercised. The drift and unsupported cells here stay as observed at their own relay commits. Verdicts are attached to relay-e200ec as codex-0.174.0-outer-probes-810d970.txt. relay-2205db recorded the post-fix Codex 0.174.0 interactive contract block and seven observer cleanup results at 8fc96c7397d4f70770ef3167ae762bed082aa392 (relay-2205db attachment codex-post-fix-verdicts.json, attempt 0.174.0-interactive-20261205T112540Z-b945a3). relay-5d57bb recorded the Codex 0.177.1 interactive contract block at 3487fbfbc36a20f446dc4848255e5c99c5375e01 (attempt 0.177.1-interactive-20261212T024236Z-f3d467, a manual run after an attempt reset under the user's authority, relay-5d57bb attachment codex-0.177.1-interactive-block-3487fbf.json): SessionStart decode passed against the decode-only timed input scripts/hook-qualification/codex-decode-inputs.json; other routes' decode stays unknown with no Codex timed input. Owners added to that block's open cells: each other route's decode to relay-2da1aa (Codex latency manifests supply their timed inputs), SessionEnd outerFailure to relay-45e2e6. The 0.177.3 print block is the first Codex print-mode observation (relay-6ef5c7): the contract probe drives codex exec turns, the later ones resuming the first turn's thread. relay-2da1aa then discharged the decode cells of both the 0.177.1 interactive and 0.177.3 print blocks offline (decode.mjs --live at 37c53ae over the committed codex-decode-inputs.json; the print decode ran over contract run 100411Z, not the block's own 090819Z probe), and recorded the 1f1c28da / 8b6b51ee build entry for host-a's deployed composition, whose cleanup stays unsupported; relay-2a834e recorded the two 166347d9 entries for the v0.13.0 compositions that replaced it (2026-12-15), and relay-c17498 holds SessionEnd latency. Compositionless build entries record latency not-applicable (relay-d6346d)."
     },
     {
       "schema": 2,

@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { statistics } from '../../../scripts/hook-qualification/statistics.mjs';
-import { validateManifest, checkAddition, checkRetainedWork, runBaseline, workLists } from '../../../scripts/hook-qualification/baseline.mjs';
+import { validateManifest, checkAddition, checkNotices, checkRetainedWork, runBaseline, workLists } from '../../../scripts/hook-qualification/baseline.mjs';
 
 const range = (n, f) => Array.from({ length: n }, (_, i) => f(i));
 
@@ -165,4 +165,55 @@ test('a parallel baseline is timed on its critical path, never as a sum of branc
   const serial = await runBaseline({ ...m, schedule: { kind: 'serial', evidence: 'test' } }, { event: 'PreToolUse', input: '{}', env, cwd: '/' });
   assert.ok(serial.elapsedMs >= 500, `serial ${serial.elapsedMs} ms`);
   await assert.rejects(runBaseline(m, { event: 'Stop', input: '{}', env, cwd: '/' }), { code: 'BASELINE_INVALID' });
+});
+
+// Codex SessionStart at the hq cutover: the deployed relay's observer and two migrating native
+// notices are paired, and three notices with no deployed counterpart are declared as new work.
+const NOTICES = ['candidate:tasks-halt-notice', 'candidate:lore-stale-notice', 'candidate:git-index-repair'];
+const startTarget = { harness: 'codex', event: 'SessionStart' };
+const startManifest = (over = {}) => manifest({ harness: 'codex', event: 'SessionStart', candidateNotices: NOTICES, replacementMap: [
+  { invocation: 'familiar', baseline: 'deployed-relay:familiar', candidate: 'candidate:familiar' },
+  { invocation: 'claude-profile', baseline: 'claude-profile', candidate: 'candidate:lore-profile-notice' },
+  { invocation: 'capture-notice', baseline: 'capture-notice', candidate: 'candidate:mindful-capture-notice' },
+], ...over });
+const startBaseline = ['deployed-relay:familiar', 'claude-profile', 'capture-notice'];
+const startCandidate = ['candidate:familiar', 'candidate:lore-profile-notice', 'candidate:mindful-capture-notice'];
+
+test('declared candidate notices name distinct candidate invocations the replacement map does not credit', () => {
+  assert.deepEqual(validateManifest(startManifest(), startTarget).candidateNotices, NOTICES);
+  const refused = (over, pattern) => assert.throws(() => validateManifest(startManifest(over), startTarget), { code: 'BASELINE_INVALID', message: pattern }, JSON.stringify(over));
+  for (const bad of [[], 'candidate:tasks-halt-notice', ['tasks-halt-notice'], [NOTICES[0], NOTICES[0]], [null], ['candidate:']]) refused({ candidateNotices: bad }, /candidateNotices/);
+  refused({ replacementMap: [...startManifest().replacementMap, { invocation: 'halt', baseline: 'claude-profile', candidate: NOTICES[0] }] }, /credits the candidate notice/);
+  refused({ candidateOnly: NOTICES[0] }, /candidateOnly/);
+  // A native-only baseline may declare them too: the notices run inside the candidate relay.
+  const nativeOnly = startManifest({ baselineKind: 'native-only', deployed: undefined, branches: [manifest().branches[1]] });
+  assert.deepEqual(validateManifest(nativeOnly, startTarget).candidateNotices, NOTICES);
+  const plain = startManifest(); delete plain.candidateNotices;
+  assert.equal(Object.hasOwn(validateManifest(plain, startTarget), 'candidateNotices'), false);
+});
+
+test('declared candidate notices are the candidate invocations the replacement map leaves unpaired', () => {
+  const m = startManifest();
+  checkRetainedWork(m, { baseline: startBaseline, candidate: [...startCandidate, ...NOTICES] });
+  checkRetainedWork(m, { baseline: startBaseline, candidate: [NOTICES[2], ...startCandidate, NOTICES[0], NOTICES[1]] });
+  const refused = (sides, pattern, why) => assert.throws(() => checkRetainedWork(m, sides), { code: 'BASELINE_INVALID', message: pattern }, why);
+  refused({ baseline: startBaseline, candidate: [...startCandidate, NOTICES[0], NOTICES[1]] }, /does not run its declared candidate notice candidate:git-index-repair/, 'a declared notice absent');
+  refused({ baseline: startBaseline, candidate: [...startCandidate, ...NOTICES, NOTICES[1]] }, /candidate work/, 'a notice run twice');
+  refused({ baseline: startBaseline, candidate: [...startCandidate, ...NOTICES, 'candidate:other'] }, /unmapped candidate:other/, 'undeclared extra work');
+  const plain = startManifest(); delete plain.candidateNotices;
+  assert.throws(() => checkRetainedWork(plain, { baseline: startBaseline, candidate: [...startCandidate, ...NOTICES] }), { code: 'BASELINE_INVALID', message: /unmapped candidate:tasks-halt-notice/ });
+});
+
+test('each declared candidate notice is a candidate notice subscriber that no deployed configuration runs', () => {
+  const sub = (name, role = 'notice') => ({ name, role, kinds: ['session-start'], harnesses: ['codex'], argv: [role === 'notice' ? 'relay-fixture-notice' : 'relay-fixture-observer'], timeoutMs: 1000 });
+  const names = ['familiar', 'lore-profile-notice', 'mindful-capture-notice', 'tasks-halt-notice', 'lore-stale-notice', 'git-index-repair'];
+  const candidate = (subscribers = names.map((n) => sub(n, n === 'familiar' ? 'observer' : 'notice'))) => ({ schema: 3, searchPath: ['/w/bin', '/f/bin'], subscribers });
+  const deployed = { schema: 2, subscribers: [sub('familiar', 'observer')] };
+  assert.deepEqual(checkNotices(startManifest(), { candidate: candidate(), deployed: [deployed] }), ['tasks-halt-notice', 'lore-stale-notice', 'git-index-repair']);
+  const plain = startManifest(); delete plain.candidateNotices;
+  assert.deepEqual(checkNotices(plain, { candidate: candidate(), deployed: [deployed] }), []);
+  const refused = (sides, pattern, why) => assert.throws(() => checkNotices(startManifest(), { candidate: candidate(), deployed: [deployed], ...sides }), { code: 'BASELINE_INVALID', message: pattern }, why);
+  refused({ candidate: candidate(candidate().subscribers.slice(0, 5)) }, /no subscriber git-index-repair/, 'a declared notice absent from the config');
+  refused({ candidate: candidate(candidate().subscribers.map((s) => s.name === 'lore-stale-notice' ? { ...s, role: 'guard' } : s)) }, /lore-stale-notice has role guard; a candidate notice must have role notice/, 'a guard declared as a notice');
+  refused({ deployed: [deployed, { schema: 2, subscribers: [sub('tasks-halt-notice')] }] }, /deployed side already runs tasks-halt-notice/, 'the deployed side has it');
 });

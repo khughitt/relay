@@ -43,11 +43,49 @@ export function validateManifest(manifest, { harness, event }) {
   if (!Array.isArray(manifest.replacementMap) || manifest.replacementMap.length === 0
     || !manifest.replacementMap.every((/** @type {any} */ e) => e && text(e.invocation) && text(e.baseline) && text(e.candidate))) fail('baseline manifest needs a replacement map');
   candidateAddition(manifest);
+  declaredNotices(manifest);
   return manifest;
 }
 
-/** The only invocation a candidate may run without a baseline counterpart: the addressed Stop guard,
- * which the deployed route has no policy for. Its cost is charged to the candidate. */
+/**
+ * The candidate notices a manifest declares (`candidateNotices`), or none: new notice policy the
+ * deployed route has no counterpart for. Each runs once in every candidate sample inside the
+ * candidate relay, doing the standard fixture work, so its cost is charged to the candidate; no
+ * replacement map entry may also credit it.
+ * @param {any} manifest @returns {string[]}
+ */
+export function declaredNotices(manifest) {
+  if (!Object.hasOwn(manifest, 'candidateNotices')) return [];
+  const list = manifest.candidateNotices;
+  if (!Array.isArray(list) || list.length === 0 || !list.every((v) => typeof v === 'string' && /^candidate:[^\s:]+$/.test(v)) || new Set(list).size !== list.length) {
+    fail('candidateNotices must list distinct candidate:<name> invocations');
+  }
+  if (!Array.isArray(manifest.replacementMap)) fail('candidateNotices needs the replacement map that pairs every other invocation');
+  const credited = manifest.replacementMap.find((/** @type {any} */ e) => list.includes(e?.candidate));
+  if (credited) fail(`the replacement map also credits the candidate notice ${credited.candidate}`);
+  if (list.includes(manifest.candidateOnly)) fail('candidateOnly and candidateNotices name the same invocation');
+  return list;
+}
+
+/**
+ * The subscribers the declared candidate notices name, checked against the configurations: each is a
+ * notice in the candidate config, and no deployed configuration runs a subscriber of that name.
+ * @param {any} manifest @param {{candidate: {subscribers: any[]}, deployed: {subscribers: any[]}[]}} configs
+ * @returns {string[]}
+ */
+export function checkNotices(manifest, { candidate, deployed }) {
+  return declaredNotices(manifest).map((invocation) => {
+    const name = invocation.slice('candidate:'.length);
+    const subscriber = candidate.subscribers.find((s) => s.name === name);
+    if (!subscriber) fail(`the candidate config has no subscriber ${name}`);
+    if (subscriber.role !== 'notice') fail(`candidate subscriber ${name} has role ${subscriber.role}; a candidate notice must have role notice`);
+    if (deployed.some((config) => config.subscribers.some((s) => s.name === name))) fail(`the deployed side already runs ${name}; it is not new notice work`);
+    return name;
+  });
+}
+
+/** The only invocation `candidateOnly` may declare: the addressed Stop guard, which the deployed route
+ * has no policy for. Its cost is charged to the candidate, as that of new notices is (`candidateNotices`). */
 export const ADDRESSED_ADDITION = 'candidate:addressed-delivery';
 
 /**
@@ -106,7 +144,8 @@ export function checkAddition(manifest, { candidate, deployed }) {
 /**
  * The replacement map accounts for every invocation exactly once on each side: existing work is
  * neither dropped from the candidate nor credited only to one side. A declared candidate-only
- * invocation runs exactly once on the candidate side and pairs with nothing.
+ * invocation, and each declared candidate notice, runs exactly once on the candidate side and pairs
+ * with nothing.
  * @param {any} manifest @param {{baseline: string[], candidate: string[]}} sides
  */
 export function checkRetainedWork(manifest, { baseline, candidate }) {
@@ -114,6 +153,10 @@ export function checkRetainedWork(manifest, { baseline, candidate }) {
   if (addition !== null) {
     if (!candidate.includes(addition)) fail(`the candidate does not run its declared candidate-only ${addition}`);
     candidate = [...candidate]; candidate.splice(candidate.indexOf(addition), 1);
+  }
+  for (const notice of declaredNotices(manifest)) {
+    if (!candidate.includes(notice)) fail(`the candidate does not run its declared candidate notice ${notice}`);
+    candidate = [...candidate]; candidate.splice(candidate.indexOf(notice), 1);
   }
   for (const [side, listed] of /** @type {[string, string[]][]} */ ([['baseline', baseline], ['candidate', candidate]])) {
     const mapped = manifest.replacementMap.map((/** @type {any} */ e) => e[side]);

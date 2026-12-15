@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { judge } from '../../../scripts/hook-qualification/judge.mjs';
-import { ADDRESSED_WORK_SHA256 } from '../../../scripts/hook-qualification/fixture-programs.mjs';
+import { ADDRESSED_WORK_SHA256, FIXTURE_WORK_SHA256 } from '../../../scripts/hook-qualification/fixture-programs.mjs';
 import { COMMIT } from '../../fixtures/qualification.js';
 
 const workload = JSON.parse(readFileSync(new URL('../../../scripts/hook-qualification/workload.json', import.meta.url), 'utf8'));
@@ -211,6 +211,48 @@ test('the judge refuses addition evidence that is absent, doubled, mismatched or
   const incomplete = stopFailing((s) => { s.pop(); });
   assert.equal(incomplete.complete, false);
   assert.match(incomplete.failures.join('\n'), /host-b needs a Node 22 and a development runtime run/);
+});
+
+// Codex SessionStart at the hq cutover: three paired invocations and three declared candidate
+// notices with no deployed counterpart, each running the standard fixture work.
+const NOTICES = ['candidate:tasks-halt-notice', 'candidate:lore-stale-notice', 'candidate:git-index-repair'];
+function startResult(host, runtime) {
+  const r = result(host, runtime);
+  r.route = { ...r.route, harness: 'codex', event: 'SessionStart' };
+  r.manifest = { ...r.manifest, harness: 'codex', event: 'SessionStart', inventory: { relayedEvents: ['SessionStart'] }, candidateNotices: NOTICES, replacementMap: [
+    { invocation: 'familiar', baseline: 'deployed-relay:familiar', candidate: 'candidate:familiar' },
+    { invocation: 'ops-guard', baseline: 'deployed-relay:ops-guard', candidate: 'candidate:ops-guard' },
+    { invocation: 'claude-profile', baseline: 'turn-pause', candidate: 'candidate:lore-profile-notice' }] };
+  r.workLists = { baseline: ['deployed-relay:ops-guard', 'deployed-relay:familiar', 'turn-pause'],
+    candidate: ['candidate:familiar', 'candidate:ops-guard', 'candidate:lore-profile-notice', ...NOTICES] };
+  r.fixtures = { baseline: { 'deployed-relay:ops-guard': FIXTURE_WORK_SHA256, 'deployed-relay:familiar': FIXTURE_WORK_SHA256, 'turn-pause': FIXTURE_WORK_SHA256 },
+    candidate: Object.fromEntries(r.workLists.candidate.map((name) => [name, FIXTURE_WORK_SHA256])) };
+  r.notices = NOTICES.map((invocation) => ({ invocation, subscriber: invocation.slice('candidate:'.length), program: `/f/fixture/bin/relay-fixture-notice`, sha256: 'd'.repeat(64), work: FIXTURE_WORK_SHA256 }));
+  for (const name of ['warm', 'cold', 'concurrent']) for (const s of r.conditions[name].candidate) s.invocations = 6;
+  return r;
+}
+const startPair = () => ['host-a'].flatMap((host) => ['v22.23.2', 'v26.5.0'].map((runtime) => startResult(host, runtime)));
+const startFailing = (mutate) => { const samples = startPair(); mutate(samples); return judge(samples, workload); };
+
+test('declared candidate notices pass when each ran the standard fixture work in the candidate', () => {
+  assert.deepEqual(judge(startPair(), workload).failures, []);
+  const cases = [
+    [(s) => { delete s[1].notices; }, /candidate notice candidate:tasks-halt-notice has no selected program evidence/],
+    [(s) => { s[0].notices.pop(); }, /candidate notice candidate:git-index-repair has no selected program evidence/],
+    [(s) => { s[0].notices[1].work = SCRIPT; }, /candidate notice candidate:lore-stale-notice ran work that is not the standard fixture work/],
+    [(s) => { s[1].fixtures.candidate[NOTICES[2]] = SCRIPT; }, /candidate notice candidate:git-index-repair ran work that is not the standard fixture work/],
+    [(s) => { s[1].notices[0].sha256 = 'e'.repeat(64); }, /candidate notice metadata differs/],
+    [(s) => { s[1].manifest.candidateNotices = NOTICES.slice(0, 2); s[1].workLists.candidate.pop(); s[1].notices.pop(); }, /candidate notice metadata differs/],
+    [(s) => { s[0].workLists.candidate.pop(); }, /does not run its declared candidate notice candidate:git-index-repair/],
+  ];
+  for (const [mutate, pattern] of cases) {
+    const verdict = startFailing(mutate);
+    assert.equal(verdict.passed, false, String(pattern));
+    assert.match(verdict.failures.join('\n'), pattern);
+  }
+  // The added notices' cost is charged to the candidate against the unchanged gates.
+  const slow = startFailing((s) => { for (const x of s[0].conditions.warm.candidate) x.elapsedMs = 100 + q.conditions.warm.bounds.p95DeltaMs + 1; });
+  assert.match(slow.failures.join('\n'), /warm p95 delta 101\.0 > 100 ms/);
 });
 
 test('the native-only comparator for a newly transported route needs no deployed relay', () => {

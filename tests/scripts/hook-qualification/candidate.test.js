@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveExecutable } from '../../../src/executable.js';
 import { CANDIDATE_HOOK_PATH, renderCandidate, selectPrograms } from '../../../scripts/hook-qualification/candidate-config.mjs';
-import { ADDRESSED_MARKER, ADDRESSED_WORK_SHA256 } from '../../../scripts/hook-qualification/fixture-programs.mjs';
+import { ADDRESSED_MARKER, ADDRESSED_WORK_SHA256, FIXTURE_WORK_SHA256 } from '../../../scripts/hook-qualification/fixture-programs.mjs';
 import { judge } from '../../../scripts/hook-qualification/judge.mjs';
 
 const workload = JSON.parse(readFileSync(new URL('../../../scripts/hook-qualification/workload.json', import.meta.url), 'utf8'));
@@ -183,7 +183,7 @@ const stopSubscriber = (name, command, over = {}) => ({ name, role: 'observer', 
 const addressedGuard = { name: 'addressed-delivery', role: 'guard', harnesses: ['claude-code'], kinds: ['turn-end'], nativeEvents: ['Stop'], argv: ['relay', 'addressed', 'stop'], timeoutMs: 750, purpose: 'addressed-delivery' };
 const donorStandIns = [stopSubscriber('familiar', 'relay-fixture-observer'), stopSubscriber('tasks-claim-guard', 'relay-fixture-guard', { role: 'guard', registry: undefined }),
   stopSubscriber('harness-state-refresh', 'relay-fixture-observer', { registry: 'occurrence' })];
-function stopRoute(f, { subscribers = [...donorStandIns, addressedGuard], declare = true, deployedSchema = 2, strayLink = false } = {}) {
+function stopRoute(f, { subscribers = [...donorStandIns, addressedGuard], declare = true, deployedSchema = 2, strayLink = false, harness = 'claude-code', event = 'Stop', kind = 'turn-end', extra = {} } = {}) {
   const config = join(f.root, 'fixture', 'config'), out = join(f.root, 'out'), deployed = join(f.root, 'deployed');
   const write = (file, value) => { writeFileSync(file, `${JSON.stringify(value)}\n`, { mode: 0o600 }); return createHash('sha256').update(readFileSync(file)).digest('hex'); };
   for (const dir of ['bin', 'src']) mkdirSync(join(deployed, dir), { recursive: true });
@@ -193,29 +193,30 @@ function stopRoute(f, { subscribers = [...donorStandIns, addressedGuard], declar
   if (strayLink) symlinkSync('index.js', join(deployed, 'src', 'linked.js'));
   const fileList = ['package.json', 'bin/relay.js', 'src/index.js'].map((p) => `${createHash('sha256').update(readFileSync(join(deployed, p))).digest('hex')}  ${p}\n`).join('');
   writeFileSync(join(f.root, 'deployed-files.sha256'), fileList);
-  const deployedConfig = { schema: deployedSchema, ...(deployedSchema === 3 ? { searchPath: ['/usr/bin'] } : {}), subscribers: [stopSubscriber('familiar', 'relay-fixture-observer')] };
+  const deployedConfig = { schema: deployedSchema, ...(deployedSchema === 3 ? { searchPath: ['/usr/bin'] } : {}), subscribers: [stopSubscriber('familiar', 'relay-fixture-observer', { harnesses: [harness], kinds: [kind] })] };
   const configSha256 = write(join(config, 'deployed-stop.json'), deployedConfig);
   write(join(config, 'deployed-empty.json'), { schema: 2, subscribers: [] });
   write(join(config, 'candidate-empty.json'), { schema: 3, searchPath: [], subscribers: [] });
   const candidateSha256 = write(join(config, 'candidate-stop.json'), template({ subscribers }));
   const native = (name, migrates = true) => ({ name, role: 'native', migrates, fixture: 'relay-fixture-native',
     argv: ['/bin/sh', '-c', `${migrates ? '' : 'RELAY_PILOT_PPID_FILE=/dev/null '}'@FIXTURE@/bin/relay-fixture-native'`] });
-  write(join(f.root, 'set.json'), { schema: 1, host: 'h', manifests: [{ schema: 1, host: 'h', harness: 'claude-code', version: '0.0.0', mode: 'interactive', event: 'Stop',
-    baselineKind: 'deployed-relay-plus-native', settings: { commit: 'synthetic', path: 'synthetic', blob: 'synthetic' }, inventory: { relayedEvents: ['Stop'] },
+  write(join(f.root, 'set.json'), { schema: 1, host: 'h', manifests: [{ schema: 1, host: 'h', harness, version: '0.0.0', mode: 'interactive', event,
+    baselineKind: 'deployed-relay-plus-native', settings: { commit: 'synthetic', path: 'synthetic', blob: 'synthetic' }, inventory: { relayedEvents: [event] },
     schedule: { kind: 'parallel', evidence: 'synthetic' }, fixture: 'fixture',
     deployed: { version: '0.0.0-stand-in', relayEntry: join(deployed, 'bin', 'relay.js'), packageSha256: createHash('sha256').update(fileList).digest('hex'), configSha256,
       config: 'deployed-stop.json', fileList: 'deployed-files.sha256', outerMs: 600000 },
     candidate: { config: 'candidate-stop.json', configSha256: candidateSha256 }, ...(declare ? { candidateOnly: 'candidate:addressed-delivery' } : {}),
     branches: [native('claim-guard'), native('harness-state-refresh'), { name: 'deployed-relay', role: 'deployed-relay',
-      argv: ['/bin/sh', '-c', "'@NODE@' '@DEPLOYED@' hook --harness claude-code --outer-ms 600000 --subscribers '@CONFIG@/deployed-stop.json' Stop"] }, native('turn-pause', false)],
+      argv: ['/bin/sh', '-c', `'@NODE@' '@DEPLOYED@' hook --harness ${harness} --outer-ms 600000 --subscribers '@CONFIG@/deployed-stop.json' ${event}`] }, native('turn-pause', false)],
     replacementMap: [{ invocation: 'familiar', baseline: 'deployed-relay:familiar', candidate: 'candidate:familiar' },
       { invocation: 'claim-guard', baseline: 'claim-guard', candidate: 'candidate:tasks-claim-guard' },
       { invocation: 'harness-state-refresh', baseline: 'harness-state-refresh', candidate: 'candidate:harness-state-refresh' }],
-    payload: { session_id: 'qualification-Stop', hook_event_name: 'Stop', stop_hook_active: false }, noSubscriber: { deployed: 'deployed-empty.json', candidate: 'candidate-empty.json' } }] });
+    payload: event === 'Stop' ? { session_id: 'qualification-Stop', hook_event_name: 'Stop', stop_hook_active: false } : { session_id: `qualification-${event}`, hook_event_name: event, source: 'startup' },
+    noSubscriber: { deployed: 'deployed-empty.json', candidate: 'candidate-empty.json' }, ...extra }] });
   const r = spawnSync(process.execPath, [runner, '--candidate', fileURLToPath(new URL('../../..', import.meta.url)), '--baseline-manifest', join(f.root, 'set.json'),
     '--workload', fileURLToPath(new URL('../../../scripts/hook-qualification/workload.json', import.meta.url)), '--output', out, '--pilot'],
   { encoding: 'utf8', env: { PATH: '/usr/bin:/bin', HOME: f.root, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
-  return { r, result: join(out, 'claude-code-Stop', `${process.version}-pilot.json`), state: join(out, 'claude-code-Stop', `${process.version}-pilot`, 'state') };
+  return { r, result: join(out, `${harness}-${event}`, `${process.version}-pilot.json`), state: join(out, `${harness}-${event}`, `${process.version}-pilot`, 'state') };
 }
 
 test('a declared addressed guard runs once in every timed candidate sample and never in the baseline', onLinux, (t) => {
@@ -240,6 +241,54 @@ test('a declared addressed guard runs once in every timed candidate sample and n
   assert.equal(verdict.passed, false);
   assert.match(verdict.failures.join('\n'), /needs a Node 22 and a development runtime run/);
   assert.doesNotMatch(verdict.failures.join('\n'), /addition|addressed|fixture work/);
+});
+
+// The Codex SessionStart cutover shape: the deployed observer and two migrating natives paired, and a
+// new notice with no deployed counterpart declared as a candidate notice.
+const startSubscriber = (name, role = 'notice') => ({ name, role, ...(role === 'observer' ? { registry: 'snapshot' } : {}), harnesses: ['codex'], kinds: ['session-start'],
+  argv: [role === 'observer' ? 'relay-fixture-observer' : 'relay-fixture-notice'], timeoutMs: 1000 });
+const startStandIns = [startSubscriber('familiar', 'observer'), startSubscriber('lore-profile-notice'), startSubscriber('mindful-capture-notice')];
+const startRoute = (f, { subscribers = [...startStandIns, startSubscriber('tasks-halt-notice')], notices = ['candidate:tasks-halt-notice'] } = {}) => stopRoute(f, {
+  harness: 'codex', event: 'SessionStart', kind: 'session-start', declare: false, subscribers,
+  extra: { ...(notices ? { candidateNotices: notices } : {}), replacementMap: [{ invocation: 'familiar', baseline: 'deployed-relay:familiar', candidate: 'candidate:familiar' },
+    { invocation: 'claude-profile', baseline: 'claim-guard', candidate: 'candidate:lore-profile-notice' },
+    { invocation: 'capture-notice', baseline: 'harness-state-refresh', candidate: 'candidate:mindful-capture-notice' }] } });
+
+test('a declared candidate notice runs in every timed candidate sample and its program is recorded', onLinux, (t) => {
+  const f = prepared(t);
+  const { r, result } = startRoute(f);
+  assert.equal(existsSync(result), true, r.stdout + r.stderr);
+  assert.match(r.stdout, /pilot: every condition ran once and cleaned up/, r.stdout);
+  const value = JSON.parse(readFileSync(result, 'utf8'));
+  for (const name of ['warm', 'cold', 'concurrent']) {
+    for (const s of value.conditions[name].candidate) assert.deepEqual([s.ok, s.invocations], [true, 4], `${name} candidate`);
+    for (const s of value.conditions[name].baseline) assert.deepEqual([s.ok, s.invocations], [true, 3], `${name} baseline`);
+  }
+  const notice = f.programs['relay-fixture-notice'];
+  assert.deepEqual(value.notices, [{ invocation: 'candidate:tasks-halt-notice', subscriber: 'tasks-halt-notice', program: join(f.fixtureBin, 'relay-fixture-notice'), sha256: notice.sha256, work: FIXTURE_WORK_SHA256 }]);
+  assert.equal(value.fixtures.candidate['candidate:tasks-halt-notice'], FIXTURE_WORK_SHA256);
+  const verdict = judge([value], workload);
+  assert.match(verdict.failures.join('\n'), /needs a Node 22 and a development runtime run/);
+  assert.doesNotMatch(verdict.failures.join('\n'), /notice|fixture work/);
+});
+
+test('the runner refuses a candidate notice it cannot account for before any condition runs', onLinux, async (t) => {
+  const cases = [
+    [{ notices: null }, /unmapped candidate:tasks-halt-notice/],
+    [{ subscribers: startStandIns }, /does not run its declared candidate notice candidate:tasks-halt-notice|no subscriber tasks-halt-notice/],
+    [{ subscribers: [...startStandIns, { ...startSubscriber('tasks-halt-notice', 'observer') }] }, /tasks-halt-notice has role observer; a candidate notice must have role notice/],
+    [{ subscribers: [startSubscriber('tasks-halt-notice'), ...startStandIns] }, /failure probes would replace the candidate notice tasks-halt-notice/],
+  ];
+  for (const [options, pattern] of cases) {
+    await t.test(String(pattern), (tt) => {
+      const f = prepared(tt);
+      const { r, result, state } = startRoute(f, options);
+      assert.equal(r.status, 1, r.stdout + r.stderr);
+      assert.match(r.stderr, pattern);
+      assert.equal(existsSync(result), false);
+      assert.equal(existsSync(state), false, 'no condition ran');
+    });
+  }
 });
 
 test('a symlink in the deployed package is a recorded mismatch, never silently skipped', onLinux, (t) => {
