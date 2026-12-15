@@ -2973,7 +2973,7 @@
           "relayCommit": "166347d99a07b5ddb36b6498dc64ce8c782ff4d7",
           "configDigest": "334812c54178e3e4ba08f863eb9369a393c82b9493d36df9b11325532361316a",
           "platform": "linux",
-          "note": "relay-2a834e: the personal Codex composition the hq cutover (hq-2e7bf4, render-3) activated at relay v0.13.0: familiar, tasks-halt-notice, lore-stale-notice, git-index-repair, lore-profile-notice and mindful-capture-notice on SessionStart, familiar on UserPromptSubmit, PreToolUse, PermissionRequest and Stop, familiar-codex-workers on SubagentStart and SubagentStop; other native lines stay native. SessionEnd stays native-only, so the install binds no registry route (user ruling, 2026-12-13; relay-c17498 holds that benchmark). Latency was measured on host-a only, at outerMs 20000, no larger than the 600 s bindings, against a historical v0.5.0 baseline that was no longer live (each latency cell says how). The SessionStart notice row stays unqualified until the halt notice has a policy-equivalence result (hq-b65c94).",
+          "note": "relay-2a834e: the personal Codex composition the hq cutover (hq-2e7bf4, render-3) activated at relay v0.13.0: familiar, tasks-halt-notice, lore-stale-notice, git-index-repair, lore-profile-notice and mindful-capture-notice on SessionStart, familiar on UserPromptSubmit, PreToolUse, PermissionRequest and Stop, familiar-codex-workers on SubagentStart and SubagentStop; other native lines stay native. SessionEnd stays native-only, so the install binds no registry route (user ruling, 2026-12-13; relay-c17498 holds that benchmark). Latency was measured on host-a only, at outerMs 20000, no larger than the 600 s bindings, against a historical v0.5.0 baseline that was no longer live (each latency cell says how). Policy equivalence passed for all five SessionStart notices after hq-b65c94 added halt-notice replay cases.",
           "routes": [
             {
               "event": "SessionStart",
@@ -3007,13 +3007,12 @@
                 ]
               },
               "policyEquivalence": {
-                "status": "unknown",
+                "status": "passed",
                 "evidence": [
                   "notices lore-profile-notice, mindful-capture-notice, lore-stale-notice and git-index-repair: hq-2e7bf4 equivalence run over render-3 (equivalence-3.txt sha256 55ba6c851fad9f9775b48d565cfe1c693dd35ca422a99b51a46b3be9165850b1, 2026-12-13, fixture replay at Codex 0.168.0 interactive and 0.177.4 interactive and non-interactive): policyEquivalence passed for policies profile, capture, stale and index at relay 166347d99a07b5ddb36b6498dc64ce8c782ff4d7, configDigest 334812c54178e3e4ba08f863eb9369a393c82b9493d36df9b11325532361316a",
                   "that run exited 1: its 18 composition rows for this home failed because familiar exited 1 in the replay, which has no Codex ancestor to prove ownership (a replay artifact, hq-2e7bf4 notes, 2026-12-13); hq-2e7bf4 then saw a live personal Codex 0.177.4 session on host-a run the composition, with the profile and capture notices delivered and the session registered",
-                  "notice tasks-halt-notice: not replayed; hq's equivalence tool has no case that covers the halt policy"
-                ],
-                "owner": "hq-b65c94"
+                  "notice tasks-halt-notice (and full render-3 re-replay): hq-b65c94 equivalence run at hq main 9140cbe3 over render-3 (2026-12-15, fixture replay at Codex 0.168.0 interactive and 0.177.4 interactive and non-interactive; raw output sha256 638906ac89abae071caf8e6257732f1860ae8669d005ebca9fd0cef3822bbd4c on host-a, portable derivative attached to hq-b65c94 as files:equivalence-render-3-9140cbe3-portable.txt sha256 c7dbf8db8d843896d14b09bef1b794a26388363e973c472ddce4733c0e4994e6): policyEquivalence passed 6/6 policy=halt rows (clean-checkout and project-halted) and 39/39 policyEquivalence rows overall at relay 166347d99a07b5ddb36b6498dc64ce8c782ff4d7, configDigest 334812c54178e3e4ba08f863eb9369a393c82b9493d36df9b11325532361316a; the run's 21 composition rows for this home (27 across both homes) still failed because familiar exited 1 in the replay without a Codex ancestor (same replay artifact as equivalence-3.txt)"
+                ]
               }
             },
             {
