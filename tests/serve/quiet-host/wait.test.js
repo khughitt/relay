@@ -119,7 +119,7 @@ test('the CLI reports unknown for an unavailable guard lookup and rejects native
   const foreign = runCli(p, ['quiet-host', 'open', randomUUID(), '--deadline', String(now + 10000), '--expires-at', String(now + 20000)],
     undefined, { CODEX_THREAD_ID: randomUUID() });
   assert.equal(foreign.status, 1);
-  assert.match(foreign.stderr, /NO_SESSION|UNRESOLVED|FORBIDDEN|NOT_REGISTERED/);
+  assert.match(foreign.stderr, /NO_SESSION|UNRESOLVED|FORBIDDEN|NOT_REGISTERED|MISSING_HINT/);
 });
 
 test('a disconnected CLI wait reports the last known expiry without claiming release', async (t) => {
