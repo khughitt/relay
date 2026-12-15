@@ -3010,6 +3010,7 @@
                 "status": "unknown",
                 "evidence": [
                   "notices lore-profile-notice, mindful-capture-notice, lore-stale-notice and git-index-repair: hq-2e7bf4 equivalence run over render-3 (equivalence-3.txt sha256 55ba6c851fad9f9775b48d565cfe1c693dd35ca422a99b51a46b3be9165850b1, 2026-12-13, fixture replay at Codex 0.168.0 interactive and 0.177.4 interactive and non-interactive): policyEquivalence passed for policies profile, capture, stale and index at relay 166347d99a07b5ddb36b6498dc64ce8c782ff4d7, configDigest 334812c54178e3e4ba08f863eb9369a393c82b9493d36df9b11325532361316a",
+                  "that run exited 1: its 18 composition rows for this home failed because familiar exited 1 in the replay, which has no Codex ancestor to prove ownership (a replay artifact, hq-2e7bf4 notes, 2026-12-13); hq-2e7bf4 then saw a live personal Codex 0.177.4 session on host-a run the composition, with the profile and capture notices delivered and the session registered",
                   "notice tasks-halt-notice: not replayed; hq's equivalence tool has no case that covers the halt policy"
                 ],
                 "owner": "hq-b65c94"
@@ -3323,7 +3324,8 @@
               "policyEquivalence": {
                 "status": "passed",
                 "evidence": [
-                  "notice lore-profile-notice: hq-2e7bf4 equivalence run over render-3 (equivalence-3.txt sha256 55ba6c851fad9f9775b48d565cfe1c693dd35ca422a99b51a46b3be9165850b1, 2026-12-13, fixture replay at Codex 0.168.0 interactive and 0.177.4 interactive and non-interactive): policyEquivalence passed for policy profile on codex-work at relay 166347d99a07b5ddb36b6498dc64ce8c782ff4d7, configDigest 8f762e6261d6226367457802029e0f22d73d04c029784b4d00cc53f266060b27"
+                  "notice lore-profile-notice: hq-2e7bf4 equivalence run over render-3 (equivalence-3.txt sha256 55ba6c851fad9f9775b48d565cfe1c693dd35ca422a99b51a46b3be9165850b1, 2026-12-13, fixture replay at Codex 0.168.0 interactive and 0.177.4 interactive and non-interactive): policyEquivalence passed for policy profile on codex-work at relay 166347d99a07b5ddb36b6498dc64ce8c782ff4d7, configDigest 8f762e6261d6226367457802029e0f22d73d04c029784b4d00cc53f266060b27",
+                  "that run exited 1: its 6 composition rows for this home failed because familiar exited 1 in the replay, which has no Codex ancestor to prove ownership (a replay artifact, hq-2e7bf4 notes, 2026-12-13); hq-2e7bf4 then saw a live personal Codex 0.177.4 session on host-a run the composition, with the profile and capture notices delivered and the session registered; the work home was not checked live"
                 ]
               }
             },

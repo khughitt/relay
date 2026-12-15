@@ -84,8 +84,8 @@ export function checkNotices(manifest, { candidate, deployed }) {
   });
 }
 
-/** The only invocation a candidate may run without a baseline counterpart: the addressed Stop guard,
- * which the deployed route has no policy for. Its cost is charged to the candidate. */
+/** The only invocation `candidateOnly` may declare: the addressed Stop guard, which the deployed route
+ * has no policy for. Its cost is charged to the candidate, as that of new notices is (`candidateNotices`). */
 export const ADDRESSED_ADDITION = 'candidate:addressed-delivery';
 
 /**
