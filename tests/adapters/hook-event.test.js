@@ -168,6 +168,11 @@ test('Claude Stop lists, prompts, paths and small strings enforce their bounds',
   assert.deepEqual(stop({ session_crons: 'none' }).sessionCrons, I);
   assert.deepEqual(stop({}).sessionCrons, M);
   assert.equal(registryEventFor(claude('Stop', { background_tasks: [{ type: 'shell' }] })).background, null, 'unreadable background stays null in the registry event');
+  const filteredStop = claude('Stop', { background_tasks: [
+    { type: 'dream', status: 'running' }, { type: 'monitor', status: 'pending' }, { type: 'local_newkind', status: 'running' },
+  ] });
+  assert.equal(filteredStop.private.backgroundTasks.value.length, 3, 'private backgroundTasks keeps all valid entries for subscribers');
+  assert.deepEqual(registryEventFor(filteredStop).background, { agents: 0, other: 1 }, 'registry event counts only shell/monitor waits toward other');
   assert.deepEqual(claude('UserPromptSubmit', { prompt: 'p'.repeat(1024 * 1024 + 1) }).private.prompt, I);
   assert.deepEqual(claude('UserPromptSubmit', {}).private.prompt, M);
   const start = (over) => claude('SessionStart', over);

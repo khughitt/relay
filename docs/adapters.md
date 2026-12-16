@@ -187,17 +187,19 @@ A pi started by another pi is its own process and row; `comm` is `pi` in interac
 
 ### Claude Code `Stop` `background_tasks` reduction
 
-Claude Code `Stop`'s optional `background_tasks` becomes `Event.background` (`src/adapters/claude-code.js`). A readable report is an array of non-null, non-array objects with string `type` and `status`. Entries with status `'running'` or `'pending'` count toward `agents` for types `'subagent'`, `'workflow'`, `'teammate'`, or `'cloud session'`, and toward `other` for every other type. An empty list reports `{ agents: 0, other: 0 }`; an absent field omits `background`; any unreadable entry or non-array value reports `background: null` (which emits a `BACKGROUND_UNREADABLE` diagnostic). `session_crons` is unread, and entry text is never copied.
+Claude Code `Stop`'s optional `background_tasks` becomes `Event.background` (`src/adapters/claude-code.js`). A readable report is an array of non-null, non-array objects with string `type` and `status`. Entries with status `'running'` or `'pending'` count toward `agents` for types `'subagent'`, `'workflow'`, `'teammate'`, or `'cloud session'`, and toward `other` for `'shell'` and `'monitor'`; housekeeping kinds (`'dream'`, `'auto-mode scan'`, `'memory import'`) do not resume the session, and neither they nor unverified or unmapped kinds (such as `'MCP task'`) are counted, so they cannot hide a real turn end. An empty list reports `{ agents: 0, other: 0 }`; an absent field omits `background`; any unreadable entry or non-array value reports `background: null` (which emits a `BACKGROUND_UNREADABLE` diagnostic). `session_crons` is unread, and entry text is never copied.
 
-Claude Code reduces `level` using the row's previous state and carried background counts:
+Claude Code reduces `level` using the row's previous state and the `Stop` event's background counts (first matching row applies):
 
 | Level | Condition | Reduced `State` |
 | --- | --- | --- |
 | `done` (`Stop`) | `background.agents > 0` | `working` |
-| `needs-input` (`idle_prompt`) | previous state `done` and `background.other > 0` | `idle` |
+| `done` (`Stop`) | `background.other > 0` | `idle` |
 | `needs-input` (`idle_prompt`) | no previous state | `idle` |
 | `needs-input` (`idle_prompt`) | otherwise | the previous state |
 | any | otherwise | the level |
+
+A turn that ends with a shell or monitor still running reads `idle` rather than `done` because Claude Code resumes the session when that work finishes; the later `Stop` with nothing left running reads `done`. A long-lived shell or monitor (such as a dev server) keeps every finished turn on `idle` until it exits; approvals (`needs-approval`) and failures (`error`) are unaffected.
 
 Claude Code sends `idle_prompt` once, about 60 s after any turn ends (`Stop` or `StopFailure`), whether or not the agent asked something, and not while a question, plan approval, permission dialog or MCP elicitation is open (observed on 2.1.346; on 2.1.348 for all but `StopFailure` and the permission dialog). It therefore never produces `needs-input`, and no other Claude Code event does. An open `AskUserQuestion` or `ExitPlanMode` dialog sends `permission_prompt` about 6 s after it opens and reads `needs-approval`; the notification does not name the tool.
 
@@ -205,7 +207,8 @@ For each event that sets a level, the registry row carries `background` as:
 
 | `event.background` | Row's `background` |
 | --- | --- |
-| absent | the previous row's `background`, if any |
+| absent on `Stop` | none (the `background` key is dropped) |
+| absent on other events | the previous row's `background`, if any |
 | `{ agents, other }` | the event's object |
 | `null` | none (the `background` key is dropped) |
 

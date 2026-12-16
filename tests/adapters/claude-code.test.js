@@ -13,15 +13,20 @@ const stop = (fields = {}) => normalizeEvent('claude-code', 'Stop', JSON.stringi
 test('a Stop without background_tasks reports nothing', () => {
   assert.equal(Object.hasOwn(stop(), 'background'), false);
 });
-test('in-flight work splits into agent-type and other', () => {
+test('in-flight work splits into agent-type and shell/monitor wait kinds', () => {
   for (const [list, expected] of [
     [[], { agents: 0, other: 0 }], [[entry('subagent')], { agents: 1, other: 0 }],
     [[entry('workflow', 'pending')], { agents: 1, other: 0 }],
     [[entry('teammate'), entry('cloud session')], { agents: 2, other: 0 }],
-    [[entry('shell')], { agents: 0, other: 1 }], [[entry('monitor')], { agents: 0, other: 1 }],
+    [[entry('shell')], { agents: 0, other: 1 }], [[entry('monitor', 'pending')], { agents: 0, other: 1 }],
     [[entry('subagent', 'completed')], { agents: 0, other: 0 }],
-    [[entry('local_newkind')], { agents: 0, other: 1 }],
-    [[entry('subagent'), entry('shell'), entry('shell', 'completed')], { agents: 1, other: 1 }],
+    [[entry('dream')], { agents: 0, other: 0 }],
+    [[entry('auto-mode scan')], { agents: 0, other: 0 }],
+    [[entry('memory import')], { agents: 0, other: 0 }],
+    [[entry('MCP task')], { agents: 0, other: 0 }],
+    [[entry('local_newkind')], { agents: 0, other: 0 }],
+    [[entry('dream'), entry('shell'), entry('auto-mode scan')], { agents: 0, other: 1 }],
+    [[entry('subagent'), entry('shell'), entry('shell', 'completed'), entry('memory import')], { agents: 1, other: 1 }],
   ]) assert.deepEqual(stop({ background_tasks: list }).background, expected);
 });
 test('entry text never reaches the event', () => {
@@ -58,23 +63,24 @@ test('a Stop with agent work in flight stays working', () => {
     assert.equal(reduceState('done', 'working', { background }), 'working');
   }
 });
-test('idle_prompt keeps the previous state', () => {
+test('a Stop with only shell or monitor work in flight reads idle', () => {
+  for (const previous of [...STATES, null, undefined]) {
+    assert.equal(reduceState('done', previous, { background: { agents: 0, other: 1 } }), 'idle');
+  }
+});
+test('idle_prompt keeps the previous state regardless of background counts', () => {
   for (const previous of STATES) {
     assert.equal(reduceState('needs-input', previous), previous);
     assert.equal(reduceState('needs-input', previous, { background: { agents: 0, other: 0 } }), previous);
     assert.equal(reduceState('needs-input', previous, { background: { agents: 2, other: 0 } }), previous);
+    assert.equal(reduceState('needs-input', previous, { background: { agents: 0, other: 1 } }), previous);
+    assert.equal(reduceState('needs-input', previous, { background: { agents: 2, other: 1 } }), previous);
   }
 });
 test('idle_prompt without a previous state is idle', () => {
   assert.equal(reduceState('needs-input'), 'idle');
   assert.equal(reduceState('needs-input', null, { background: { agents: 0, other: 0 } }), 'idle');
-});
-test('idle_prompt with other work in flight turns only done into idle', () => {
-  const background = { agents: 0, other: 1 };
-  assert.equal(reduceState('needs-input', 'done', { background }), 'idle');
-  for (const previous of STATES.filter((state) => state !== 'done')) {
-    assert.equal(reduceState('needs-input', previous, { background }), previous);
-  }
+  assert.equal(reduceState('needs-input', null, { background: { agents: 0, other: 1 } }), 'idle');
 });
 test('other levels ignore the counts', () => {
   for (const level of ['idle', 'working', 'needs-approval', 'error']) {

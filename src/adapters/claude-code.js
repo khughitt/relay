@@ -36,17 +36,21 @@ const hookEvents = Object.freeze({
   'PreCompact': Object.freeze({ kind: 'compact-start', registry: false }),
   'PostCompact': Object.freeze({ kind: 'compact-end', registry: false }),
 });
-// See docs/adapters.md ("Event mappings"): agents hand work back to the session. The idle
-// prompt, the only needs-input level here, follows every ended turn whether or not the agent
-// asked something, so it keeps the state the turn ended in; a shell wait is idle.
+// See docs/adapters.md ("Claude Code Stop background_tasks reduction"): agents hand work
+// back to the session; shells and monitors resume it when they finish. The idle prompt,
+// the only needs-input level here, follows every ended turn so it keeps the prior state.
 /** @type {import("../types.js").Adapter["reduceState"]} */
 function reduceState(level, previous, { background } = {}) {
-  if (level === 'done' && (background?.agents ?? 0) > 0) return 'working';
-  if (level === 'needs-input') return previous === 'done' && (background?.other ?? 0) > 0 ? 'idle' : previous ?? 'idle';
+  if (level === 'done') {
+    if ((background?.agents ?? 0) > 0) return 'working';
+    if ((background?.other ?? 0) > 0) return 'idle';
+  }
+  if (level === 'needs-input') return previous ?? 'idle';
   return level;
 }
-// See docs/adapters.md ("Event mappings"): Claude Code 2.1.302 label map.
+// See docs/adapters.md ("Claude Code Stop background_tasks reduction"): Claude Code 2.1.302 label map.
 const AGENT_TYPES = new Set(['subagent', 'workflow', 'teammate', 'cloud session']);
+const WAIT_TYPES = new Set(['shell', 'monitor']);
 const IN_FLIGHT = new Set(['running', 'pending']);
 /** @param {Record<string, any>} data @param {string} nativeEvent @returns {import("../types.js").Background|null|undefined} */
 function backgroundOf(data, nativeEvent) {
@@ -61,7 +65,9 @@ function backgroundOf(data, nativeEvent) {
 function summarizeBackground(list) {
   const background = { agents: 0, other: 0 };
   for (const entry of list) {
-    if (IN_FLIGHT.has(entry.status)) background[AGENT_TYPES.has(entry.type) ? 'agents' : 'other']++;
+    if (!IN_FLIGHT.has(entry.status)) continue;
+    if (AGENT_TYPES.has(entry.type)) background.agents++;
+    else if (WAIT_TYPES.has(entry.type)) background.other++;
   }
   return background;
 }

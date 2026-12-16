@@ -159,7 +159,9 @@ async function mutate(opts, event, context, handle, diagnostics) {
         }
         if (upsert) {
           const previous = agents[event.agentId];
-          const background = event.background === undefined ? previous?.background : event.background === null ? undefined : event.background;
+          const background = event.background === undefined
+            ? (event.harness === 'claude-code' && event.nativeEvent === 'Stop' ? undefined : previous?.background)
+            : event.background === null ? undefined : event.background;
           const state = adapter.reduceState(level,previous?.state ?? null,{background});
           const {remote,repoRoot} = /** @type {{remote: string|null, repoRoot: string|null}} */ (context);
           agents[event.agentId] = {id:event.agentId,harness:event.harness,sessionId:event.sessionId,

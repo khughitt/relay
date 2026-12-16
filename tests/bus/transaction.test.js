@@ -380,15 +380,30 @@ test('replacement uses the latest locked snapshot',async t=>{
 const S = '0199f000-0000-7000-8000-000000000090';
 const claude = (native, fields = {}) => normalizeEvent('claude-code', native, JSON.stringify({ session_id: S, cwd: '/repo', ...fields }));
 const shell = { id: 'b1', type: 'shell', status: 'running', description: 'd' };
+const monitor = { ...shell, id: 'm1', type: 'monitor' };
 const agent = { ...shell, id: 'a1', type: 'subagent' };
 const bg = (list) => ({ background_tasks: list });
 const claudeRow = (result) => result.snapshot.agents['claude-code:' + S];
-test('a shell left running turns the idle prompt into idle', async t => {
-  const opts = localObservation(await tempState(t));
-  await applyEvent(claude('Stop', bg([shell])), opts);
-  const row = claudeRow(await applyEvent(claude('Notification:idle_prompt'), opts));
-  assert.equal(row.state, 'idle');
-  assert.deepEqual(row.background, { agents: 0, other: 1 });
+test('a shell or monitor left running makes Stop idle and idle_prompt keeps it', async t => {
+  for (const task of [shell, monitor]) {
+    const opts = localObservation(await tempState(t));
+    const stopped = claudeRow(await applyEvent(claude('Stop', bg([task])), opts));
+    assert.equal(stopped.state, 'idle');
+    assert.deepEqual(stopped.background, { agents: 0, other: 1 });
+    const prompted = claudeRow(await applyEvent(claude('Notification:idle_prompt'), opts));
+    assert.equal(prompted.state, 'idle');
+    assert.deepEqual(prompted.background, { agents: 0, other: 1 });
+  }
+});
+test('housekeeping, MCP task, and unmapped kinds on Stop stay done', async t => {
+  for (const type of ['dream', 'auto-mode scan', 'memory import', 'MCP task', 'local_newkind']) {
+    const opts = localObservation(await tempState(t));
+    const stopped = claudeRow(await applyEvent(claude('Stop', bg([{ ...shell, type }])), opts));
+    assert.equal(stopped.state, 'done', type);
+    assert.deepEqual(stopped.background, { agents: 0, other: 0 }, type);
+    const prompted = claudeRow(await applyEvent(claude('Notification:idle_prompt'), opts));
+    assert.equal(prompted.state, 'done', type);
+  }
 });
 test('the idle prompt after the work finished stays done', async t => {
   const opts = localObservation(await tempState(t));
@@ -422,11 +437,23 @@ test('a Stop handing work to an agent stays working', async t => {
   const opts = localObservation(await tempState(t));
   assert.equal(claudeRow(await applyEvent(claude('Stop', bg([agent])), opts)).state, 'working');
 });
-test('agent and shell, then shell only, then the idle prompt', async t => {
+test('agent and shell, then shell only, then the idle prompt, then empty Stop', async t => {
   const opts = localObservation(await tempState(t));
   assert.equal(claudeRow(await applyEvent(claude('Stop', bg([agent, shell])), opts)).state, 'working');
-  assert.equal(claudeRow(await applyEvent(claude('Stop', bg([shell])), opts)).state, 'done');
+  assert.equal(claudeRow(await applyEvent(claude('Stop', bg([shell])), opts)).state, 'idle');
   assert.equal(claudeRow(await applyEvent(claude('Notification:idle_prompt'), opts)).state, 'idle');
+  assert.equal(claudeRow(await applyEvent(claude('Stop', bg([])), opts)).state, 'done');
+});
+test('a Stop without background_tasks clears carried counts', async t => {
+  for (const [task, initial] of [[shell, 'idle'], [agent, 'working']]) {
+    const opts = localObservation(await tempState(t));
+    assert.equal(claudeRow(await applyEvent(claude('Stop', bg([task])), opts)).state, initial);
+    const working = claudeRow(await applyEvent(claude('UserPromptSubmit'), opts));
+    assert.equal(Object.hasOwn(working, 'background'), true);
+    const finished = claudeRow(await applyEvent(claude('Stop'), opts));
+    assert.equal(finished.state, 'done');
+    assert.equal(Object.hasOwn(finished, 'background'), false);
+  }
 });
 test('an agent-only Stop then the idle prompt stays working', async t => {
   const opts = localObservation(await tempState(t));
