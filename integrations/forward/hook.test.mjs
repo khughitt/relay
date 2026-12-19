@@ -20,6 +20,10 @@ test('invalid pins always reject asynchronously before spawn', async () => {
   for (const options of [undefined, null, {}, [], { bin: '/relay' }]) {
     await assert.rejects(spawnHook('pi', 'agent_start', {}, options, { spawnFn }), { code: 'INVALID_CONFIG' });
   }
+  for (const node of [undefined, null, 'relative']) {
+    const pins = Object.assign(Object.create({ node }), settings);
+    await assert.rejects(spawnHook('pi', 'agent_start', {}, pins, { spawnFn }), { code: 'INVALID_CONFIG' });
+  }
   assert.equal(calls, 0);
 });
 
@@ -50,6 +54,16 @@ test('exact executable and shell-free arguments, JSON stdin and no argv override
     assert.deepEqual(options.stdio, ['pipe', 'ignore', 'pipe']);
     await assert.rejects(spawnHook('pi', 'session_start', {}, pins, runner), /exited 9/);
   }
+});
+
+test('an inherited interpreter is read once and selects the pinned executable', async t => {
+  let reads = 0;
+  const pins = Object.assign(Object.create({ get node() { reads++; return '/pinned/node'; } }), settings);
+  const runner = childRunner(t, "process.stdin.resume()");
+  await spawnHook('pi', 'session_start', {}, pins, runner);
+  assert.equal(reads, 1);
+  assert.equal(runner.calls[0].bin, '/pinned/node');
+  assert.equal(runner.calls[0].argv[0], settings.bin);
 });
 
 test('failed spawn never retries a fallback', async t => {

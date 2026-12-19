@@ -32,7 +32,7 @@ function options(given) {
 // A schema-1 row can hold a handle borrowed from another session, and which of two rows sharing
 // a handle is rightful cannot be told, so its rows are dropped rather than migrated. Spec:
 // docs/registry.md, "Schema-1 supersession".
-const SUPERSEDED_MESSAGE = 'registry predates session handles; run relay reap or wait for any hook event';
+const SUPERSEDED_MESSAGE = 'registry predates session handles; run relay reap --subscribers FILE with the absolute path to the reconciliation file or wait for a hook event';
 /** @param {any} value */
 const isSchemaOne = (value) => value !== null && typeof value === 'object' && !Array.isArray(value) && value.schema === 1;
 /** @param {ReturnType<typeof options>} opts */

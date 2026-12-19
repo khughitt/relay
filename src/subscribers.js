@@ -174,8 +174,12 @@ export function subscriberFile(request) {
 /** @param {{subscribersPath: string, [key: string]: unknown}} request @returns {Promise<import("./types.js").Subscribers>} */
 export async function loadSubscribers(request, { io = fs } = {}) {
   const file = subscriberFile(request);
+  // A trailing slash or /. makes lstat follow the final link. Leave earlier
+  // components intact because .. after a symlink depends on its target.
+  let parent = dirname(file);
+  while (parent !== '/' && (parent.endsWith('/') || parent.endsWith('/.'))) parent = parent.slice(0, -1);
   let present;
-  try { present = await checkPrivate(dirname(file), true, { io }) && await checkPrivate(file, false, { io }); }
+  try { present = await checkPrivate(parent, true, { io }) && await checkPrivate(file, false, { io }); }
   catch (cause) { fail(`subscriber config ${file} must be a privately owned 0600 regular file in a 0700 directory`, cause); }
   if (!present) fail(`subscriber config ${file} does not exist`);
   let value;

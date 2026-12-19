@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmod, symlink } from 'node:fs/promises';
+import { chmod, mkdir, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { validateSubscribers, loadSubscribers, matchSubscribers, matchReconcile, hasConfiguredGuard, budgetFor, checkBudget, RECONCILE } from '../src/subscribers.js';
 import { adapterFor } from '../src/adapters/index.js';
@@ -80,13 +80,29 @@ test('the reader checks the real parent even when configDir names a private dire
   await chmod(p.configDir, 0o700);
   const alias = join(other.configDir, 'alias');
   await symlink(p.configDir, alias);
-  for (const subscribersPath of [join(alias, 'subscribers.json'), p.configDir]) {
+  for (const subscribersPath of [join(alias, 'subscribers.json'), alias + '//subscribers.json',
+    alias + '/./subscribers.json', alias + '/.///./subscribers.json', p.configDir]) {
     await assert.rejects(loadSubscribers({ subscribersPath }), { code: 'INVALID_CONFIG' });
   }
   for (const text of ['{"schema":2,"subscribers":[]}', '{"schema":3,"searchPath":[],"subscribers":[{"name":"x"}]}']) {
     await writeSubscribers(p, [], { text });
     await assert.rejects(loadSubscribers(p), { code: 'INVALID_CONFIG' });
   }
+});
+
+test('the reader preserves .. across earlier symlinks when checking the parent', async t => {
+  const p = await tempPaths(t), other = await tempPaths(t);
+  await writeSubscribers(p, []);
+  await writeSubscribers(other, []);
+  await mkdir(join(p.configDir, 'nested'));
+  const alias = join(other.configDir, 'alias');
+  await symlink(join(p.configDir, 'nested'), alias);
+  const subscribersPath = alias + '/.././/subscribers.json';
+  await chmod(p.configDir, 0o755);
+  await assert.rejects(loadSubscribers({ subscribersPath }), { code: 'INVALID_CONFIG' });
+  await chmod(p.configDir, 0o700);
+  await chmod(other.configDir, 0o755);
+  assert.deepEqual((await loadSubscribers({ subscribersPath })).subscribers, []);
 });
 
 test('loadSubscribers applies the runtime privacy checks and names them', async (t) => {

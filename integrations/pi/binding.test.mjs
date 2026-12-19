@@ -187,11 +187,18 @@ test('the extension binds only in a process pi has named its own', async () => {
       const valid = { bin: '/relay.js', subscribersPath: '/config/subscribers.json' };
       if (name !== 'node') {
         for (const pins of [undefined, null, {}, { ...valid, bin: 'local' }, { ...valid, node: null },
+          Object.assign(Object.create({ node: null }), valid), Object.assign(Object.create({ node: undefined }), valid),
           { ...valid, node: undefined }, { ...valid, subscribersPath: '/bad\0file' }]) {
           assert.throws(() => factory(pi, pins), { code: 'INVALID_CONFIG' });
           assert.equal(pi.handlers.size, 0);
         }
       }
+      let reads = 0;
+      const inherited = Object.assign(Object.create({ get node() { reads++; return '/pinned/node'; } }), valid);
+      const other = fakePi();
+      factory(other, inherited);
+      assert.equal(reads, name === 'node' ? 0 : 1);
+      assert.deepEqual([...other.handlers.keys()].sort(), handlers);
       assert.equal(factory(pi, name === 'node' ? undefined : valid), undefined);
       assert.deepEqual([...pi.handlers.keys()].sort(), handlers, name);
     }

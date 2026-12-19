@@ -19,6 +19,7 @@ test('list errors are a single JSON envelope on stderr; unknown and null schemas
     await fs.writeFile(p.agentsPath,content,{mode:0o600});const r=run(p,['list','--json']);assert.equal(r.status,1);assert.equal(r.stdout,'');
     const error=JSON.parse(r.stderr).error;assert.equal(error.kind,'list_failed');assert.match(error.detail,new RegExp(`^${code}: `));
     assert.equal(r.stderr.trim().split('\n').length,1);
+    if(code==='REGISTRY_SUPERSEDED')assert.match(error.detail,/relay reap --subscribers FILE.*absolute/);
     if(code==='CORRUPT_STATE')assert.equal(r.stderr,'{"error":{"kind":"list_failed","detail":"CORRUPT_STATE: cannot read registry JSON"}}\n');
   }
 });
@@ -255,7 +256,7 @@ test('invalid named files refuse the hook and fail reap before registry work', a
   await fs.symlink(file,file+'.link');
   denied(file+'.link');
   await fs.symlink(join(p.configHome,'relay'),p.configHome+'.link');
-  denied(join(p.configHome+'.link','subscribers.json'));
+  for (const separator of ['/', '//', '/./']) denied(p.configHome + '.link' + separator + 'subscribers.json');
   denied(join(p.configHome,'relay'));
   await fs.chmod(file,0o644); denied(file);
   await fs.chmod(file,0o600);

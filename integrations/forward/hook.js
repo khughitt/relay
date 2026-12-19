@@ -5,7 +5,7 @@ import { relayError } from '../../src/protocol.js';
 export function hookSettings(options) {
   const settings = Object.create(null);
   for (const key of ['bin', 'subscribersPath', 'node']) {
-    if (key === 'node' && !Object.hasOwn(options, key)) break;
+    if (key === 'node' && !(key in options)) break;
     const value = options?.[key];
     if (typeof value !== 'string' || !isAbsolute(value) || value.includes('\0')) {
       throw relayError('INVALID_CONFIG', `${key} must be an absolute path without NUL`);
