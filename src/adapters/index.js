@@ -26,12 +26,18 @@ export function hookEventOf(adapter, nativeEvent) {
   if (!Object.hasOwn(adapter.hookEvents, nativeEvent)) throw relayError('UNSUPPORTED_EVENT', 'unsupported harness event');
   return adapter.hookEvents[nativeEvent];
 }
-// The nearest process any adapter recognises, skipping index zero (the caller itself).
+// Process boundaries include historical harnesses with no event adapter.
+/** @param {import('../types.js').ProcessRow} row @param {{executableOf: (pid: number) => string}} ops */
+export function processHarness(row, ops) {
+  return HARNESSES.find(name => name === 'opencode' ? row.comm === 'opencode' : adapters[name].isHarness(row, ops));
+}
+// The nearest harness process, skipping index zero (the caller itself).
 // See docs/adapters.md ("Model resolution", "Codex", `source.nearest`).
 /** @param {import("../types.js").ProcessRow[]} chain @param {{executableOf: (pid: number) => string}} ops @returns {{harness: string, index: number}|null} */
 export function nearestHarness(chain, ops) {
   for (let index = 1; index < chain.length; index++) {
-    for (const harness of HARNESSES) if (adapters[harness].isHarness(chain[index], ops)) return { harness, index };
+    const harness = processHarness(chain[index], ops);
+    if (harness) return { harness, index };
   }
   return null;
 }

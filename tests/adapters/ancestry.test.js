@@ -10,6 +10,11 @@ test('ancestry corpus is versioned and names every harness', () => {
 });
 for (const chain of corpus.chains) {
   test(`ancestry corpus: ${chain.name}`, () => {
+    if (chain.harness === 'opencode') {
+      assert.deepEqual(nearestHarness(chain.rows, noExecutable), { harness: 'opencode', index: 1 });
+      assert.equal(chain.rows[1].pid, chain.session);
+      return;
+    }
     const adapter = adapterFor(chain.harness), rows = new Map(chain.rows.map(r => [r.pid, r]));
     const ancestors = () => chain.rows.map(({ pid, ppid, comm, tty }) => ({ pid, ppid, comm, tty, starttime: '1', state: 'S' }));
     const gated = (field) => (pid) => {
@@ -59,7 +64,7 @@ test('a Darwin daemon under a home with a space is never published as a session'
   assert.equal(adapterFor('claude-code').resolveSessionPid({ ancestors: chain, executableOf: (p) => ops.executableOf(p), argvOf: (p) => ops.argvOf(p) }), null);
 });
 test('the hook itself is never the session, even when it is a harness process', () => {
-  for (const [harness, comm] of [['claude-code', 'claude'], ['codex', 'codex'], ['opencode', 'opencode']]) {
+  for (const [harness, comm] of [['claude-code', 'claude'], ['codex', 'codex'], ['pi', 'pi']]) {
     const only = () => [{ pid: 5, comm, tty: true }];
     assert.equal(adapterFor(harness).resolveSessionPid({ ancestors: only, executableOf: () => '', argvOf: () => [] }), null);
     assert.equal(adapterFor(harness).resolveTerminalPid({ ancestors: only }), null);
@@ -72,7 +77,7 @@ const noExecutable = { executableOf: () => { throw new Error('executable must no
 test('nearestHarness finds the nearest harness of any kind and never the caller itself', () => {
   assert.deepEqual(nearestHarness([hrow(9, 'codex'), hrow(8, 'bash'), hrow(7, 'codex')], noExecutable), { harness: 'codex', index: 2 });
   assert.deepEqual(nearestHarness([hrow(9, 'node'), hrow(8, 'claude'), hrow(7, 'codex')], noExecutable), { harness: 'claude-code', index: 1 });
-  assert.deepEqual(nearestHarness([hrow(9, 'node'), hrow(8, 'opencode')], noExecutable), { harness: 'opencode', index: 1 });
+  assert.deepEqual(nearestHarness([hrow(9, 'node'), hrow(8, 'opencode'), hrow(7, 'codex')], noExecutable), { harness: 'opencode', index: 1 });
   assert.equal(nearestHarness([hrow(9, 'node'), hrow(8, 'bash'), hrow(2, 'systemd')], noExecutable), null);
 });
 test('nearestHarness counts a versioned Claude binary only under claude/versions/', () => {

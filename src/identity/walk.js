@@ -1,6 +1,5 @@
 // Resolve the nearest harness boundary without borrowing an outer session's identity.
-import { adapterFor } from '../adapters/index.js';
-import { HARNESSES } from '../harnesses.js';
+import { adapterFor, processHarness } from '../adapters/index.js';
 import { relayError } from '../protocol.js';
 
 /** @typedef {{kind: 'outside'} | {kind: 'boundary', harness: import('../types.js').Harness, pid: number, ppid: number, start: string, role: import('../types.js').HarnessBoundary['role']}} WalkResult */
@@ -26,12 +25,12 @@ export function harnessWalk({ startPid = process.pid, processOps }) {
     let pid = caller.ppid;
     for (let depth = 0; depth < 64; depth++) {
       const row = read(pid);
-      const harness = HARNESSES.find(name => adapterFor(name).isHarness(row, {
+      const harness = processHarness(row, {
         executableOf: id => processOps.executableOf(id),
-      }));
+      });
       if (harness) {
         return { kind: 'boundary', harness, pid: row.pid, ppid: row.ppid, start: row.starttime,
-          role: adapterFor(harness).roleOf(pid, (id) => processOps.argvOf(id)) };
+          role: harness === 'opencode' ? 'session' : adapterFor(harness).roleOf(pid, (id) => processOps.argvOf(id)) };
       }
       if (row.pid === 1 || row.ppid === 0) return { kind: 'outside' };
       pid = row.ppid;

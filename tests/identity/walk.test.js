@@ -26,6 +26,9 @@ function table(rows, { exe = {}, argv = {} } = {}) {
 const walk = (rows, options) => harnessWalk({ startPid: 1000, ...table([row(1000, 'node', rows[0].pid), ...rows], options) });
 const boundary = (harness, pid, ppid = 1, role = 'session') => ({ kind: 'boundary', harness, pid, ppid, start: String(pid * 10), role });
 
+test('OpenCode prevents the caller from borrowing an outer Codex session', () => {
+  assert.deepEqual(walk([row(9, 'opencode', 8), row(8, 'codex')]), boundary('opencode', 9, 8));
+});
 test('nearest harness wins', () => {
   assert.deepEqual(walk([row(9, 'codex', 8), row(8, 'claude')]), boundary('codex', 9, 8));
 });

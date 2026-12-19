@@ -788,3 +788,21 @@ for (const c of exceptionCases('agy-classification')) test(c.id + ' hook', async
   assert.equal(Boolean(result.snapshot.agents['agy:' + conversation]), c.expected.kind !== 'subagent');
   assert.equal(result.diagnostics.some(d => d.code === 'AGY_CLASSIFICATION_UNAVAILABLE'), c.expected.kind === 'unknown');
 });
+
+test('a mixed schema-2 registry retains historical process rows by liveness', async t => {
+  const paths = await tempState(t);
+  const { snapshot } = await applyEvent(event(), localObservation(paths));
+  const codex = snapshot.agents['codex:test'];
+  const live = createProcessOps().handleOf(process.pid);
+  for (const [sessionId, handle] of Object.entries({
+    live, unknown: null, dead: { ...live, start: String(BigInt(live.start) + 1n) },
+  })) {
+    const id = 'opencode:' + sessionId;
+    snapshot.agents[id] = { ...codex, id, sessionId, harness: 'opencode', scope: 'process', process: handle };
+  }
+  await fs.writeFile(paths.agentsPath, JSON.stringify(snapshot));
+  assert.deepEqual(await readSnapshot({ paths }), snapshot);
+  assert.deepEqual((await reapRegistry({ paths })).reaped, ['opencode:dead']);
+  delete snapshot.agents['opencode:dead'];
+  assert.deepEqual((await readSnapshot({ paths })).agents, snapshot.agents);
+});
