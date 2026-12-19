@@ -18,6 +18,8 @@ test('the shared local stub serves scripted replies and captures requests withou
   const stub = await startStubModel({ runDir, replies: [{ text: 'first local reply' }, { text: 'second local reply' }] });
   t.after(() => stub.stop());
   assert.ok(stub.port > 0);
+  assert.ok(Number.isInteger(stub.pid) && stub.pid > 0, 'a running stub must report its process id');
+  assert.doesNotThrow(() => process.kill(stub.pid, 0), 'reported stub pid must refer to the live stub process');
   const post = async () => {
     const response = await fetch(`http://127.0.0.1:${stub.port}/v1/messages`, { method: 'POST',
       headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: 'stub', stream: false, tools: [{ name: 'Bash' }] }) });
@@ -27,6 +29,7 @@ test('the shared local stub serves scripted replies and captures requests withou
   assert.equal((await post()).content[0].text, 'first local reply');
   assert.equal((await post()).content[0].text, 'second local reply');
   await stub.stop();
+  assert.throws(() => process.kill(stub.pid, 0), /ESRCH/);
   assert.ok(readdirSync(join(runDir, 'requests')).filter((file) => file.includes('POST_v1_messages')).length >= 2);
 });
 
@@ -34,15 +37,36 @@ test('a stub that never becomes ready is killed and reaped before startup fails'
   // Break caught: readiness rejection without child cleanup leaves pipes, IPC and a live stub behind.
   const runDir = scratch(t);
   const module = join(runDir, 'never-ready.mjs');
-  writeFileSync(module, "import { writeFileSync } from 'node:fs'; import { join } from 'node:path'; writeFileSync(join(process.argv[3], 'stub.pid'), String(process.pid)); setInterval(() => {}, 1000);");
+  writeFileSync(module, 'setInterval(() => {}, 1000);\n');
   const { startStubModel } = await import(pathToFileURL(join(root, 'scripts/hook-qualification/live.mjs')).href);
   let stub, error;
   try { stub = await startStubModel({ runDir, replies: [{ text: 'never used' }], stubModule: module, readyTimeoutMs: 250 }); }
   catch (caught) { error = caught; }
+  t.after(() => { if (Number.isInteger(error?.pid) && error.pid > 0) { try { process.kill(error.pid, 'SIGKILL'); } catch {} } });
   if (stub) await stub.stop();
   assert.ok(error, 'readiness must fail instead of returning a usable stub');
-  const pid = Number(readFileSync(join(runDir, 'requests', 'stub.pid'), 'utf8'));
-  assert.throws(() => process.kill(pid, 0), /ESRCH/);
+  assert.match(error.message, /^stub did not listen:/);
+  assert.ok(Number.isInteger(error.pid) && error.pid > 0, 'startup failure must report the spawned stub pid');
+  assert.throws(() => process.kill(error.pid, 0), /ESRCH/);
+});
+
+test('a stub that exits before becoming ready fails immediately with its exit status and pid', async (t) => {
+  // Break caught: confusing early child exit with readiness timeout hides crash diagnostics and stalls startup.
+  const runDir = scratch(t);
+  const module = join(runDir, 'exit-early.mjs');
+  writeFileSync(module, "process.stderr.write('boom\\n'); process.exit(7);\n");
+  const { startStubModel } = await import(pathToFileURL(join(root, 'scripts/hook-qualification/live.mjs')).href);
+  let stub, error;
+  const started = Date.now();
+  try { stub = await startStubModel({ runDir, replies: [{ text: 'never used' }], stubModule: module, readyTimeoutMs: 5000 }); }
+  catch (caught) { error = caught; }
+  t.after(() => { if (Number.isInteger(error?.pid) && error.pid > 0) { try { process.kill(error.pid, 'SIGKILL'); } catch {} } });
+  if (stub) await stub.stop();
+  assert.ok(error, 'early exit must reject startup');
+  assert.ok(Date.now() - started < 4000, 'early exit must not wait for readyTimeoutMs');
+  assert.match(error.message, /^stub exited 7:.*boom/s);
+  assert.ok(Number.isInteger(error.pid) && error.pid > 0, 'early exit failure must report the spawned stub pid');
+  assert.throws(() => process.kill(error.pid, 0), /ESRCH/);
 });
 
 test('the shared driver accepts a caller label and arbitrary stub reply programs', async (t) => {

@@ -33,6 +33,7 @@ export async function startStubModel({ runDir, replies, stubModule = STUB, ready
     stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
     env: { PATH: '/usr/bin:/bin', HOME: root, LANG: 'C.UTF-8' },
   });
+  const { pid } = child;
   let stdout = '', stderr = '';
   child.stdout.on('data', (chunk) => { stdout += chunk; });
   child.stderr.on('data', (chunk) => { stderr += chunk; });
@@ -48,21 +49,30 @@ export async function startStubModel({ runDir, replies, stubModule = STUB, ready
       if (match) { clearTimeout(timer); resolveReady(Number(match[1])); }
     });
     child.once('error', (error) => { clearTimeout(timer); reject(error); });
-    child.once('exit', (code) => { clearTimeout(timer); reject(new Error(`stub exited ${code}: ${stderr}`)); });
+    child.once('close', (code, signal) => { clearTimeout(timer); reject(new Error(`stub exited ${code ?? signal}: ${stderr}`)); });
   });
   const stop = async () => {
-    if (child.exitCode !== null || child.signalCode !== null) { stopResolved(); return stopped; }
+    if (pid === undefined || child.exitCode !== null || child.signalCode !== null) { stopResolved(); return stopped; }
     child.kill('SIGTERM');
-    await Promise.race([exited, delay(3000)]);
+    /** @type {ReturnType<typeof setTimeout>|undefined} */
+    let killTimer;
+    try {
+      await Promise.race([exited, new Promise((done) => { killTimer = setTimeout(done, 3000); })]);
+    } finally {
+      clearTimeout(killTimer);
+    }
     if (child.exitCode === null && child.signalCode === null) { child.kill('SIGKILL'); await exited; }
     stopResolved();
     return stopped;
   };
   try {
-    return { port: await ready, stop };
+    return { port: await ready, pid, stop };
   } catch (error) {
+    /** @type {Error & { pid?: number }} */
+    const failure = error instanceof Error ? error : new Error(String(error));
+    if (pid !== undefined) failure.pid = pid;
     await stop();
-    throw error;
+    throw failure;
   }
 }
 
