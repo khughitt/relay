@@ -23,8 +23,7 @@ trap cleanup EXIT
 # The shell runs these traps only once node has exited, then falls through to the exit-code
 # check below; the root is removed on the way out unless node ended abnormally.
 trap : INT TERM HUP
-echo "Please close OpenCode (if it is running) for the duration of the probe."
-# Idle sleep would expire the probe's deadlines and drop OpenCode's server connection.
+# Idle sleep would expire the probe's deadlines.
 # caffeinate -w exits with this shell.
 if [ "$(uname -s)" = Darwin ]; then caffeinate -i -w $$ & fi
 code=0

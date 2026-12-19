@@ -653,6 +653,9 @@ process.exit(argv.includes('--resume') ? 1 : 0);
   const output = join(path, 'run');
   const verdict = await runProbe({ harness: 'claude-code', probe: 'delivery', output, mode: 'print', harnessBin: fake, network: () => ['lo'] });
   const record = JSON.parse(readFileSync(join(output, 'probe.json'), 'utf8'));
+  assert.equal(JSON.parse(readFileSync(join(output, 'reap.json'), 'utf8')).status, 0);
+  assert.deepEqual(JSON.parse(readFileSync(join(output, 'cfg', 'reap.json'), 'utf8')),
+    { schema: 3, searchPath: [], subscribers: [] });
   assert.equal(record.sessionMode, 'print');
   assert.equal(record.version, '2.1.336');
   const turns = readFileSync(join(output, 'home', 'argv.log'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
@@ -718,6 +721,9 @@ process.exit(argv.at(-1).startsWith('blockme') ? 1 : 0);
   const output = join(path, 'run');
   const verdict = await runProbe({ harness: 'codex', probe: 'delivery', output, mode: 'print', harnessBin: fake, network: () => ['lo'] });
   const record = JSON.parse(readFileSync(join(output, 'probe.json'), 'utf8'));
+  assert.equal(JSON.parse(readFileSync(join(output, 'reap.json'), 'utf8')).status, 0);
+  assert.deepEqual(JSON.parse(readFileSync(join(output, 'cfg', 'reap.json'), 'utf8')),
+    { schema: 3, searchPath: [], subscribers: [] });
   assert.equal(record.sessionMode, 'print');
   assert.equal(record.version, '0.177.3');
   const turns = readFileSync(join(output, 'home', 'argv.log'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));

@@ -8,7 +8,7 @@ import { paths as defaultPaths } from './bus/paths.js';
 import { applyEvent, reapRegistry, readAuthoritative } from './bus/transaction.js';
 import { relayError } from './protocol.js';
 import { describe, refusalReason, retryEscapes, readRecoveryInput, failureReply, parseNoticeReply, combineContext } from './dispatch-failure.js';
-import { loadSubscribers, loadSubscribersFrom, matchSubscribers, hasConfiguredGuard, checkBudget, budgetFor, RECONCILE } from './subscribers.js';
+import { loadSubscribers, subscriberFile, matchSubscribers, hasConfiguredGuard, checkBudget, budgetFor, RECONCILE } from './subscribers.js';
 import { CLEANUP_MS, SUPERVISOR_STARTUP_MS as STARTUP_MS } from './child.js';
 import { resolveExecutable } from './executable.js';
 import { createProcessOps } from './bus/proc.js';
@@ -256,8 +256,8 @@ async function runNotices(notices, event, { clock, workDeadline, launch, since }
 }
 
 /** @typedef {(argv: string[], input: string, options: any) => Promise<import("./types.js").ChildResult>} Runner */
-/** @typedef {{clock?: () => number, loadConfig?: typeof loadSubscribers, loadConfigFrom?: typeof loadSubscribersFrom, run?: Runner, supervise?: Supervise, apply?: typeof applyEvent, readInput?: typeof readNativeInput, applyOptions?: import("./types.js").RegistryOptions, paths?: import("./types.js").Paths, env?: NodeJS.ProcessEnv, invokingCwd?: string, provenance?: typeof prepareClaudeProvenance, launched?: import('node:child_process').ChildProcess|null, lookupPending?: typeof lookupPending}} DispatchDeps */
-/** @typedef {{harness: string, nativeEvent: string, input: import("node:stream").Readable, outerMs?: number, subscribersPath?: string|null}} DispatchRequest */
+/** @typedef {{clock?: () => number, loadConfig?: typeof loadSubscribers, run?: Runner, supervise?: Supervise, apply?: typeof applyEvent, readInput?: typeof readNativeInput, applyOptions?: import("./types.js").RegistryOptions, paths?: import("./types.js").Paths, env?: NodeJS.ProcessEnv, invokingCwd?: string, provenance?: typeof prepareClaudeProvenance, launched?: import('node:child_process').ChildProcess|null, lookupPending?: typeof lookupPending}} DispatchDeps */
+/** @typedef {{harness: string, nativeEvent: string, input: import("node:stream").Readable, outerMs?: number, subscribersPath: string}} DispatchRequest */
 // A supervisor started early by `relay hook` (deps.launched) is adopted by the first subscriber, or
 // released unused before the reply.
 /** @param {DispatchRequest} request @param {DispatchDeps} [deps] */
@@ -276,9 +276,13 @@ export async function dispatchHook(request, deps = {}) {
 }
 
 /** @param {DispatchRequest} request @param {DispatchDeps} [deps] */
-async function dispatchOnce({ harness, nativeEvent, input, outerMs, subscribersPath = null }, deps = {}) {
+async function dispatchOnce(request, deps = {}) {
+  if (!request || typeof request.harness !== 'string' || typeof request.nativeEvent !== 'string') {
+    return { stdout: '', stderr: 'INVALID_CONFIG: hook requires harness and nativeEvent\n', exitCode: 1 };
+  }
+  const { harness, nativeEvent, input, outerMs } = request;
   const clock = deps.clock ?? performance.now.bind(performance), start = clock();
-  const { loadConfig = loadSubscribers, loadConfigFrom = loadSubscribersFrom, apply = applyEvent, readInput = readNativeInput, applyOptions = {} } = deps;
+  const { loadConfig = loadSubscribers, apply = applyEvent, readInput = readNativeInput, applyOptions = {} } = deps;
   const supervise = deps.supervise ?? (deps.run ? injected(deps.run) : supervisorFactory);
   /** @type {import("./types.js").Adapter} */
   let adapter;
@@ -323,10 +327,9 @@ async function dispatchOnce({ harness, nativeEvent, input, outerMs, subscribersP
   /** @type {import("./types.js").Failure|null} */
   let registryError = null;
   try {
+    const subscribersPath = subscriberFile(request);
     invokingCwd = deps.invokingCwd ?? process.cwd();
-    if (subscribersPath === null) paths = statePaths();
-    const load = subscribersPath === null ? () => loadConfig(/** @type {import("./types.js").Paths} */ (paths)) : () => loadConfigFrom(subscribersPath);
-    const config = await bounded(load, { clock, deadline: workDeadline }, 'subscriber configuration did not load before the deadline');
+    const config = await bounded(() => loadConfig({ subscribersPath }), { clock, deadline: workDeadline }, 'subscriber configuration did not load before the deadline');
     searchPath = config.searchPath;
     const binding = { harness, kind: hookEvent.kind, nativeEvent };
     const required = config.subscribers.filter((s) => s.purpose !== 'addressed-delivery');
@@ -510,10 +513,13 @@ const supervisorFactory = async ({ deadline, sessionHandle, recordDir, clock }) 
 // propagate so the CLI reports them; observer failures are diagnostics. Afterwards, even when
 // reconciliation failed, the supervisors' ownership records are inspected (never signalled);
 // their diagnostics travel with a thrown error as error.recovery.
-/** @param {{outerMs?: number}} [request] @param {{clock?: () => number, loadConfig?: typeof loadSubscribers, run?: Runner, supervise?: Supervise, reap?: typeof reapRegistry, recover?: typeof import('./child-supervisor.js').recoverChildRecords, paths?: import("./types.js").Paths, env?: NodeJS.ProcessEnv, cwd?: string}} [deps] */
-export async function reconcile({ outerMs = 30000 } = {}, deps = {}) {
+/** @param {{subscribersPath: string, outerMs?: number}} request @param {{clock?: () => number, loadConfig?: typeof loadSubscribers, run?: Runner, supervise?: Supervise, reap?: typeof reapRegistry, recover?: typeof import('./child-supervisor.js').recoverChildRecords, paths?: import("./types.js").Paths, env?: NodeJS.ProcessEnv, cwd?: string}} [deps] */
+export async function reconcile(request, deps = {}) {
   const clock = deps.clock ?? performance.now.bind(performance), start = clock();
-  const { loadConfig = loadSubscribers, reap = reapRegistry } = deps, paths = deps.paths ?? defaultPaths();
+  const { loadConfig = loadSubscribers, reap = reapRegistry } = deps;
+  const env = deps.env ?? process.env;
+  const paths = deps.paths ?? defaultPaths(env);
+  const { outerMs = 30000 } = request ?? {};
   const recover = deps.recover ?? (async (/** @type {Parameters<typeof import('./child-supervisor.js').recoverChildRecords>[0]} */ options) => (await import('./child-supervisor.js')).recoverChildRecords(options));
   const supervise = deps.supervise ?? (deps.run ? injected(deps.run) : supervisorFactory);
   const budget = budgetFor({ outerMs }), workDeadline = start + budget.totalMs - budget.reserveMs, diagnostics = /** @type {string[]} */ ([]);
@@ -521,12 +527,13 @@ export async function reconcile({ outerMs = 30000 } = {}, deps = {}) {
   /** @type {{launch: Launch, close: () => Promise<{cleanup: 'complete'|'failed'}|null>, started: () => boolean}|null} */
   let launching = null;
   try {
-    const config = await bounded(() => loadConfig(/** @type {import("./types.js").Paths} */ (paths)), { clock, deadline: workDeadline }, 'subscriber configuration did not load before the deadline');
+    const subscribersPath = subscriberFile(request);
+    const config = await bounded(() => loadConfig({ subscribersPath }), { clock, deadline: workDeadline }, 'subscriber configuration did not load before the deadline');
     const observers = checkBudget(config, budget, { kind: RECONCILE });
     const deadline = Math.min(workDeadline, clock() + budget.registryMs);
     const result = await bounded(() => reap({ paths, clock, deadline }), { clock, deadline }, 'registry reap did not finish before the deadline');
     const cwd = deps.cwd ?? process.cwd();
-    launching = launcher({ cwd, searchPath: config.searchPath, env: deps.env ?? process.env, clock, workDeadline, supervise, sessionHandle: () => null, recordDir: () => recordDir, diagnostics });
+    launching = launcher({ cwd, searchPath: config.searchPath, env, clock, workDeadline, supervise, sessionHandle: () => null, recordDir: () => recordDir, diagnostics });
     await runObservers(observers, (observer) => reconcileEnvelope(observer, result), { clock, workDeadline, launch: launching.launch, started: launching.started, nativeEvent: RECONCILE }, diagnostics);
     return { result, diagnostics };
   } catch (error) {

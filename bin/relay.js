@@ -43,36 +43,31 @@ const usage = (message) => relayError('USAGE', message);
 /** @param {string[]} args */
 const hasHelp = (args) => args.includes('--help') || args.includes('-h');
 
-// Strict flag parsing: --harness NAME (hook only), --outer-ms N, --subscribers FILE, then exactly one EVENT for hook.
-// Order rules are unchanged; names and values are now checked against the declared table.
-/** @param {string[]} args @param {{harness: boolean}} options @returns {{harness?: string, nativeEvent?: string, outerMs?: number, subscribersPath?: string}} */
-function parse(args, { harness }) {
-  /** @param {string} value */
-  const readOuter = (value) => {
-    if (!/^[1-9][0-9]*$/.test(value ?? '')) throw usage('--outer-ms must be a positive integer');
-    return Number(value);
-  };
-  if (!harness) {
-    if (args.length === 0) return {};
-    if (args.length !== 2 || args[0] !== '--outer-ms') throw usage('reap takes only --outer-ms N');
-    return { outerMs: readOuter(args[1]) };
+// The only optional pair precedes the required file on both commands.
+/** @param {string[]} args */
+function parsePolicy(args) {
+  let outerMs, i = 0;
+  if (args[0] === '--outer-ms') {
+    if (!/^[1-9][0-9]*$/.test(args[1] ?? '')) throw usage('--outer-ms must be a positive integer');
+    outerMs = Number(args[1]);
+    i = 2;
   }
-  const [flag, name, ...tail] = args, nativeEvent = tail.at(-1), options = tail.slice(0, -1);
-  if (flag !== '--harness' || !name || name.startsWith('--')) throw usage('hook requires --harness NAME first');
-  if (!isHarnessName(name)) throw usage(`--harness must be one of ${HARNESSES.join(', ')}, got ${JSON.stringify(name)}`);
-  const order = () => usage('hook requires [--outer-ms N] [--subscribers FILE] then exactly one EVENT');
-  if (!nativeEvent || nativeEvent.startsWith('--')) throw order();
-  /** @type {{harness: string, nativeEvent: string, outerMs?: number, subscribersPath?: string}} */
-  const request = { harness: name, nativeEvent };
-  let i = 0;
-  if (options[i] === '--outer-ms') { request.outerMs = readOuter(options[i + 1]); i += 2; }
-  if (options[i] === '--subscribers') {
-    const file = options[i + 1];
-    if (!file || !isAbsolute(file)) throw usage('--subscribers requires an absolute path');
-    request.subscribersPath = file; i += 2;
+  const subscribersPath = args[i + 1];
+  if (args[i] !== '--subscribers' || args.length !== i + 2 || !subscribersPath
+    || !isAbsolute(subscribersPath) || subscribersPath.includes('\0')) {
+    throw usage('expected [--outer-ms N] --subscribers FILE with an absolute path');
   }
-  if (i !== options.length) throw order();
-  return request;
+  return { subscribersPath, outerMs };
+}
+
+/** @param {string[]} args */
+function parseHook(args) {
+  const [flag, harness, ...tail] = args;
+  if (flag !== '--harness' || !harness || harness.startsWith('--')) throw usage('hook requires --harness NAME first');
+  if (!isHarnessName(harness)) throw usage("--harness must be one of " + HARNESSES.join(', ') + ", got " + JSON.stringify(harness));
+  const nativeEvent = tail.pop();
+  if (!nativeEvent || nativeEvent.startsWith('--')) throw usage('hook requires --subscribers FILE then exactly one EVENT');
+  return { harness, nativeEvent, ...parsePolicy(tail) };
 }
 // Every write is awaited so the reply is flushed before the explicit exit below; pipes are
 // asynchronous on Darwin, and a pending filesystem operation would otherwise keep the
@@ -113,7 +108,7 @@ function flags(args, cmd, positional) {
 export async function main(rawArgs, { env = process.env,
   list = async () => (await import('../src/bus/transaction.js')).listAgents({ paths: paths(env) }),
   whoami = async () => (await import('../src/identity/whoami.js')).whoami({ env }),
-  reap = async (request) => (await import('../src/dispatch.js')).reconcile(request, { env, paths: paths(env) }),
+  reap = async (request) => (await import('../src/dispatch.js')).reconcile(request, { env }),
   hook = dispatchHook, stdin = process.stdin, stdout = process.stdout, stderr = process.stderr,
   harnessVersion, relayCommit } = {}) {
   const out = (/** @type {string} */ text) => emit(stdout, text);
@@ -163,9 +158,9 @@ export async function main(rawArgs, { env = process.env,
     if (cmd.path[0] === 'hook') {
       // Protocol row: stdout is the harness reply, the exit code is the guard's. Untouched
       // beyond reading its option names from the table above.
-      /** @type {{harness: string, nativeEvent: string, outerMs?: number, subscribersPath?: string}} */
+      /** @type {{harness: string, nativeEvent: string, outerMs?: number, subscribersPath: string}} */
       let request;
-      try { request = /** @type {any} */ (parse(rest, { harness: true })); }
+      try { request = parseHook(rest); }
       catch (caught) {
         // A malformed invocation that still names a retry-escaping Stop answers by the Stop rule, so a
         // broken hook line cannot keep a session from stopping on its native retry.
@@ -177,7 +172,7 @@ export async function main(rawArgs, { env = process.env,
       }
       // Start the supervisor before loading the dispatch modules when a subscriber could need it, so
       // the two startups overlap; the dispatch adopts it or releases it unused (plan amendment 1).
-      const launched = request.subscribersPath && mayNeedSupervisor(request.subscribersPath, request.harness)
+      const launched = mayNeedSupervisor(request.subscribersPath, request.harness)
         ? (await import('../src/supervisor-launch.js')).launchSupervisor({ deadlineMs: Math.min(request.outerMs ?? 60000, 60000) }) : null;
       const r = await hook({ ...request, input: stdin }, launched === null ? { env } : { env, launched });
       await emit(stdout, r.stdout); await emit(stderr, r.stderr);
@@ -186,7 +181,7 @@ export async function main(rawArgs, { env = process.env,
     const output = { mode, silent, out, err, width: stdout.columns || 100, color: Boolean(stdout.isTTY && !env.NO_COLOR) };
     if (cmdName === 'whoami') return await (await import('../src/cli/registry.js')).showIdentity(rest, output, whoami);
     if (cmdName === 'list') return await (await import('../src/cli/registry.js')).list(rest, output, list);
-    if (cmdName === 'reap') return await (await import('../src/cli/registry.js')).reap(parse(rest, { harness: false }), output, reap);
+    if (cmdName === 'reap') return await (await import('../src/cli/registry.js')).reap(parsePolicy(rest), output, reap);
     if (cmdName === 'serve') return await (await import('../src/cli/service.js')).serve(rest, env);
     if (cmdName === 'ask') return await (await import('../src/cli/service.js')).ask(rest, output, env, stdin);
     if (cmdName === 'addressed-context') {

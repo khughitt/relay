@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chmod, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
-import { validateSubscribers, loadSubscribers, loadSubscribersFrom, matchSubscribers, matchReconcile, hasConfiguredGuard, budgetFor, checkBudget, RECONCILE } from '../src/subscribers.js';
+import { validateSubscribers, loadSubscribers, matchSubscribers, matchReconcile, hasConfiguredGuard, budgetFor, checkBudget, RECONCILE } from '../src/subscribers.js';
 import { adapterFor } from '../src/adapters/index.js';
 import { normalizeHookEvent } from '../src/adapters/hook-event.js';
 import { subscriberConfig, tempPaths, writeSubscribers } from './fixtures/relay-state.js';
@@ -37,7 +37,7 @@ test('validateSubscribers normalizes entries and rejects every malformed field',
   for (const value of bad) assert.throws(() => validateSubscribers(value), { code: 'INVALID_CONFIG' }, JSON.stringify(value));
   validateSubscribers(subscriberConfig([guard({ kinds: ['prompt', 'before-tool', 'turn-end'], tools: null })]));
   assert.deepEqual(validateSubscribers(subscriberConfig([guard({ argv: ['python3', '/abs/hooks/relay-guard', '; $(x)'] })])).subscribers[0].argv, ['python3', '/abs/hooks/relay-guard', '; $(x)'], 'later arguments stay literal');
-  validateSubscribers(subscriberConfig([observer({ kinds: ['needs-approval', 'idle', RECONCILE], harnesses: ['opencode'] })]));
+  assert.throws(() => validateSubscribers(subscriberConfig([observer({ harnesses: ['opencode'] })])), { code: 'INVALID_CONFIG' });
 });
 
 test('searchPath is a nonempty list of distinct absolute normalized directories', () => {
@@ -57,44 +57,50 @@ test('schemas 1 and 2 are refused with the migration named', () => {
   for (const schema of [1, 2]) assert.throws(() => validateSubscribers({ schema, subscribers: [] }), { code: 'INVALID_CONFIG', message: new RegExp(`schema ${schema} is no longer read; migrate it to schema 3`) });
 });
 
-test('loadSubscribers: absent is empty, unsafe or corrupt is INVALID_CONFIG', async (t) => {
+test('the reader rejects bad requests with a Promise and ignores unrelated properties', async t => {
   const p = await tempPaths(t);
-  assert.deepEqual(await loadSubscribers(p), { schema: 3, searchPath: [], subscribers: [] });
   await writeSubscribers(p, [guard()]);
-  assert.equal((await loadSubscribers(p)).subscribers[0].name, 'guard');
-  await chmod(p.subscribersPath, 0o644);
-  await assert.rejects(loadSubscribers(p), { code: 'INVALID_CONFIG' });
-  await chmod(p.subscribersPath, 0o600); await chmod(p.configDir, 0o755);
-  await assert.rejects(loadSubscribers(p), { code: 'INVALID_CONFIG' });
+  const subscribersPath = p.subscribersPath;
+  for (const request of [undefined, null, {}, 7, Object.assign([], p), Object.create(p),
+    Object.assign(new Date(), p), ...['', 'relative', '/bad\0path', null, 7].map(subscribersPath => ({ subscribersPath }))]) {
+    const promise = loadSubscribers(request);
+    await assert.rejects(promise, { code: 'INVALID_CONFIG' });
+  }
+  const loaded = await loadSubscribers({ subscribersPath, configDir: '/bad', extra: true });
+  assert.equal(loaded.subscribers[0].name, 'guard');
+});
+
+test('the reader checks the real parent even when configDir names a private directory', async t => {
+  const p = await tempPaths(t), other = await tempPaths(t);
+  await writeSubscribers(other, []);
+  await assert.rejects(loadSubscribers(p), { code: 'INVALID_CONFIG', message: /does not exist/ });
+  await writeSubscribers(p, []);
+  await chmod(p.configDir, 0o755);
+  await assert.rejects(loadSubscribers({ ...p, configDir: other.configDir }), { code: 'INVALID_CONFIG' });
   await chmod(p.configDir, 0o700);
-  await writeSubscribers(p, [], { text: '{ broken' });
-  await assert.rejects(loadSubscribers(p), { code: 'INVALID_CONFIG' });
-  await writeSubscribers(p, [], { text: '{"schema":3,"searchPath":["/usr/bin"],"subscribers":[{"name":"x"}]}' });
-  await assert.rejects(loadSubscribers(p), { code: 'INVALID_CONFIG' });
+  const alias = join(other.configDir, 'alias');
+  await symlink(p.configDir, alias);
+  for (const subscribersPath of [join(alias, 'subscribers.json'), p.configDir]) {
+    await assert.rejects(loadSubscribers({ subscribersPath }), { code: 'INVALID_CONFIG' });
+  }
+  for (const text of ['{"schema":2,"subscribers":[]}', '{"schema":3,"searchPath":[],"subscribers":[{"name":"x"}]}']) {
+    await writeSubscribers(p, [], { text });
+    await assert.rejects(loadSubscribers(p), { code: 'INVALID_CONFIG' });
+  }
 });
 
-test('loadSubscribersFrom reads an explicit file and treats absence as INVALID_CONFIG', async (t) => {
-  const p = await tempPaths(t);
-  await assert.rejects(loadSubscribersFrom(p.subscribersPath), { code: 'INVALID_CONFIG', message: /does not exist/ });
-  assert.deepEqual(await loadSubscribers(p), { schema: 3, searchPath: [], subscribers: [] });
-  await writeSubscribers(p, [guard()]);
-  const config = await loadSubscribersFrom(p.subscribersPath);
-  assert.equal(config.subscribers[0].name, 'guard');
-  for (const bad of ['relative/subscribers.json', '', null, 7]) await assert.rejects(loadSubscribersFrom(bad), { code: 'INVALID_CONFIG', message: /absolute/ });
-});
-
-test('loadSubscribersFrom applies the runtime privacy checks and names them', async (t) => {
+test('loadSubscribers applies the runtime privacy checks and names them', async (t) => {
   const p = await tempPaths(t);
   await writeSubscribers(p, [guard()]);
   await chmod(p.subscribersPath, 0o644);
-  await assert.rejects(loadSubscribersFrom(p.subscribersPath), { code: 'INVALID_CONFIG', message: /0600 regular file in a 0700 directory/ });
+  await assert.rejects(loadSubscribers({ subscribersPath: p.subscribersPath }), { code: 'INVALID_CONFIG', message: /0600 regular file in a 0700 directory/ });
   await chmod(p.subscribersPath, 0o600); await chmod(p.configDir, 0o755);
-  await assert.rejects(loadSubscribersFrom(p.subscribersPath), { code: 'INVALID_CONFIG' });
+  await assert.rejects(loadSubscribers({ subscribersPath: p.subscribersPath }), { code: 'INVALID_CONFIG' });
   await chmod(p.configDir, 0o700);
   const link = join(p.configDir, 'link.json'); await symlink(p.subscribersPath, link);
-  await assert.rejects(loadSubscribersFrom(link), { code: 'INVALID_CONFIG' });
+  await assert.rejects(loadSubscribers({ subscribersPath: link }), { code: 'INVALID_CONFIG' });
   await writeSubscribers(p, [], { text: '{broken' });
-  await assert.rejects(loadSubscribersFrom(p.subscribersPath), { code: 'INVALID_CONFIG', message: /JSON/ });
+  await assert.rejects(loadSubscribers({ subscribersPath: p.subscribersPath }), { code: 'INVALID_CONFIG', message: /JSON/ });
 });
 
 test('matching honors kind, harness and tool filters in configuration order', () => {
@@ -106,7 +112,7 @@ test('matching honors kind, harness and tool filters in configuration order', ()
   assert.deepEqual(names(event('codex')), ['all', 'bash', 'codex-only']);
   assert.deepEqual(names(event('codex', 'PreToolUse', { tool_name: 'Edit', tool_input: {} })), ['all', 'edit']);
   assert.deepEqual(names(event('claude-code', 'UserPromptSubmit', {})), ['prompts']);
-  assert.deepEqual(names(event('opencode', 'session.busy', {})), []);
+  assert.deepEqual(names(event('pi', 'agent_start', {})), []);
   assert.deepEqual(matchReconcile(config).map((s) => s.name), ['all', 'reap']);
 });
 
@@ -116,7 +122,7 @@ test('budgetFor derives the profile from the outer timeout and enforces document
   assert.deepEqual(budgetFor({ harness: 'claude-code', nativeEvent: 'UserPromptSubmit' }), { outerMs: 30000, totalMs: 27000, inputMs: 5000, registryMs: 10000, reserveMs: 1000, marginMs: 3000, subscribersMs: 11000 });
   assert.deepEqual(budgetFor({ harness: 'claude-code', nativeEvent: 'PreToolUse' }), { outerMs: 600000, totalMs: 55000, inputMs: 5000, registryMs: 12000, reserveMs: 1000, marginMs: 5000, subscribersMs: 37000 });
   assert.equal(budgetFor({ harness: 'codex', nativeEvent: 'PreToolUse', outerMs: 60000 }).totalMs, 55000);
-  assert.equal(budgetFor({ harness: 'opencode', nativeEvent: 'session.busy' }).outerMs, 5000);
+  assert.equal(budgetFor({ harness: 'pi', nativeEvent: 'agent_start' }).outerMs, 5000);
   assert.equal(budgetFor({ outerMs: 30000 }).subscribersMs, 11000);
   assert.equal(budgetFor({ harness: 'codex', nativeEvent: 'SessionEnd', outerMs: 3000 }).outerMs, 3000);
   assert.throws(() => budgetFor({ harness: 'codex', nativeEvent: 'SessionEnd', outerMs: 3001 }), { code: 'USAGE' });
@@ -131,12 +137,11 @@ test('the documented example configuration fits every mapped harness/event and r
   const example = validateSubscribers(subscriberConfig([
     { name: 'ops-guard', role: 'guard', kinds: ['before-tool'], harnesses: ['claude-code', 'codex'], tools: ['Bash'], argv: ['relay-guard'], timeoutMs: 4000 },
     { name: 'familiar', role: 'observer', harnesses: ['claude-code', 'codex'], registry: 'snapshot', kinds: ['session-start', 'prompt', 'before-tool', 'idle', 'needs-input', 'needs-approval', 'turn-end', 'turn-error', 'child-start', 'child-stop', RECONCILE], argv: familiar, timeoutMs: 2000 },
-    { name: 'familiar-opencode', role: 'observer', registry: 'snapshot', harnesses: ['opencode'], kinds: ['session-start', 'activity', 'idle', 'needs-approval', 'turn-error', 'session-end'], argv: familiar, timeoutMs: 80 },
     { name: 'familiar-teardown', role: 'observer', registry: 'snapshot', harnesses: ['claude-code', 'codex'], kinds: ['session-end'], argv: familiar, timeoutMs: 200 } ]));
-  // OpenCode's fixed 5 s lifetime admits at most 584 ms of subscriber timeout once startup and cleanup are reserved.
-  const opencode = (timeoutMs) => validateSubscribers(subscriberConfig([{ name: 'o', role: 'observer', registry: 'snapshot', harnesses: ['opencode'], kinds: ['session-start'], argv: ['familiar'], timeoutMs }]));
-  assert.equal(checkBudget(opencode(584), budgetFor({ harness: 'opencode', nativeEvent: 'init' }), { harness: 'opencode', kind: 'session-start' }).length, 1);
-  assert.throws(() => checkBudget(opencode(585), budgetFor({ harness: 'opencode', nativeEvent: 'init' }), { harness: 'opencode', kind: 'session-start' }), { code: 'INVALID_CONFIG' });
+  // Pi's fixed 5 s lifetime admits at most 584 ms of subscriber timeout once startup and cleanup are reserved.
+  const pi = (timeoutMs) => validateSubscribers(subscriberConfig([{ name: 'o', role: 'observer', registry: 'snapshot', harnesses: ['pi'], kinds: ['session-start'], argv: ['familiar'], timeoutMs }]));
+  assert.equal(checkBudget(pi(584), budgetFor({ harness: 'pi', nativeEvent: 'session_start' }), { harness: 'pi', kind: 'session-start' }).length, 1);
+  assert.throws(() => checkBudget(pi(585), budgetFor({ harness: 'pi', nativeEvent: 'session_start' }), { harness: 'pi', kind: 'session-start' }), { code: 'INVALID_CONFIG' });
   // SessionEnd's native caps: Claude Code's 1.5 s default admits nothing, Codex's 3 s one observer of up to 50 ms.
   const ending = (harness, timeoutMs) => validateSubscribers(subscriberConfig([{ name: 'e', role: 'observer', registry: 'snapshot', harnesses: [harness], kinds: ['session-end'], argv: ['familiar'], timeoutMs }]));
   const atEnd = (harness, outerMs, timeoutMs) => checkBudget(ending(harness, timeoutMs), budgetFor({ harness, nativeEvent: 'SessionEnd', outerMs }), { harness, kind: 'session-end', nativeEvent: 'SessionEnd' });
@@ -147,7 +152,7 @@ test('the documented example configuration fits every mapped harness/event and r
     assert.throws(() => checkBudget(example, budgetFor({ harness, nativeEvent: 'SessionEnd', outerMs }), { harness, kind: 'session-end', nativeEvent: 'SessionEnd' }), { code: 'INVALID_CONFIG' });
   }
   assert.deepEqual(checkBudget(example, budgetFor({ harness: 'claude-code', nativeEvent: 'SessionEnd', outerMs: 60000 }), { harness: 'claude-code', kind: 'session-end', nativeEvent: 'SessionEnd' }).map((s) => s.name), ['familiar-teardown']);
-  for (const harness of ['claude-code', 'codex', 'opencode']) {
+  for (const harness of ['claude-code', 'codex']) {
     for (const nativeEvent of Object.keys(adapterFor(harness).events).filter((name) => name !== 'SessionEnd')) {
       const { kind } = adapterFor(harness).hookEvents[nativeEvent];
       const matched = checkBudget(example, budgetFor({ harness, nativeEvent }), { harness, kind, nativeEvent });
@@ -345,4 +350,17 @@ test('addressed delivery admits each notice route row and the legacy Stop forms,
     ['two Stop presenters', [stop, { ...stop, name: 'second' }]],
   ]) assert.throws(() => validateSubscribers(subscriberConfig(list.map((s) => Object.fromEntries(Object.entries(s).filter(([, v]) => v !== undefined))))),
     { code: 'INVALID_CONFIG' }, label);
+});
+
+test('ownership and read failures reject before a subscriber is admitted', async t => {
+  const fs = await import('node:fs/promises');
+  const p = await tempPaths(t);
+  await writeSubscribers(p, [guard()]);
+  const denied = () => { throw Object.assign(new Error('access denied'), { code: 'EACCES' }); };
+  for (const io of [{ ...fs, lstat: denied }, { ...fs, readFile: denied },
+    ...[p.configDir, p.subscribersPath].map(target => ({ ...fs, lstat: async file => {
+      const stat = await fs.lstat(file);
+      if (file === target) stat.uid++;
+      return stat;
+    } }))]) await assert.rejects(loadSubscribers(p, { io }), { code: 'INVALID_CONFIG' });
 });

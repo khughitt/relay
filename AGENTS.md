@@ -59,4 +59,4 @@ Code follows `tools/code-organization.md`.
 - Use conventional commits without AI attribution.
 - Runtime: Node >=22, ES modules, Node built-ins. No presentation dependencies.
 - GitHub owner is `khughitt`; check the active `gh` account (`gh auth status`) before every `gh` write.
-- Never enable the extracted OpenCode plugin or register a live hook until the installation and capability gates pass.
+- Never register a live hook until the installation and capability gates pass.

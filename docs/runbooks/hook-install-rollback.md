@@ -8,6 +8,8 @@ Every installed relay entry names its outer budget twice: `--outer-ms N` in the 
 
 Every installed entry also names the subscriber file (`--subscribers '<absolute path>'`) so the harness's hook shell cannot redirect relay to another configuration; the install refuses a file that is not a 0600 regular file in a 0700 directory owned by you, or that is missing or invalid, before writing an artifact. Moving the subscriber file requires a new install.
 
+When upgrading from a release that discovered configuration, inventory hook entries, extensions, timers, launchers and API callers. Select the new absolute schema-3 file for each. Set `SUBSCRIBERS` to the chosen reconciliation path. Remove OpenCode selectors from new files and retire any old plugin registration before switching. Keep the old executable, file, settings and rollback artifact intact. Requalify the new pair and replace flagless calls only with a release that accepts the flag. For rollback restore the matching executable, file selection and recipe together.
+
 Every installed entry also names the node that runs relay.js: the installer's own, or the one `--node PATH` names (Claude Code and Codex). A node inside a version manager's per-version directory (nvm or n, fnm, nodenv, Volta, asdf or mise, a Homebrew Cellar) disappears when that version is removed, and the harness then reports each hook as a non-blocking failure: the guards stop guarding without a visible error. `relay install` warns on stderr when the node or relay path it writes is such a path. Pass `--node` with a path that survives version changes and runs Node 22 or later (install refuses an older one: a distribution's `/usr/bin/node` can be older). A Homebrew `/opt/homebrew/bin/node` link qualifies, since `--node` writes it unresolved. In an fnm shell, `which node` prints a per-shell link that disappears with the shell; install warns about it too. Avoid a version-selecting shim (asdf, mise, nodenv, Volta) as `--node`: it chooses a version from the directory it runs in, so the version install checked is not necessarily the one each session's hook runs. Otherwise rerun the install after every Node version change. A relay checkout or global package inside a version directory has the same failure; install relay outside it.
 
 After a Codex apply, re-trust the changed hooks in Codex. The installer never writes trust hashes.
@@ -62,7 +64,7 @@ for new claims, but can still continue a claim it already holds from process pro
 alone, and its older walk can prove a nested session to be its parent. A host with
 the opt-in off is not exposed.
 
-After upgrading relay, run `relay reap` once. It replaces a schema-1 registry with an
+After upgrading relay, run `relay reap --subscribers "$SUBSCRIBERS"` once. It replaces a schema-1 registry with an
 empty schema-2 one and names every dropped agent on stderr; each live session
 reappears with its own handle at its next hook event. No session restart is needed.
 
@@ -77,8 +79,8 @@ host where tasks' relay identity is on:
    worker scope and thread-hint tie-break"). An older tasks refuses the whole registry
    while any worker row exists, Claude sessions included.
 2. Every relay writer on the host resolves to a relay with worker rows: the installed
-   hook command of every harness (Claude Code settings, Codex `hooks.json`, the OpenCode
-   plugin when enabled), every `relay reap`, and every package that depends on relay and
+   hook command of every harness (Claude Code settings, Codex `hooks.json`, agy and pi
+   wrappers), every `relay reap --subscribers FILE`, and every package that depends on relay and
    calls `applyEvent` or `reapRegistry` (familiar pins its own). List each writer with
    the relay path it runs. An older writer refuses a snapshot holding a worker row with
    `INVALID_SCHEMA` and writes nothing: its hook reports the diagnostic, its observers

@@ -26,7 +26,7 @@ const sub = (name, role, kinds, file, harnesses = ['claude-code', 'codex'], extr
 const recorder = (name, mode, file) => ({ name, role: 'guard', kinds: ['before-tool'], harnesses: ['claude-code', 'codex'], argv: ['node', fixture, mode, ...(file ? [file] : [])], timeoutMs: 3000 });
 async function hook(p, w, { harness = 'claude-code', nativeEvent = 'PreToolUse', body = {} } = {}) {
   const raw = JSON.stringify({ session_id: 'sess', cwd: w.cwd, ...(nativeEvent === 'PreToolUse' ? { tool_name: 'Bash', tool_input: { command: 'echo hi' } } : {}), ...body });
-  return dispatchHook({ harness, nativeEvent, input: Readable.from([Buffer.from(raw)]) }, { paths: p, applyOptions: local, env: w.env, invokingCwd: w.cwd });
+  return dispatchHook({ subscribersPath: p.subscribersPath, harness, nativeEvent, input: Readable.from([Buffer.from(raw)]) }, { paths: p, applyOptions: local, env: w.env, invokingCwd: w.cwd });
 }
 const childEnv = async (file) => JSON.parse(await readFile(file, 'utf8'));
 /** The child environment apart from PATH (the launcher resolves it) and the two provenance keys. */
@@ -110,7 +110,7 @@ test('provenance runs only for claude-code events', async (t) => {
   let calls = 0;
   const provenance = async () => { calls++; throw new Error('provenance must not run'); };
   const raw = JSON.stringify({ session_id: 'sess', cwd: w.cwd, tool_name: 'Bash', tool_input: { command: 'echo hi' } });
-  const r = await dispatchHook({ harness: 'codex', nativeEvent: 'PreToolUse', input: Readable.from([Buffer.from(raw)]) }, { paths: p, applyOptions: local, env: w.env, invokingCwd: w.cwd, provenance });
+  const r = await dispatchHook({ subscribersPath: p.subscribersPath, harness: 'codex', nativeEvent: 'PreToolUse', input: Readable.from([Buffer.from(raw)]) }, { paths: p, applyOptions: local, env: w.env, invokingCwd: w.cwd, provenance });
   assert.deepEqual([r.exitCode, r.stderr, calls], [0, '', 0]);
 });
 
@@ -119,7 +119,7 @@ test('an unexpected provenance error is labelled apart from the deadline', async
   await writeSubscribers(p, [sub('g', 'guard', ['before-tool'], w.seen('g'))]);
   const raw = JSON.stringify({ session_id: 'sess', cwd: w.cwd, tool_name: 'Bash', tool_input: { command: 'echo hi' } });
   const provenance = async () => { throw new TypeError('bug'); };
-  const r = await dispatchHook({ harness: 'claude-code', nativeEvent: 'PreToolUse', input: Readable.from([Buffer.from(raw)]) }, { paths: p, applyOptions: local, env: w.env, invokingCwd: w.cwd, provenance });
+  const r = await dispatchHook({ subscribersPath: p.subscribersPath, harness: 'claude-code', nativeEvent: 'PreToolUse', input: Readable.from([Buffer.from(raw)]) }, { paths: p, applyOptions: local, env: w.env, invokingCwd: w.cwd, provenance });
   assert.deepEqual([r.exitCode, r.stderr], [0, 'PROVENANCE_WRITE_FAILED: PreToolUse unexpected\n']);
   const env = await childEnv(w.seen('g'));
   assert.deepEqual([env.TASKS_AGENT, env.TASKS_MODEL], ['claude-code', '']);
@@ -131,7 +131,7 @@ test('a hung provenance write ends at its own budget and leaves the rest of the 
   const raw = JSON.stringify({ session_id: 'sess', cwd: w.cwd, tool_name: 'Bash', tool_input: { command: 'echo hi' } });
   const provenance = () => new Promise(() => {});
   const began = performance.now();
-  const r = await dispatchHook({ harness: 'claude-code', nativeEvent: 'PreToolUse', input: Readable.from([Buffer.from(raw)]), outerMs: 30000 }, { paths: p, applyOptions: local, env: w.env, invokingCwd: w.cwd, provenance });
+  const r = await dispatchHook({ subscribersPath: p.subscribersPath, harness: 'claude-code', nativeEvent: 'PreToolUse', input: Readable.from([Buffer.from(raw)]), outerMs: 30000 }, { paths: p, applyOptions: local, env: w.env, invokingCwd: w.cwd, provenance });
   assert.deepEqual([r.exitCode, r.stderr], [0, 'PROVENANCE_WRITE_FAILED: PreToolUse deadline\n']);
   assert.ok(performance.now() - began < 10000, 'provenance did not consume the whole work deadline');
   const env = await childEnv(w.seen('g'));

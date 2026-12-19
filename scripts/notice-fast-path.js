@@ -145,17 +145,17 @@ export async function createRunner({ tmp = tmpdir(), entry = join(ROOT, 'bin/rel
     await rm(root, { recursive: true, force: true });
   };
   try {
-    const env = { RELAY_STATE_DIR: join(root, 'state'), XDG_CONFIG_HOME: join(root, 'config') };
+    const env = { RELAY_STATE_DIR: join(root, 'state') }, configDir = join(root, 'config');
     const relayPaths = paths(env);
     const bin = join(root, 'bin'), home = join(root, 'home');
-    for (const dir of [relayPaths.stateDir, relayPaths.configDir, bin, home]) await mkdir(dir, { recursive: true, mode: 0o700 });
+    for (const dir of [relayPaths.stateDir, configDir, bin, home]) await mkdir(dir, { recursive: true, mode: 0o700 });
     await symlink(entry, join(bin, 'relay'));
     await symlink(process.execPath, join(bin, 'node'));
     const searchPath = [bin, '/usr/bin', '/bin'];
     const presenter = { name: 'addressed', role: 'guard', purpose: 'addressed-delivery', kinds: ['before-tool'], harnesses: ['claude-code'],
       nativeEvents: ['PreToolUse'], argv: ['relay', 'addressed', 'context'], privateFields: [], timeoutMs: 3000 };
     /** @type {Record<string, string>} */
-    const configs = { none: join(relayPaths.configDir, 'none.json'), presenter: join(relayPaths.configDir, 'presenter.json') };
+    const configs = { none: join(configDir, 'none.json'), presenter: join(configDir, 'presenter.json') };
     await writeFile(configs.none, `${JSON.stringify({ schema: 3, searchPath, subscribers: [] })}\n`, { mode: 0o600 });
     await writeFile(configs.presenter, `${JSON.stringify({ schema: 3, searchPath, subscribers: [presenter] })}\n`, { mode: 0o600 });
     const hookEnv = { PATH: searchPath.join(':'), HOME: home, USER: userInfo().username, ...env };

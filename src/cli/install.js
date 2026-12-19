@@ -1,9 +1,8 @@
 // @ts-check
 // Install, inspect and roll back harness bindings.
-import { realpathSync, readFileSync, existsSync, statSync, accessSync, constants } from 'node:fs';
+import { realpathSync, readFileSync, statSync, accessSync, constants } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { join, isAbsolute, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isAbsolute, resolve } from 'node:path';
 import { relayError } from '../protocol.js';
 
 const { engines } = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
@@ -12,9 +11,8 @@ const usage = (message) => relayError('USAGE', message);
 
 // The node an installed hook command runs, named by the operator: written as given, never
 // resolved, so a stable shim stays a shim.
-/** @param {string} path @param {string} harness @param {NodeJS.ProcessEnv} env */
-function explicitNode(path, harness, env) {
-  if (harness === 'opencode') throw usage('--node exists only for claude-code and codex');
+/** @param {string} path @param {NodeJS.ProcessEnv} env */
+function explicitNode(path, env) {
   if (!isAbsolute(path)) throw usage(`--node must be an absolute path, got ${JSON.stringify(path)}`);
   let file;
   try { file = statSync(path, { throwIfNoEntry: false }); } catch (caught) { const error = /** @type {import('../types.js').Failure} */ (caught); throw usage(`--node ${path} cannot be inspected: ${error.code}`); }
@@ -54,18 +52,15 @@ export async function install(f, {mode, silent, out, err}, env, {
   harnessVersion = (harness) => harnessVersionOf(harness, env), relayCommit = installedCommit,
 }) {
   const harness = f['--harness'];
-  if (!harness || !f['--subscribers'] || (f['--apply'] && !f['--artifact'])) throw usage('install requires --harness, --subscribers, and --artifact with --apply');
+  if (!harness || !f['--target'] || !f['--subscribers'] || (f['--apply'] && !f['--artifact'])) throw usage('install requires --harness, --target, --subscribers, and --artifact with --apply');
   const withAsk = f['--with'] === 'ask';
   if (withAsk && harness !== 'claude-code') throw usage('--with ask exists only for claude-code');
-  if (harness === 'opencode' && (!f['--config-dir'] || f['--target'])
-    || harness !== 'opencode' && (!f['--target'] || f['--config-dir'])) throw usage('install target does not match harness');
-  const nodeBin = f['--node'] ? explicitNode(f['--node'], harness, env) : process.execPath;
-  const { loadSubscribersFrom } = await import('../subscribers.js');
-  const subscribersPath = f['--subscribers'], subscribers = await loadSubscribersFrom(subscribersPath);
+  const nodeBin = f['--node'] ? explicitNode(f['--node'], env) : process.execPath;
+  const { loadSubscribers } = await import('../subscribers.js');
+  const subscribersPath = f['--subscribers'], subscribers = await loadSubscribers({ subscribersPath });
   const evidence = f['--evidence'] ? (await import('../install/capabilities.js')).parseEvidence(readFileSync(f['--evidence'], 'utf8')) : null;
   const relayBin = realpathSync(process.argv[1]); let artifact;
   const events = /** @type {string[]|undefined} */ (/** @type {unknown} */ (f['--event']));
-  if (harness === 'opencode' && (f['--qualification'] || f['--session-mode'] || events)) throw usage('--qualification, --session-mode and --event exist only for claude-code and codex');
   if (f['--qualification'] && !f['--session-mode']) throw usage('--qualification requires --session-mode naming the session mode the routes were qualified in');
   if (f['--observations'] && !f['--qualification']) throw usage('--observations requires --qualification: the shared file adds contract observations to a committed record');
   // The route proof (docs/adapters.md, "Route qualification") and the identity it must match:
@@ -73,10 +68,10 @@ export async function install(f, {mode, silent, out, err}, env, {
   // relay was installed from, and the subscriber file's bytes. The committed record is merged
   // with the probing host's shared observations file (--observations), then the observations in
   // the host contract store under relay's state directory, which come last and so win ties.
-  const store = harness === 'opencode' ? null : await import('../qualification/index.js');
-  const storeFile = store && store.storePath(harness, env);
+  const store = await import('../qualification/index.js');
+  const storeFile = store.storePath(harness, env);
   const qualification = f['--qualification'] ? (await import('../install/qualification.js')).parseQualification(readFileSync(f['--qualification'], 'utf8')) : null;
-  const observations = qualification && store && storeFile ? [
+  const observations = qualification ? [
     ...f['--observations'] ? await store.readSharedObservations(f['--observations'], harness) : [],
     ...await store.readContractObservations(storeFile, harness)] : [];
   const installedVersion = withAsk || qualification ? harnessVersion(harness) : undefined;
@@ -89,16 +84,15 @@ export async function install(f, {mode, silent, out, err}, env, {
   }
   /** @type {string[]} */
   const carried = [];
-  const plan = { target: f['--target'], text: f['--target'] ? readFileSync(f['--target'], 'utf8') : '', relayBin, nodeBin, subscribersPath, subscribers, evidence, retireFamiliar: f['--retire'], events,
+  const plan = { target: f['--target'], text: readFileSync(f['--target'], 'utf8'), relayBin, nodeBin, subscribersPath, subscribers, evidence, retireFamiliar: f['--retire'], events,
     qualification, observations, identity, warn: (/** @type {string} */ warning) => { carried.push(warning); } };
   if (harness === 'claude-code') artifact = (await import('../install/claude-code.js')).planClaudeCode({ ...plan, withAsk, installedVersion });
-  else if (harness === 'codex') artifact = (await import('../install/codex.js')).planCodex(plan);
-  else { const dir = f['--config-dir'], read = (/** @type {string} */ name) => { const path = join(dir, name); return existsSync(path) ? readFileSync(path, 'utf8') : null; }; artifact = (await import('../install/opencode.js')).planOpenCode({ configDir: dir, json: read('opencode.json'), jsonc: read('opencode.jsonc'), relayPlugin: fileURLToPath(new URL('../../integrations/opencode/plugin.js', import.meta.url)), subscribers }); }
+  else artifact = (await import('../install/codex.js')).planCodex(plan);
   if (f['--apply']) {
     (await import('../install/atomic.js')).applyArtifact(f['--artifact'], artifact);
     // Each target the cutover changed, with its retained artifact and the recovery command a
     // drift alarm points to (relay keeps no other install record).
-    if (store && storeFile && artifact.changes.length) {
+    if (artifact.changes.length) {
       const { recoveryCommand } = await import('../install/pair.js'), path = resolve(f['--artifact']), at = new Date().toISOString();
       const cutovers = artifact.changes.map((change) => ({ target: change.path, artifact: path, at,
         recoveryCommand: recoveryCommand({ harness, before: change.before, nodeBin, relayBin, artifact: path }) }));
@@ -114,10 +108,8 @@ export async function install(f, {mode, silent, out, err}, env, {
     }
   }
   // After the apply, so a failure still leaves one error envelope alone on stderr.
-  if (harness !== 'opencode') {
-    const { versionWarnings } = await import('../install/hooks.js');
-    await err([...carried, ...versionWarnings({ nodeBin, relayBin })].map((w) => `relay: warning: ${w}\n`).join(''));
-  }
+  const { versionWarnings } = await import('../install/hooks.js');
+  await err([...carried, ...versionWarnings({ nodeBin, relayBin })].map((w) => `relay: warning: ${w}\n`).join(''));
   if (!silent) {
     if (mode === 'json') await out(`${JSON.stringify(artifact)}\n`);
     else await out(`harness=${artifact.harness} changes=${artifact.changes.length}\n`);

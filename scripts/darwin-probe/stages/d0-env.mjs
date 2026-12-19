@@ -32,7 +32,7 @@ export async function run(ctx) {
     arch: await v('uname', ['-m']),
     versions: { node: `v${node}`, npm: await v('npm', ['--version']), git: await v('git', ['--version']), python3 },
     clt, tz: process.env.TZ ?? null, zone, columns_exported: ctx.ambient?.columns_exported ?? process.env.COLUMNS !== undefined,
-    harnesses: { claude: await harness('claude'), codex: await harness('codex'), opencode: await harness('opencode') },
+    harnesses: { claude: await harness('claude'), codex: await harness('codex') },
     hosts: { start: await hosts(ctx), end: null },
     prerequisites: { macos: ctx.platform === 'darwin', node22: +node.split('.')[0] >= 22, clt: ctx.platform !== 'darwin' || clt !== null, python311: pythonAtLeast(python3, [3, 11]) },
   };

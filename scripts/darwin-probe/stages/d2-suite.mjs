@@ -12,7 +12,7 @@ const PROBE_TEST = /^scripts\/darwin-probe\//;
 export function suiteFiles(clone) {
   const list = (dir, suffix) => readdirSync(join(clone, dir)).filter((f) => f.endsWith(suffix)).sort();
   const tests = readdirSync(join(clone, 'tests'), { recursive: true }).filter((f) => f.endsWith('.test.js')).sort();
-  const files = [...tests.filter((f) => !PROBE_TEST.test(f)).map((f) => `tests/${f}`), ...['forward', 'opencode', 'pi'].flatMap((dir) => list(`integrations/${dir}`, '.test.mjs').map((f) => `integrations/${dir}/${f}`))];
+  const files = [...tests.filter((f) => !PROBE_TEST.test(f)).map((f) => `tests/${f}`), ...['forward', 'pi'].flatMap((dir) => list(`integrations/${dir}`, '.test.mjs').map((f) => `integrations/${dir}/${f}`))];
   return { files, excluded: tests.filter((f) => PROBE_TEST.test(f)).length };
 }
 export async function run(ctx) {

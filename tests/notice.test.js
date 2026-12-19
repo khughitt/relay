@@ -22,7 +22,7 @@ const strip = (s) => Object.fromEntries(Object.entries(s).filter(([, v]) => v !=
 const absent = async (path) => access(path).then(() => false, () => true);
 async function hook(p, { harness = 'claude-code', nativeEvent = 'SessionStart', body, deps = {} } = {}) {
   const payload = body ?? (harness === 'agy' ? JSON.stringify({ conversationId: 'c1', workspacePaths: [CWD] }) : JSON.stringify({ session_id: 'sess', cwd: CWD, prompt: 'PRIVATE_PROMPT' }));
-  return dispatchHook({ harness, nativeEvent, input: Readable.from([Buffer.from(payload)]), outerMs: 60000 }, { paths: p, env, applyOptions: local, ...deps });
+  return dispatchHook({ subscribersPath: p.subscribersPath, harness, nativeEvent, input: Readable.from([Buffer.from(payload)]), outerMs: 60000 }, { paths: p, env, applyOptions: local, ...deps });
 }
 
 test('notice replies are exactly {} or one nonempty context; anything else is refused', () => {

@@ -7,7 +7,7 @@ const mutate = (f) => { const r = structuredClone(passingResults()); f(r); retur
 test('a complete passing Darwin run passes the release', () => {
   const v = judge(passingResults());
   assert.equal(v.release, 'pass');
-  assert.equal(v.cutover.opencode, 'absent');
+  assert.equal(mutate(r => { delete r.stages.D1.observations.subpaths.pi; }).checks.D1.verdict, 'fail');
 });
 test('a Linux smoke run never reports a release pass', () => {
   assert.equal(judge(passingResults({ platform: 'linux' })).release, 'smoke');
@@ -57,7 +57,7 @@ test('cutover evidence never changes the release', () => {
 });
 test('no check or cutover verdict needs a live guard run', () => {
   const v = judge(passingResults());
-  assert.deepEqual(Object.keys(v.cutover), ['opencode', 'launchd-path']);
+  assert.deepEqual(Object.keys(v.cutover), ['launchd-path']);
   assert.deepEqual(Object.keys(v.checks), ['D0', 'D1', 'D2', 'D3', 'D4', 'D5', 'D6', 'D8', 'ISO']);
 });
 test('findings are reported: host drift, unset HostName, zombie, comm kind', () => {
@@ -89,17 +89,6 @@ test('verdicts never carry stage text', () => {
   const text = JSON.stringify(v);
   assert.equal(text.includes('/Users/alice'), false); assert.equal(text.includes('Mac-A'), false);
   assert.equal(v.checks.D5.detail, 'stage error'); assert.equal(v.checks.D6.detail, 'malformed observations');
-});
-test('execution failures are distinct from absent harnesses', () => {
-  assert.equal(mutate((r) => { r.stages.D7b = { id: 'D7b', status: 'error', reason: 'boom', observations: {} }; }).cutover.opencode, 'error');
-});
-test('D7b fails its cutover when the plugin is rejected or the version is not the pinned one', () => {
-  const ran = (o) => mutate((r) => { r.stages.D7b = { id: 'D7b', status: 'ran', observations: { version: '2.0.15', version_match: true, install: { exit: 0 },
-    request: { status: 200, directory_match: true }, plugin_log: 'loaded', appeared: true, agent: { count: 1, scope: 'process', matches_server: true },
-    after: { gone: true, via: 'dispose' }, ...o } }; }).cutover.opencode;
-  assert.equal(ran({}), 'pass');
-  assert.equal(ran({ plugin_log: 'rejected-file', appeared: false, agent: { count: 0 } }), 'fail');
-  assert.equal(ran({ version: '2.1.0', version_match: false }), 'fail');
 });
 test('config changed while D9 sampled live sessions is a finding, not the isolation gate', () => {
   const v = mutate((r) => { r.manifest.isolation.changed_during_d9 = ['.codex/config.toml']; });

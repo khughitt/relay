@@ -26,7 +26,7 @@ test('route disposition is per boundary, never ready, and names Codex gaps (R3, 
   assert.deepEqual(matrix['claude-code'], { disposition: 'route unconfirmed', boundaries: { 'mid-turn': 'route unconfirmed', 'turn-end': 'route unconfirmed' } });
   assert.deepEqual(matrix.codex, { disposition: 'route unconfirmed; blocked wait unsupported; turn-end unsupported',
     boundaries: { 'mid-turn': 'route unconfirmed', 'turn-end': 'unsupported' } });
-  for (const harness of ['opencode', 'agy', 'pi']) {
+  for (const harness of ['agy', 'pi']) {
     assert.deepEqual(matrix[harness], { disposition: 'unsupported', boundaries: { 'mid-turn': 'unsupported', 'turn-end': 'unsupported' } });
   }
   assert.ok(!JSON.stringify(matrix).includes('waiting for boundary'));

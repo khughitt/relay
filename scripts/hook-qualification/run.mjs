@@ -225,13 +225,13 @@ async function runRoute(options) {
   const baselineEvent = { ...manifest, branches: baselineBranches };
   // Work each side runs, from the configurations themselves, and the fixture body each invocation runs.
   const configOf = (/** @type {string} */ file) => JSON.parse(readFileSync(file, 'utf8'));
-  const { loadSubscribersFrom } = await import(pathToFileURL(join(candidate, 'src/subscribers.js')).href);
+  const { loadSubscribers } = await import(pathToFileURL(join(candidate, 'src/index.js')).href);
   const { resolveExecutable } = await import(pathToFileURL(join(candidate, 'src/executable.js')).href);
   /** This host's copy of a frozen candidate config, which the candidate's own loader must accept. @param {string} template */
   const measured = async (template) => {
     const file = join(workConfig, `measured-${basename(template)}`);
     writeFileSync(file, renderCandidate(readFileSync(template, 'utf8'), { work, fixture }), { mode: 0o600 });
-    await loadSubscribersFrom(file);
+    await loadSubscribers({ subscribersPath: file });
     return file;
   };
   const candidateConfig = await measured(candidateTemplate);

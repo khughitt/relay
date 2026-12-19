@@ -99,7 +99,7 @@ test('new command usage errors fail before connecting to a service', async (t) =
   assert.match(runCli(p, ['inbox']).stderr, /list, ask, take, show, answer, defer, withdraw/);
   assert.match(runCli(p, ['ask', '--harness', 'codex', 'PreToolUse']).stderr, /the ask route exists only for claude-code/);
   assert.match(runCli(p, ['ask', '--harness', 'invalid', 'PreToolUse']).stderr,
-    /--harness must be one of claude-code, codex, opencode, got "invalid"/);
+    /--harness must be one of claude-code, codex, got "invalid"/);
 });
 
 test('ask preserves hook passthrough on missing service and malformed input', async (t) => {

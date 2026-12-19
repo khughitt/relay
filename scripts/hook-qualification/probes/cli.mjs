@@ -243,7 +243,9 @@ export async function runProbe({ harness, probe, output, mode = 'interactive', r
     const survivors = scanProcesses((argv) => ownedByRun(argv, { root, programs })).map(({ pid, argv }) => ({ pid, argv: argv.slice(0, 6) }));
     writeFileSync(join(root, 'survivors.json'), `${JSON.stringify(survivors, null, 2)}\n`, { mode: 0o600 });
     // Reap while any survivor still runs, so relay's own recovery reports it; only then end the run's leftovers.
-    const reap = spawnSync(node, [relayBin, 'reap', '--outer-ms', '10000'], { encoding: 'utf8', timeout: 15000,
+    const cleanupFile = join(dirs.cfg, 'reap.json');
+    writeFileSync(cleanupFile, '{"schema":3,"searchPath":[],"subscribers":[]}\n', { mode: 0o600 });
+    const reap = spawnSync(node, [relayBin, 'reap', '--outer-ms', '10000', '--subscribers', cleanupFile], { encoding: 'utf8', timeout: 15000,
       env: { PATH: [dirname(node), '/usr/bin', '/bin'].join(delimiter), HOME: join(root, 'home'), RELAY_STATE_DIR: dirs.state } });
     writeFileSync(join(root, 'reap.json'), `${JSON.stringify({ status: reap.status, stdout: reap.stdout, stderr: reap.stderr }, null, 2)}\n`, { mode: 0o600 });
     // Rescan before signalling, and end only processes that still run the same argv: a recorded pid may

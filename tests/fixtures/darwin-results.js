@@ -8,20 +8,20 @@ export function passingResults({ platform = 'darwin' } = {}) {
     pretool: { ms: 120, exit: 0, stderr: '', allow: true, retained: true },
     sessionend: { ms: 180, exit: 0, stderr: '', ending_absent: true, revision_delta: 1, others_retained: true } });
   return {
-    manifest: { schema: 2, relay_commit: 'a'.repeat(40), opencode_pinned: '2.0.15',
-      allow_linux: platform !== 'darwin', platform, stages: ['D0','D1','D2','D3','D4','D5','D6','D7b','D8','D9'],
+    manifest: { schema: 2, relay_commit: 'a'.repeat(40),
+      allow_linux: platform !== 'darwin', platform, stages: ['D0','D1','D2','D3','D4','D5','D6','D8','D9'],
       isolation: { changed: [] }, redaction: { files: {} } },
     stages: {
       D0: { id: 'D0', status: 'ran', observations: {
         platform, sw_vers: { ProductVersion: '15.6', BuildVersion: '24G84' }, arch: 'arm64',
         versions: { node: 'v24.8.0', npm: '11.6.0', git: 'git version 2.50.1', python3: 'Python 3.13.7' },
         clt: '/Library/Developer/CommandLineTools', tz: null, zone: 'America/New_York', columns_exported: false,
-        harnesses: { claude: { version: '2.1.282 (Claude Code)', path: '/Users/kh/.local/bin/claude', real: '/Users/kh/.local/share/claude/versions/2.1.282' }, codex: null, opencode: null },
+        harnesses: { claude: { version: '2.1.282 (Claude Code)', path: '/Users/kh/.local/bin/claude', real: '/Users/kh/.local/share/claude/versions/2.1.282' }, codex: null },
         hosts: { start: { os: 'Mac-A.local', HostName: null, LocalHostName: 'Mac-A', ComputerName: 'Mac A' },
                  end: { os: 'Mac-A.local', HostName: null, LocalHostName: 'Mac-A', ComputerName: 'Mac A' } },
         prerequisites: { macos: platform === 'darwin', node22: true, clt: true, python311: true } } },
       D1: { id: 'D1', status: 'ran', observations: { install: { exit: 0 }, help: { exit: 0 }, list: { exit: 0, json: { snapshot: null, liveness: {} } },
-        exports: { STATES: true, createProcessOps: true, dispatchHook: true }, subpaths: { opencode: true, handles: true, ancestry: true } } },
+        exports: { STATES: true, createProcessOps: true, dispatchHook: true }, subpaths: { pi: true, handles: true, ancestry: true } } },
       D2: { id: 'D2', status: 'ran', observations: { exit: 0, summary: { tests: 190, pass: 190, fail: 0, skipped: 0, todo: 0 }, failures: [] } },
       D3: { id: 'D3', status: 'ran', observations: {
         independent: { relay: '1790336000', date: '1790336000' },
@@ -45,7 +45,6 @@ export function passingResults({ platform = 'darwin' } = {}) {
       D6: { id: 'D6', status: 'ran', observations: {
         replies: ['claude-code','codex'].flatMap((h) => ['allow','deny','hang'].map((g) => ({ harness: h, guard: g, exit: g === 'allow' ? 0 : 2, stdout: '{}', expected_exit: g === 'allow' ? 0 : 2, expected_stdout: '{}', match: true }))),
         hang: [{ harness: 'claude-code', ms: 2110, budget_ms: 2000, survivors: [] }, { harness: 'codex', ms: 2105, budget_ms: 2000, survivors: [] }] } },
-      D7b: { id: 'D7b', status: 'absent', reason: 'opencode not installed', observations: {} },
       D8: { id: 'D8', status: 'ran', observations: {
         reap: { exit: 0, kept: ['codex:q2','codex:q3'], expected_kept: ['codex:q2','codex:q3'], handles_unchanged: true },
         hook_path: { exit: 0, denied: true, stderr_head: '' } } },

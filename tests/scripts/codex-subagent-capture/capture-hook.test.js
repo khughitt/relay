@@ -42,3 +42,17 @@ test('a switch waits for both the root Stop and its worker tool event',async t=>
     assert.equal(result.status,i===cases.length-1?0:1,result.stderr);
   }
 });
+
+test('capture reaps with the installed file even in an output path with spaces', async t => {
+  const out = await mkdtemp(join(tmpdir(), 'relay capture '));
+  t.after(() => rm(out, { recursive: true, force: true }));
+  const script = await readFile(join(lib, '..', 'run'), 'utf8');
+  const line = script.split('\n').find(line => line.includes('node "$relay" reap'));
+  assert.ok(line);
+  const relay = join(out, 'fixture.cjs');
+  await writeFile(relay, "require('node:fs').writeFileSync(process.env.HOME+'/argv',JSON.stringify(process.argv.slice(2)))");
+  const result = spawnSync('bash', ['-c', line], {env:{HOME:out,PATH:process.env.PATH,out,relay}});
+  assert.equal(result.status, 0);
+  assert.deepEqual(JSON.parse(await readFile(join(out,'argv'),'utf8')),
+    ['reap','--outer-ms','30000','--subscribers',join(out,'relay-config','subscribers.json')]);
+});

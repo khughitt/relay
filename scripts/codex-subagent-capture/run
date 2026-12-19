@@ -170,7 +170,7 @@ else
   child=
 fi
 if [[ -n $relay ]]; then
-  RELAY_STATE_DIR="$out/relay-state" node "$relay" reap --outer-ms 30000 >/dev/null || status=$?
+  RELAY_STATE_DIR="$out/relay-state" node "$relay" reap --outer-ms 30000 --subscribers "$out/relay-config/subscribers.json" >/dev/null || status=$?
   if [[ -r $out/relay-state/agents.json ]]; then cp "$out/relay-state/agents.json" "$out/final-agents.json"
   else echo null >"$out/final-agents.json"; fi
 fi

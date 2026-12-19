@@ -157,8 +157,8 @@ test('install --with ask refuses missing Claude, mismatched version and insuffic
 
 test('install --with is restricted to ask on claude-code', async (t) => {
   const s = await askInstall(t);
-  for (const harness of ['codex', 'opencode']) {
-    const args = [...s.args]; args[args.indexOf('--harness') + 1] = harness;
+  {
+    const args = [...s.args]; args[args.indexOf('--harness') + 1] = 'codex';
     const r = s.run(args);
     assert.equal(r.status, 2, r.stderr);
     assert.match(r.stderr, /--with ask.*claude-code/);
@@ -236,7 +236,8 @@ test('install refuses a --node that is not an absolute path to an executable fil
     } finally { await chmod(sealed, 0o700); }
   }
   const opencode = await install(['install', '--harness', 'opencode', '--subscribers', s.file, '--config-dir', s.dir, '--node', node]);
-  assert.equal(opencode.code, 2); assert.match(opencode.err, /--node exists only for claude-code and codex/);
+  assert.equal(opencode.code, 2);
+  assert.equal((await install(['install', '--harness', 'codex', '--subscribers', s.file, '--config-dir', s.dir])).code, 2);
 });
 
 test('install warns when the node it writes lives in one version\'s directory, and still plans', async (t) => {

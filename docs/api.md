@@ -9,8 +9,7 @@ Runtime floor: Node >=22, ES modules, Node built-ins. No install lifecycle scrip
 Package `"relay"` exports (`package.json`):
 
 - `.` (`./src/index.js`): named root exports documented below.
-- `./opencode` (`./integrations/opencode/plugin.js`): the async OpenCode plugin function (`Relay`).
-- `./pi` (`./integrations/pi/index.js`): the pi extension factory, as the default export.
+- `./pi` (`./integrations/pi/index.js`): named export `bind(pi, { bin, subscribersPath, node? })` for a host wrapper.
 - `./fixtures/handles.json` (`./tests/fixtures/handles.json`): portable process-handle schema fixtures.
 - `./fixtures/ancestry.json` (`./tests/fixtures/ancestry.json`): portable process-ancestry fixtures.
 - `./fixtures/whoami.json` (`./tests/fixtures/whoami.json`): portable calling-session conformance cases.
@@ -29,13 +28,13 @@ Companion reference documents:
 Type notation documents JavaScript values; no TypeScript toolchain is required at runtime.
 
 ```ts
+type ActiveHarness = 'claude-code' | 'codex' | 'agy' | 'pi';
 type Diagnostic = { code: string; message: string; agentId?: string };
 type Liveness = { status: 'alive' | 'dead' | 'unknown'; reason: string };
 type ClockOptions = { deadline?: number; clock?: () => number };
 // deadline is absolute performance.now() time, never Unix milliseconds.
 type Paths = {
   stateDir: string; agentsPath: string; lockPath: string; reclaimPath: string;
-  configDir: string; subscribersPath: string;
 };
 type ProcessRow = {
   pid: number; ppid: number; comm: string;
@@ -115,12 +114,12 @@ reapRegistry(options?: ReadOptions): Promise<MutationResult>;
 CONTEXT_LIMIT: 10000;
 parseReply(output: string, options?: { limit?: number }): Reply;
 validateSubscribers(value: unknown): SubscriberConfig;
-loadSubscribers(paths: Paths): Promise<SubscriberConfig>;
+loadSubscribers(request: { subscribersPath: string; [key: string]: unknown }): Promise<SubscriberConfig>;
 matchSubscribers(config: SubscriberConfig, event: HookEvent): Subscriber[];
 budgetFor(options: { harness?: Harness; nativeEvent?: string; outerMs?: number }): Budget;
 checkBudget(config: SubscriberConfig, budget: Budget, scope: { harness?: Harness; kind: string; nativeEvent?: string }): Subscriber[];
-dispatchHook(request: { harness: Harness; nativeEvent: string; input: NodeJS.ReadableStream; outerMs?: number }, deps?): Promise<HookResult>;
-reconcile(request?: { outerMs?: number }, deps?): Promise<{ result: MutationResult; diagnostics: string[] }>;
+dispatchHook(request: { subscribersPath: string; harness: ActiveHarness; nativeEvent: string; input: NodeJS.ReadableStream; outerMs?: number }, deps?): Promise<HookResult>;
+reconcile(request: { subscribersPath: string; outerMs?: number }, deps?): Promise<{ result: MutationResult; diagnostics: string[] }>;
 
 // R3 named root exports (src/index.js):
 withLock<T>(lockPath: string, fn: (assertHeld: () => Promise<void>) => T | Promise<T>, options?: ClockOptions & {
@@ -178,6 +177,12 @@ An injected `readRegistry` owns its own read options.
 
 ### Subscriber commands
 
+`hook`, `reap` and `install` require `--subscribers FILE`. Update flagless calls and reinstall hooks before switching releases. Use a separate file for the new release and keep the prior pair for rollback. For deliberate registry-only operation use `{"schema":3,"searchPath":[],"subscribers":[]}`. Active producers are Claude Code, Codex, agy and pi. Remove OpenCode selectors from new files. A wildcard selects active producers only. Process identity, stored rows and interaction messages retain their own vocabulary.
+
+`loadSubscribers` requires a plain object with its own absolute, NUL-free `subscribersPath`. It ignores extra keys, including `configDir`. It checks the actual parent and file with `lstat` for current ownership, directory mode 0700 and regular file mode 0600. Missing, unreadable, symlinked or malformed inputs reject the promise with `INVALID_CONFIG`. `paths(env)` selects only registry state and ignores `XDG_CONFIG_HOME`.
+
+`dispatchHook` validates the same path before invoking any loader. A known event uses its native failure reply. Invalid CLI syntax exits 2 before dispatch, with the bounded retry escape preserved for recognizable Stop calls. `reconcile` uses injected paths or resolves state from the injected environment, with a default outer limit of 30000 ms. Invalid requests and file failures prevent pruning and observer delivery. Bounded child recovery still runs and attaches diagnostics to `error.recovery`. Direct `reapRegistry` remains independent of subscribers.
+
 A subscriber's `argv[0]` is a command basename, found only in the directories the subscriber file's `searchPath` lists ([adapters.md](adapters.md#subscriber-configuration)). Nothing in the lookup reads `PATH`, the event cwd or the invoking cwd, so the same file selects the same command from every working directory (`src/executable.js`).
 
 Relay tries `<directory>/<argv[0]>` for each entry in order. An absent candidate (a missing directory included) advances the search. A candidate that is present but is not an executable regular file, or that cannot be inspected, is `EXECUTABLE_UNUSABLE` and ends it, even when a later entry holds a good copy. Exhausting the list is `EXECUTABLE_NOT_FOUND`, and each filesystem step is bounded by the dispatch's work deadline (`DEADLINE_EXCEEDED`). A directory or a candidate may be a symlink, whatever it leads to. Relay executes the candidate's absolute path with the remaining arguments literally, in the event cwd, with the hook environment except `PATH`, which is the list joined with `:`, whether or not the hook process had a `PATH`. An `#!/usr/bin/env node` script and a helper a subscriber runs by name are therefore found where relay itself looks, so the host lists the interpreters' and helpers' directories too. Failure diagnostics name the subscriber, event, candidate and resolved real path, never argv or input.
@@ -188,7 +193,6 @@ What the list does not do:
 - Relay checks the shape of the entries, not their ownership, mode or contents. A listed directory that does not exist on a host is passed over.
 - An edit to the list changes the subscriber file's digest, so the routes need requalifying, as after any edit of that file.
 - Other variables that steer an interpreter or loader (`NODE_OPTIONS`, `PYTHONPATH`, `BASH_ENV`, `LD_PRELOAD`) are inherited.
-- The routes that name no file (`relay reap`, `relay hook` without `--subscribers`, and so OpenCode) find it through `XDG_CONFIG_HOME` or `HOME`.
 - Relay's own `git` call for registry identity uses the inherited `PATH`. It is not a subscriber and decides no guard's reply.
 
 An event cwd that relay cannot use runs no subscriber; relay never substitutes another directory. A cwd that is missing or not a directory fails each subscriber's spawn (status `spawn-failed`, carried in the role's own diagnostic: `GUARD_FAILED`, `NOTICE_FAILED` or `SUBSCRIBER_FAILED`). Each subscriber then fails under its role's rule: a guard's failure is infrastructure, and a notice contributes nothing, so a notice that would report the unusable directory never reaches the harness. Repository identity for the registry fails the same way (`GIT_ERROR`).
@@ -293,9 +297,9 @@ Registry, hook dispatch, installation, and model commands:
 
 - `relay list`
 - `relay whoami`
-- `relay reap [--outer-ms N]`
-- `relay hook --harness NAME [--outer-ms N] [--subscribers FILE] EVENT` (`NAME` may be `agy` or `pi`; both `install` and `ask` refuse them)
-- `relay install --harness NAME --subscribers FILE (--target FILE | --config-dir DIR) [--qualification FILE --session-mode MODE [--observations FILE]] [--event NAME]... [--evidence FILE] [--retire familiar] [--with ask] [--node PATH] [--apply --artifact FILE]`
+- `relay reap [--outer-ms N] --subscribers FILE`
+- `relay hook --harness NAME [--outer-ms N] --subscribers FILE EVENT` (`NAME` may be `agy` or `pi`; both `install` and `ask` refuse them)
+- `relay install --harness NAME --subscribers FILE --target FILE [--qualification FILE --session-mode MODE [--observations FILE]] [--event NAME]... [--evidence FILE] [--retire familiar] [--with ask] [--node PATH] [--apply --artifact FILE]`
 - `relay pairs --harness claude-code|codex --target FILE`
 - `relay rollback --artifact FILE`
 - `relay model --harness codex|agy` (answers and reasons: [adapters.md](adapters.md#model-resolution); Codex answers carry `source.nearest` and may report `unbound-call`)
@@ -332,7 +336,7 @@ A Claude Code or Codex `install` writes dispatch bindings only for routes its `-
 relay: warning: route (claude-code,UserPromptSubmit,observer,600000) at claude-code 2.1.336 interactive is admitted on carried evidence: selection from 2.1.335 (2026-12-03T11:36:00Z), decode from 2.1.335 (2026-12-03T11:36:00Z), ...; the contract probe has not observed these checks at this version
 ```
 
-A check whose nearest conclusive observation, at the installed version or the closest earlier version that has one, is `drift` refuses the route: `UNQUALIFIED_ROUTE` with `unqualified route (HARNESS,EVENT,ROLE,OUTER_MS): CHECK drifted at VERSION (AT): EVIDENCE`. A route on a fail-closed Stop or SubagentStop (an event with the retry escape), whatever its role, is never admitted on carried retry evidence: it needs `retryFlag` passed and observed at the installed version and mode. `install --apply` appends each target the cutover changed to the store's `cutovers` list, with the absolute artifact path and the frozen recovery command (`PRIOR_NODE PRIOR_RELAY rollback --artifact ARTIFACT`, from the relay pair the target pinned before the cutover, or this installation's own when it pinned none); the contract probe's drift alarm points to that entry. The settings are written before the entry, so a store that cannot be written fails the command after the apply with `CUTOVER_UNRECORDED`, naming the artifact and each target's frozen rollback command: keep that artifact, since nothing else records the cutover. `--event NAME` (repeatable, a binding name such as `SessionStart` or `Notification:idle_prompt`) installs exactly those bindings and leaves every other entry, relay's included, byte-for-byte; without it every default binding is installed and must qualify. The schema-1 `--evidence` record keeps its own domain (capability probes for guard bindings and the ask route) and never qualifies a dispatch route. OpenCode installation is unchanged and takes none of these flags. An install whose settings already pin a prior relay to the same subscriber file refuses with `PAIR_NOT_RETAINED`: each cutover pins a new versioned relay and subscriber file, so the prior pair stays runnable for rollback ([adapters.md](adapters.md#route-qualification)).
+A check whose nearest conclusive observation, at the installed version or the closest earlier version that has one, is `drift` refuses the route: `UNQUALIFIED_ROUTE` with `unqualified route (HARNESS,EVENT,ROLE,OUTER_MS): CHECK drifted at VERSION (AT): EVIDENCE`. A route on a fail-closed Stop or SubagentStop (an event with the retry escape), whatever its role, is never admitted on carried retry evidence: it needs `retryFlag` passed and observed at the installed version and mode. `install --apply` appends each target the cutover changed to the store's `cutovers` list, with the absolute artifact path and the frozen recovery command (`PRIOR_NODE PRIOR_RELAY rollback --artifact ARTIFACT`, from the relay pair the target pinned before the cutover, or this installation's own when it pinned none); the contract probe's drift alarm points to that entry. The settings are written before the entry, so a store that cannot be written fails the command after the apply with `CUTOVER_UNRECORDED`, naming the artifact and each target's frozen rollback command: keep that artifact, since nothing else records the cutover. `--event NAME` (repeatable, a binding name such as `SessionStart` or `Notification:idle_prompt`) installs exactly those bindings and leaves every other entry, relay's included, byte-for-byte; without it every default binding is installed and must qualify. The schema-1 `--evidence` record keeps its own domain (capability probes for guard bindings and the ask route) and never qualifies a dispatch route. An install whose settings already pin a prior relay to the same subscriber file refuses with `PAIR_NOT_RETAINED`: each cutover pins a new versioned relay and subscriber file, so the prior pair stays runnable for rollback ([adapters.md](adapters.md#route-qualification)).
 
 Which routes can qualify today, and what each still lacks, is in [adapters.md](adapters.md#route-status).
 
@@ -503,11 +507,10 @@ message, and treat unknown statuses or schemas as failures.
 | kit hooks | Uses only `nativeSession` on every status, including `failed`, to decide whether this is an agent session; the kit decides the action. |
 | transponder | Needs no identity call: `ask` already supplies `session_id`, looked up through `readSnapshot`. |
 
-The pi extension (`relay/pi`) is not installed by `relay install`: pi loads it from a directory in its agent directory's `extensions/`, such as a link to `integrations/pi` ([adapters.md](adapters.md#pi-translation-rules)). Its hook child has the same bounds as OpenCode's.
+The [pi wrapper](adapters.md#pi-translation-rules) selects its own release and subscriber file. The installer handles Claude Code and Codex only. The OpenCode v1 plugin, package subpath and install route have been removed. Existing rollback artifacts remain readable.
 
-The extracted OpenCode plugin (`relay/opencode`) is installed by `relay install --harness opencode --config-dir DIR`; it has no direct-store bypass or fallback. Its child path is relay's own CLI with `shell: false`, inherited environment, 64 KiB stderr cap, and 5 s lifetime, preserving permission output and awaiting `dispose` last.
 
-Local tarball smoke tests cover package exports, portable JSON fixtures, the sole OpenCode plugin export, the pi extension's default export, the installed CLI, the packaged interaction schema (`schemas/interaction/message.schema.json`), and the shipped operator runbooks ([`inbox-service.md`](runbooks/inbox-service.md) and [`registry-lock-repair.md`](runbooks/registry-lock-repair.md)). Contributor release and probe procedures live in the repository at `docs/runbooks/release.md` and `docs/runbooks/answer-route-probes.md`.
+Local tarball smoke tests cover package exports, portable JSON fixtures, the named pi binding and absence of the retired plugin, the installed CLI, the packaged interaction schema (`schemas/interaction/message.schema.json`), and the shipped operator runbooks ([`inbox-service.md`](runbooks/inbox-service.md) and [`registry-lock-repair.md`](runbooks/registry-lock-repair.md)). Contributor release and probe procedures live in the repository at `docs/runbooks/release.md` and `docs/runbooks/answer-route-probes.md`.
 
 ### Quiet-host holds
 

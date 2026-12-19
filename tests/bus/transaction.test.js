@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
 import { join } from 'node:path';
+import { validateEvent } from '../../src/protocol.js';
 import { normalizeEvent } from '../../src/adapters/index.js';
 import { applyEvent,reapRegistry,readSnapshot,listAgents } from '../../src/bus/transaction.js';
 import { createProcessOps } from '../../src/bus/proc.js';
@@ -73,13 +74,31 @@ test('read/list never prune and explicit reap removes only confirmed dead',async
   const listed=await listAgents({paths:p});assert.deepEqual(Object.values(listed.liveness).map(v=>v.status),['alive','unknown','dead']);assert.equal(await fs.readFile(p.agentsPath,'utf8'),bytes);
   const reaped=await reapRegistry({paths:p});assert.deepEqual(reaped.reaped,['codex:dead']);assert.equal(reaped.snapshot.revision,4);assert.ok(reaped.diagnostics.some(d=>d.agentId==='codex:unknown'));
 });
-test('OpenCode reduction sees latest state after contention',async t=>{
-  const p=await tempState(t),opts=localObservation(p);await applyEvent(event('opencode','init'),opts);
-  let entered,release;const ready=new Promise(r=>{entered=r;});const held=new Promise(r=>{release=r;});
-  const holder=withLock(p.lockPath,async()=>{entered();await held;const s=await readSnapshot({paths:p});s.agents['opencode:test'].state='error';await fs.writeFile(p.agentsPath,JSON.stringify(s));});
-  await ready;const pending=applyEvent(event('opencode','session.idle'),opts);release();await holder;
-  assert.equal((await pending).snapshot.agents['opencode:test'].state,'error');
-  await applyEvent(event('opencode','session.busy'),opts);assert.equal((await applyEvent(event('opencode','session.idle'),opts)).snapshot.agents['opencode:test'].state,'done');
+test('a historical OpenCode event validates but cannot enter a registry transaction', async t => {
+  const paths = await tempState(t);
+  const old = { ...event(), harness: 'opencode', agentId: 'opencode:test', nativeEvent: 'init' };
+  validateEvent(old);
+  await assert.rejects(applyEvent(old, localObservation(paths)), { code: 'UNSUPPORTED_HARNESS' });
+  await assert.rejects(applyEvent({ ...old, agentId: 'wrong' }, { paths }), { code: 'INVALID_SCHEMA' });
+  assert.deepEqual(await fs.readdir(paths.stateDir), []);
+});
+
+test('Claude idle notification sees latest state after contention', async t => {
+  const p = await tempState(t), opts = localObservation(p);
+  await applyEvent(event('claude-code'), opts);
+  const entered = Promise.withResolvers(), held = Promise.withResolvers();
+  const holder = withLock(p.lockPath, async () => {
+    entered.resolve();
+    await held.promise;
+    const s = await readSnapshot({ paths: p });
+    s.agents['claude-code:test'].state = 'error';
+    await fs.writeFile(p.agentsPath, JSON.stringify(s));
+  });
+  await entered.promise;
+  const pending = applyEvent(event('claude-code', 'Notification:idle_prompt'), opts);
+  held.resolve();
+  await holder;
+  assert.equal((await pending).snapshot.agents['claude-code:test'].state, 'error');
 });
 test('committed snapshot remains honestly visible after cleanup failure',async t=>{
   const p=await tempState(t),result=await applyEvent(event(),{...localObservation(p),io:{...fs,unlink:async path=>{

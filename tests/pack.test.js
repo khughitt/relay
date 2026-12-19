@@ -60,7 +60,6 @@ test('package dry run and installed tarball expose only the documented runtime',
   for(const name of [
     'bin/relay.js',
     'src/index.js',
-    'integrations/opencode/plugin.js',
     'integrations/forward/index.js',
     'integrations/pi/index.js',
     'tests/fixtures/handles.json',
@@ -87,7 +86,7 @@ test('package dry run and installed tarball expose only the documented runtime',
     'docs/runbooks/answer-route-probes.md',
     'docs/runbooks/codex-question-reproof.md',
     'docs/runbooks/codex-provenance-qualification.md',
-    'integrations/opencode/window.test.mjs',
+    'integrations/opencode/plugin.js',
     'integrations/pi/binding.test.mjs'
   ])assert.ok(!names.includes(forbidden),`unexpected packaged file: ${forbidden}`);
   for(const name of names)assert.ok(!/\.test\.|lock-worker|^tasks\/|^\.superpowers\/|^docs\/(?:specs|plans|notes|reports)\/|agents\.json|subscribers\.json/.test(name),name);

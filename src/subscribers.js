@@ -161,31 +161,27 @@ export function validateSubscribers(v) {
   return { schema: SCHEMA, searchPath, subscribers };
 }
 
-// One reader for both loaders. The default location may be absent, which means no
-// subscribers; an explicitly named file was written by an installer and must exist.
-/** @param {{configDir: string, subscribersPath: string}} paths @param {{io: typeof fs, required: boolean}} options @returns {Promise<import("./types.js").Subscribers>} */
-async function readSubscribers(paths, { io, required }) {
-  let present;
-  try { present = await checkPrivate(paths.configDir, true, { io }) && await checkPrivate(paths.subscribersPath, false, { io }); }
-  catch (cause) { fail(`subscriber config ${paths.subscribersPath} must be a privately owned 0600 regular file in a 0700 directory`, cause); }
-  if (!present) {
-    if (required) fail(`subscriber config ${paths.subscribersPath} does not exist`);
-    return { schema: SCHEMA, searchPath: [], subscribers: [] };
-  }
-  let value;
-  try { value = JSON.parse(await io.readFile(paths.subscribersPath, 'utf8')); }
-  catch (cause) { fail('cannot read subscriber config JSON', cause); }
-  return validateSubscribers(value);
+// Validate the caller's selection even when dispatch uses an injected loader.
+/** @param {unknown} request @returns {string} */
+export function subscriberFile(request) {
+  if (!object(request) || ![Object.prototype, null].includes(Object.getPrototypeOf(request))
+    || !Object.hasOwn(request, 'subscribersPath')) fail('subscriber config requires subscribersPath');
+  const file = request.subscribersPath;
+  if (typeof file !== 'string' || !isAbsolute(file) || file.includes('\0')) fail('subscriber config path must be absolute and NUL-free');
+  return file;
 }
 
-/** @param {{configDir: string, subscribersPath: string}} paths */
-export const loadSubscribers = (paths, { io = fs } = {}) => readSubscribers(paths, { io, required: false });
-
-// async so that a bad path rejects like every other failure instead of throwing synchronously.
-/** @param {string} file */
-export async function loadSubscribersFrom(file, { io = fs } = {}) {
-  if (typeof file !== 'string' || !isAbsolute(file)) fail('subscriber config path must be absolute');
-  return readSubscribers({ configDir: dirname(file), subscribersPath: file }, { io, required: true });
+/** @param {{subscribersPath: string, [key: string]: unknown}} request @returns {Promise<import("./types.js").Subscribers>} */
+export async function loadSubscribers(request, { io = fs } = {}) {
+  const file = subscriberFile(request);
+  let present;
+  try { present = await checkPrivate(dirname(file), true, { io }) && await checkPrivate(file, false, { io }); }
+  catch (cause) { fail(`subscriber config ${file} must be a privately owned 0600 regular file in a 0700 directory`, cause); }
+  if (!present) fail(`subscriber config ${file} does not exist`);
+  let value;
+  try { value = JSON.parse(await io.readFile(file, 'utf8')); }
+  catch (cause) { fail('cannot read subscriber config JSON', cause); }
+  return validateSubscribers(value);
 }
 
 /** @param {import("./types.js").Subscriber} subscriber @param {string|null} harness */

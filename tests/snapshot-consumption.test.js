@@ -23,7 +23,7 @@ const env = { PATH: process.env.PATH, HOME: CWD };
 const observer = (name, registry, file, over = {}) => ({ name, role: 'observer', registry, kinds: ['after-tool'], harnesses: ['claude-code'], argv: ['node', fixture, 'record', file], timeoutMs: 2000, ...over });
 const post = (n) => JSON.stringify({ session_id: 'sess', cwd: CWD, tool_name: 'Bash', tool_use_id: `t${n}`, tool_input: { command: 'ls' }, duration_ms: n });
 const hook = (p, { nativeEvent = 'PostToolUse', body, deps = {}, outerMs = 20000 } = {}) =>
-  dispatchHook({ harness: 'claude-code', nativeEvent, input: Readable.from([Buffer.from(body)]), outerMs }, { paths: p, env, applyOptions: local, ...deps });
+  dispatchHook({ subscribersPath: p.subscribersPath, harness: 'claude-code', nativeEvent, input: Readable.from([Buffer.from(body)]), outerMs }, { paths: p, env, applyOptions: local, ...deps });
 const exists = (path) => access(path).then(() => true, () => false);
 
 test('a metadata event with only occurrence observers takes no registry lock and delivers every occurrence', async (t) => {
@@ -114,7 +114,7 @@ test('reconcile reaches snapshot observers only; occurrence observers cannot sel
   const p = await tempPaths(t), file = join(CWD, 'reconcile-snap.json');
   assert.throws(() => validateSubscribers(subscriberConfig([{ name: 'c', role: 'observer', registry: 'occurrence', kinds: ['reconcile'], argv: ['true'], timeoutMs: 100 }])), { code: 'INVALID_CONFIG', message: /occurrence/ });
   await writeSubscribers(p, [{ name: 'familiar', role: 'observer', registry: 'snapshot', kinds: ['reconcile'], argv: ['node', fixture, 'record', file], timeoutMs: 1000 }]);
-  await reconcile({}, { paths: p, env });
+  await reconcile({ subscribersPath: p.subscribersPath }, { paths: p, env });
   assert.equal(JSON.parse(await readFile(file, 'utf8')).type, 'reconcile');
 });
 
@@ -126,7 +126,7 @@ test('reconcile finds its observer through the list, without PATH and past a dec
       await writeFile(join(root, name, 'relay-test-observer'), `#!/bin/sh\ncat >/dev/null\n: > ${join(root, `${name}-ran`)}\n`, { mode: 0o755 });
     }
     await writeSubscribers(p, [{ name: 'o', role: 'observer', registry: 'snapshot', kinds: ['reconcile'], argv: ['relay-test-observer'], timeoutMs: 1000 }], { searchPath: [join(root, 'listed'), ...TEST_SEARCH_PATH] });
-    const { diagnostics } = await reconcile({}, { paths: p, env: { HOME: CWD, ...(onPath === undefined ? {} : { PATH: `${join(root, onPath)}:/usr/bin:/bin` }) } });
+    const { diagnostics } = await reconcile({ subscribersPath: p.subscribersPath }, { paths: p, env: { HOME: CWD, ...(onPath === undefined ? {} : { PATH: `${join(root, onPath)}:/usr/bin:/bin` }) } });
     assert.deepEqual(diagnostics, []);
     assert.equal(await exists(join(root, 'listed-ran')), true);
     assert.equal(await exists(join(root, 'decoy-ran')), false);

@@ -312,10 +312,10 @@ test('relay reap runs recovery after reconciliation, even when reconciliation fa
   await writeSubscribers(p, []);
   await write(dir, { phase: 'idle', supervisor: await deadHandle(dir), parent: await deadHandle(dir), child: null, pgid: null });
   await writeFile(join(dir, `${randomUUID()}.json`), 'garbage');
-  const { diagnostics } = await reconcile({}, { paths: p });
+  const { diagnostics } = await reconcile({ subscribersPath: p.subscribersPath }, { paths: p });
   assert.match(diagnostics.join('\n'), /CLEANUP_INCIDENT: .*malformed/);
   assert.equal((await records(dir)).length, 1);
-  await assert.rejects(reconcile({}, { paths: p, reap: async () => { throw relayError('IO_ERROR', 'reap failed'); } }),
+  await assert.rejects(reconcile({ subscribersPath: p.subscribersPath }, { paths: p, reap: async () => { throw relayError('IO_ERROR', 'reap failed'); } }),
     (error) => error.code === 'IO_ERROR' && error.recovery.some((line) => /CLEANUP_INCIDENT/.test(line)));
 });
 
@@ -331,7 +331,7 @@ const counted = () => {
     return { ...real, runChild: (...args) => { calls.runs++; return real.runChild(...args); } };
   } };
 };
-const hook = (p, deps) => dispatchHook({ harness: 'claude-code', nativeEvent: 'PreToolUse', input: Readable.from([payload]), outerMs: 20000 },
+const hook = (p, deps) => dispatchHook({ subscribersPath: p.subscribersPath, harness: 'claude-code', nativeEvent: 'PreToolUse', input: Readable.from([payload]), outerMs: 20000 },
   { paths: p, env: env(), applyOptions: { resolveSessionPid: () => process.pid, gitContext: async () => ({ remote: null, repoRoot: null }) }, ...deps });
 
 test('a dispatch starts one supervisor for three subscribers and none for no subscriber', async (t) => {

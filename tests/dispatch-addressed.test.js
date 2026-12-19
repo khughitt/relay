@@ -469,11 +469,11 @@ test('fast path never gates the Stop guard', async (t) => {
 // A mid-turn presenter row as Task 8's allowlist will admit it, injected past today's Stop-only validation.
 async function midTurnConfig(p, mandatory) {
   await writeSubscribers(p, [...mandatory, addressedStop], { searchPath: [p.stateDir, ...TEST_SEARCH_PATH] });
-  const { loadSubscribersFrom } = await import('../src/subscribers.js');
-  const loaded = await loadSubscribersFrom(p.subscribersPath ?? join(p.stateDir, 'subscribers.json'));
+  const { loadSubscribers } = await import('../src/subscribers.js');
+  const loaded = await loadSubscribers({ subscribersPath: p.subscribersPath });
   const config = { ...loaded, subscribers: loaded.subscribers.map((s) => s.purpose !== 'addressed-delivery' ? s
     : { ...s, kinds: ['before-tool'], nativeEvents: ['PreToolUse'], argv: ['relay', 'addressed', 'context'], privateFields: [] }) };
-  return { loadConfig: async () => config, loadConfigFrom: async () => config };
+  return { loadConfig: async () => config };
 }
 
 test('an empty mid-turn lookup spawns no presenter; a positive one does; the mandatory guard is unaffected', async (t) => {

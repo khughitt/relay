@@ -1,6 +1,6 @@
 // @ts-check
 import { isAbsolute } from 'node:path';
-import { isHarnessName } from './harnesses.js';
+import { isIdentityHarness } from './harnesses.js';
 export const STATES = Object.freeze(['idle', 'working', 'needs-input', 'needs-approval', 'done', 'error']);
 export const KINDS = Object.freeze(['session-start', 'prompt', 'before-tool', 'activity', 'idle', 'needs-input', 'needs-approval', 'turn-end', 'turn-error', 'session-end']);
 /** @param {string|number|undefined} code @param {string} message @param {unknown} [cause] */
@@ -39,7 +39,7 @@ export function validateHandle(v) {
 }
 /** @param {Record<string, any>} v @param {string} id */
 function identity(v, id) {
-  if (!isHarnessName(v.harness) || !text(v.sessionId) || id !== `${v.harness}:${v.sessionId}`
+  if (!isIdentityHarness(v.harness) || !text(v.sessionId) || id !== `${v.harness}:${v.sessionId}`
       || !absolute(v.cwd)) fail('invalid agent identity');
 }
 // A Codex worker names its root session's agent id; nothing else carries a root.

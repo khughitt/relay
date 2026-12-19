@@ -60,7 +60,7 @@ export async function build({ relay, out }) {
       const clone = cloneBundle(join(top, 'relay.bundle'), join(root, 'relay'), relayCommit, root);
       writeFileSync(join(top, 'expected/d6.json'), JSON.stringify(await replay({ root, env: isolatedEnv(root), t, clone }), null, 2));
     } finally { await t.killAll(); rmSync(root, { recursive: true, force: true }); }
-    const manifest = { schema: 1, relay_commit: relayCommit, tarball, dependency_tarballs: dependencyTarballs, opencode_pinned: '2.0.15', created: new Date().toISOString(),
+    const manifest = { schema: 1, relay_commit: relayCommit, tarball, dependency_tarballs: dependencyTarballs, created: new Date().toISOString(),
       files: Object.fromEntries(files(top).map((p) => [relative(top, p), createHash('sha256').update(readFileSync(p)).digest('hex')])) };
     writeFileSync(join(top, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
     mkdirSync(out, { recursive: true });

@@ -53,19 +53,12 @@ export function validateCapabilities({ harness, subscribers, bindings, evidence 
   const adapter = adapterFor(harness);
   if (!Array.isArray(bindings)) throw relayError('INVALID_CONFIG', 'installer bindings must be an array');
   if (evidence !== null && evidence.harness !== harness) fail('evidence harness does not match install harness');
-  if (harness === 'opencode' && subscribers.subscribers.some(subscriber => subscriber.role === 'guard'
-    && (subscriber.harnesses === null || subscriber.harnesses.includes('opencode')))) {
-    throw relayError('UNSUPPORTED_BINDING', 'OpenCode is observation-only');
-  }
   for (const binding of bindings) {
     if (!object(binding) || typeof binding.event !== 'string' || !Number.isInteger(binding.outerMs)
       || binding.outerMs < 1000 || binding.outerMs % 1000 !== 0) throw relayError('INVALID_CONFIG', 'invalid installer binding');
     const { kind } = hookEventOf(adapter, binding.event);
     const budget = budgetFor({ harness, nativeEvent: binding.event, outerMs: binding.outerMs });
     const matching = checkBudget(subscribers, budget, { harness, kind, nativeEvent: binding.event });
-    if (harness === 'opencode' && matching.some(subscriber => subscriber.role === 'guard')) {
-      throw relayError('UNSUPPORTED_BINDING', 'OpenCode is observation-only');
-    }
     const replies = requiredReplies(adapter, binding.event, matching);
     for (const reply of replies) {
       const found = evidence?.probes.some(probe => probe.event === binding.event && probe.reply === reply

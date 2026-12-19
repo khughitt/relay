@@ -39,3 +39,10 @@ test('root notice reply parser and context combiner are the ones dispatch uses',
   assert.deepEqual(relay.combineContext(['g'], ['n'.repeat(relay.CONTEXT_LIMIT - 2), 'dropped']).dropped, [1]);
   assert.throws(() => relay.combineContext(['g'.repeat(relay.CONTEXT_LIMIT + 1)], []), { code: 'UNSUPPORTED_REPLY' });
 });
+
+test('OpenCode has neither an importable plugin nor event adapters', async () => {
+  for (const name of ['adapterFor', 'normalizeEvent', 'normalizeHookEvent']) {
+    assert.throws(() => relay[name]('opencode', 'init', '{}', { invokingCwd: '/repo' }), { code: 'UNSUPPORTED_HARNESS' }, name);
+  }
+  await assert.rejects(import('relay/opencode'), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' });
+});

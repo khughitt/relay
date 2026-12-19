@@ -43,7 +43,7 @@ export async function list(rest, {mode, silent, out, width, color}, readList) {
   return 0;
 }
 
-/** @param {{outerMs?: number}} request @param {import("./output.js").CliOutput} output
+/** @param {{outerMs?: number, subscribersPath: string}} request @param {import("./output.js").CliOutput} output
  * @param {typeof import('../dispatch.js').reconcile} reconcile */
 export async function reap(request, {mode, silent, out, err}, reconcile) {
   let reaped;

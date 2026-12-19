@@ -2,7 +2,7 @@
 
 Type: data model, protocol; document types 1.
 
-`relay` normalizes native hook payloads from Claude Code, Codex, OpenCode, `agy`, and pi into a schema-1 transient `Event` for the registry and a schema-2 `HookEvent` for subscribers, resolves the owning session process handle from the OS process tree, dispatches guards and observers within a bounded budget (`relay hook`), and resolves verified Codex and agy call models and effort from harness records (`relay model --harness codex|agy`). See [api.md](api.md) for package exports and [registry.md](registry.md) for `$STATE/agents.json` publication rules.
+`relay` normalizes native hook payloads from Claude Code, Codex, `agy`, and pi into a schema-1 transient `Event` for the registry and a schema-2 `HookEvent` for subscribers, resolves the owning session process handle from the OS process tree, dispatches guards and observers within a bounded budget (`relay hook`), and resolves verified Codex and agy call models and effort from harness records (`relay model --harness codex|agy`). See [api.md](api.md) for package exports and [registry.md](registry.md) for `$STATE/agents.json` publication rules.
 
 ## Transient event contract
 
@@ -67,7 +67,6 @@ type ReconcileEnvelope = { schema: 2; type: 'reconcile'; subscriber: string; reg
 | `SubagentStart` / `SubagentStop` | Codex | `child-start` / `child-stop` | the existing worker `session-start` / `turn-end` projection |
 | `PostModelSwitch` | Claude | `model-change` | none |
 | `PreCompact` / `PostCompact` | Claude | `compact-start` / `compact-end` | none |
-| OpenCode events | OpenCode | the registry kind above | the registry mapping above |
 | pi events | pi | the registry kind above | the registry mapping above |
 
 `agy` `PreInvocation` has no decoder until a native field fixture exists, and other Codex or `agy` equivalents have none until native evidence names their fields. Each adapter's `hookEvents` table holds this mapping; `events`, `stateForEvent` and `validateEvent` keep their registry meaning.
@@ -116,7 +115,7 @@ Process inspection (`src/bus/proc.js` and `src/adapters/ancestry.js`) separates 
 
 - `recordOf(pid)` returns `null` only for confirmed process absence and throws coded errors (`PROCESS_UNREADABLE`, `PROCESS_UNAVAILABLE`) for unreadable or malformed evidence.
 - `ancestors(pid)` reads a fresh nearest-first chain including `pid` at index `0`, stopping before PID `1`, on process absence, or with a cycle error. Darwin takes one fresh `ps` table per walk; target probes read only the requested PID.
-- `resolveSessionPid` takes the nearest ancestor after index `0` that is a process of the harness (`codex`, `opencode`, `agy`, `pi` or its RPC entry point `pi-rpc`, or for Claude Code `comm === 'claude'` or a version-shaped `comm` whose executable ends in `/claude/versions/<comm>`), with no terminal requirement. It returns `null` when there is none or when the nearest Claude Code process has `argv[1]` equal to `'daemon'` or `'bg-pty-host'`.
+- `resolveSessionPid` takes the nearest ancestor after index `0` that is a process of the harness (`codex`, `agy`, `pi` or its RPC entry point `pi-rpc`, or for Claude Code `comm === 'claude'` or a version-shaped `comm` whose executable ends in `/claude/versions/<comm>`), with no terminal requirement. It returns `null` when there is none or when the nearest Claude Code process has `argv[1]` equal to `'daemon'` or `'bg-pty-host'`.
 - `resolveTerminalPid` takes the nearest ancestor after index `0` that owns a terminal (`tty !== null`) and whose `comm` is the harness name (`pi-rpc` too for pi); for Claude Code, a version-binary process that owns a terminal also qualifies unless its parent has `argv[1]` equal to `'daemon'` or `'bg-pty-host'` (a background session whose terminal belongs to its host).
 - `executableOf` is read only for a version-shaped `comm`, and `argvOf` only for the nearest Claude Code process and, in the terminal walk, the parent of a version-binary process that owns a terminal; an unreadable one throws `PROCESS_UNREADABLE`.
 - A hook PID or shell session ID is never substituted for a missing harness process. The shared cross-harness ancestry test corpus is exported at `relay/fixtures/ancestry.json`.
@@ -150,12 +149,6 @@ consumer rules, failure stdout and Darwin's decoded-environment qualification.
 | Claude, Codex, agy | `Stop` | `turn-end` | `done` | yes (agy: `{"decision":"continue","reason"}` on exit 0) | no |
 | Codex | `SubagentStop` | `turn-end` | `done` | yes | no |
 | Claude, Codex | `SessionEnd` | `session-end` | remove | no | no |
-| OpenCode | `init` | `session-start` | `idle` | no | no |
-| OpenCode | `session.busy` | `activity` | `working` | no | no |
-| OpenCode | `permission.pending` | `needs-approval` | `needs-approval` | no | no |
-| OpenCode | `session.error` | `turn-error` | `error` | no | no |
-| OpenCode | `session.idle` | `idle` | reduce against prior | no | no |
-| OpenCode | `dispose` | `session-end` | remove | no | no |
 | pi | `session_start` | `session-start` | `idle` | no | no |
 | pi | `agent_start` | `activity` | `working` | no | no |
 | pi | `agent_settled` | `turn-end` | `done` | no | no |
@@ -171,7 +164,9 @@ Unlisted events fail with `UNSUPPORTED_EVENT`; `kind` and `level` derive from ea
 
 ### pi translation rules
 
-pi has no hook commands. Its extension (`integrations/pi`, package subpath `relay/pi`) runs inside pi and starts `relay hook --harness pi EVENT` for each event below, one at a time and in order, with `{"session_id", "cwd"}` as input. It observes only: it returns nothing to pi, writes no output, and appends a failed hook's code to `$STATE/pi-extension.log`. A hook has the same fixed 5 s lifetime as OpenCode's.
+A host extension imports the named `bind` function from `relay/pi` and calls it from its default export. It supplies the absolute entry and subscriber paths. An optional absolute Node path pins the interpreter too. Direct execution of `bin/relay.js` uses `#!/usr/bin/env node` and therefore depends on `PATH`.
+
+In `pi` and `pi-rpc`, `bind` validates and captures the paths before registering callbacks. Invalid options throw `INVALID_CONFIG` synchronously. SDK hosts skip registration. Each event runs `relay hook --harness pi --subscribers FILE EVENT` without a shell, in order, with `session_id` and `cwd` as JSON input. The child reads the file on each event. A hook has a five-second limit. The extension returns nothing to pi and logs failures once to `$STATE/pi-extension.log`.
 
 `sessionId` is pi's session id (`agentId: "pi:<session id>"`), which pi also gives its shell tool as `PI_SESSION_ID`. pi 1.1.0 was probed interactively on Linux, with an event log beside the registry (2026-11-25):
 
@@ -378,7 +373,7 @@ relay keeps Node `>=22`. Only the agy path dynamically imports `node:sqlite`; Co
 
 ### Subscriber configuration
 
-`$XDG_CONFIG_HOME/relay/subscribers.json` (mode `0700` dir, `0600` file, owned by the current user; an absent default file means no subscribers, while an absent `--subscribers FILE` argument is `INVALID_CONFIG`). The schema is 3; a schema-1 or schema-2 file is `INVALID_CONFIG` (migration: [api.md](api.md#public-interfaces)).
+Supply `--subscribers FILE` with an absolute path to a schema-3 file. Relay checks both the caller-owned 0700 parent directory and the caller-owned 0600 regular file. Symlinks, missing files, old schemas and retired selectors fail with `INVALID_CONFIG`. See [migration](api.md#subscriber-commands).
 
 ```json
 {
@@ -486,7 +481,7 @@ other harnesses report `unsupported`. The remaining gaps and their owners:
 
 ### Budget
 
-`relay hook --harness NAME [--outer-ms H] [--subscribers FILE] EVENT` derives one budget profile from effective `H` (clamped at 60 s, rejecting `H < 500`, `H > 3000` on Codex `SessionEnd`, and `H > 60000` on Claude Code `SessionEnd`):
+`relay hook --harness NAME [--outer-ms H] --subscribers FILE EVENT` derives one budget profile from effective `H` (clamped at 60 s, rejecting `H < 500`, `H > 3000` on Codex `SessionEnd`, and `H > 60000` on Claude Code `SessionEnd`):
 
 | Component | Rule | `H=1000` | `H=1500` | `H=30000` | `H>=60000` |
 | --- | --- | --- | --- | --- | --- |
@@ -497,7 +492,7 @@ other harnesses report `unsupported`. The remaining gaps and their owners:
 | `total` (relay deadline) | `H - margin` | 900 | 1350 | 27000 | 55000 |
 | `subscribers` (sum of matching timeouts) | `total - input - registry - reserve` | 267 | 400 | 11000 | 37000 |
 
-A dispatch admitting any subscriber needs `250` (supervisor startup) `+ Σ (timeoutMs + 500)` (each subscriber's cleanup reserve) to fit `subscribers`, ignoring tool filters; a dispatch admitting none reserves nothing. At run time an observer starts only with its timeout and cleanup reserve still left, plus startup if it would be the first subscriber; otherwise it is `SUBSCRIBER_SKIPPED`, never deferred. Consequences at native caps: Claude Code `SessionEnd` at its 1.5 s default admits no subscriber, Codex `SessionEnd` at its 3 s maximum admits one observer of up to 50 ms, and OpenCode and pi at their fixed 5 s lifetime one of up to 584 ms; their registry-only bindings still publish.
+A dispatch admitting any subscriber needs `250` (supervisor startup) `+ Σ (timeoutMs + 500)` (each subscriber's cleanup reserve) to fit `subscribers`, ignoring tool filters; a dispatch admitting none reserves nothing. At run time an observer starts only with its timeout and cleanup reserve still left, plus startup if it would be the first subscriber; otherwise it is `SUBSCRIBER_SKIPPED`, never deferred. Consequences at native caps: Claude Code `SessionEnd` at its 1.5 s default admits no subscriber, Codex `SessionEnd` at its 3 s maximum admits one observer of up to 50 ms, and pi at its fixed 5 s lifetime one of up to 584 ms; their registry-only bindings still publish.
 
 The installer includes addressed delivery in its normal composition budget.
 At dispatch, optional delivery uses remaining budget only. It reserves the
@@ -795,7 +790,7 @@ that same binding is qualified.
 | --- | --- |
 | `0` | An `allow` reply (with or without `context`, including context returned when publication failed), an `INPUT_TOO_LARGE` failure when validated configuration and budget establish zero guards for `(harness, kind, nativeEvent)` (empty stdout, `INPUT_TOO_LARGE` diagnostic on stderr, uniform across Claude Code, Codex, and `agy`), a Claude Code or Codex `Stop`/`SubagentStop` infrastructure failure on a validated `stop_hook_active: true` retry (empty stdout, diagnostic on stderr), or on `agy` any refusal (`{"decision":"deny"}` on `PreToolUse`, `{"decision":"continue"}` on `Stop`) or non-refusal failure (empty stdout, diagnostic on stderr). |
 | `2` | A refusal on Claude Code or Codex (JSON refusal on stdout and reason on stderr), or a CLI usage error on an event other than `Stop`/`SubagentStop`. |
-| `1` | (Claude Code, Codex, OpenCode, pi) An error on an event without a refusal channel, an `allow` reply without context whose registry publication failed, or a published Claude Code `Stop` event whose `background_tasks` was unreadable (`BACKGROUND_UNREADABLE`). The guard result stands; exit `1` does not imply the registry is unchanged. |
+| `1` | (Claude Code, Codex, pi) An error on an event without a refusal channel, an `allow` reply without context whose registry publication failed, or a published Claude Code `Stop` event whose `background_tasks` was unreadable (`BACKGROUND_UNREADABLE`). The guard result stands; exit `1` does not imply the registry is unchanged. |
 
 Infrastructure failures (configuration load or schema, budget, input, normalization, command resolution, spawn, nonzero exit, invalid reply, overflow, timeout, containment) follow one rule per event (`failureReply`, `src/dispatch-failure.js`):
 

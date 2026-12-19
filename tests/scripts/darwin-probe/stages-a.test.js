@@ -20,6 +20,7 @@ test('TAP summary and failures', () => {
 });
 test('the gating suite is relay\'s own tests, without the probe\'s', () => {
   const { files, excluded } = suiteFiles(process.cwd());
+  assert.ok(files.includes('integrations/pi/binding.test.mjs'));
   const probeTests = readdirSync('tests/scripts/darwin-probe').filter((f) => f.endsWith('.test.js'));
   assert.ok(probeTests.length > 0); assert.equal(excluded, probeTests.length);
   assert.equal(files.some((f) => f.includes('darwin-probe')), false);

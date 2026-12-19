@@ -299,14 +299,14 @@ test('guardless INPUT_TOO_LARGE returns uniform exit 0 continuation with stderr 
     ['codex', 'SubagentStop'],
   ];
 
-  // Absent default subscriber file loads as empty valid config -> guardless INPUT_TOO_LARGE exits 0.
+  await writeSubscribers(p, []);
   for (const [harness, nativeEvent] of routes) {
     let applied = 0;
     const r = await hook(p, { harness, nativeEvent, body: BIG_45, deps: {
       apply: async () => { applied++; return published; },
       run: async () => assert.fail('no subscriber runs on INPUT_TOO_LARGE'),
     } });
-    assert.deepEqual(r, { stdout: '', stderr: 'INPUT_TOO_LARGE: native input exceeds byte limit\n', exitCode: 0 }, `absent default: ${harness} ${nativeEvent}`);
+    assert.deepEqual(r, { stdout: '', stderr: 'INPUT_TOO_LARGE: native input exceeds byte limit\n', exitCode: 0 }, `explicit empty: ${harness} ${nativeEvent}`);
     assert.equal(applied, 0);
   }
 
@@ -372,7 +372,7 @@ test('INPUT_TOO_LARGE still fails closed when any guard is configured (even Bash
   const invalidJson = await hook(p, { body: 'not json' });
   assert.equal(invalidJson.exitCode, 2);
   assert.match(invalidJson.stdout, /relay refused: INVALID_INPUT/);
-  const timedOut = await dispatchHook({
+  const timedOut = await dispatchHook({ subscribersPath: p.subscribersPath,
     harness: 'claude-code', nativeEvent: 'PreToolUse', input: new Readable({ read() {} }), outerMs: 500,
   }, { paths: p, applyOptions: { resolveSessionPid: () => process.pid, gitContext: async () => ({ remote: null, repoRoot: null }) } });
   assert.equal(timedOut.exitCode, 2);

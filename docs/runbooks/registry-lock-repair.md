@@ -23,6 +23,9 @@ Repair is required when:
    its generation/revision; do not replace it with an empty registry. A valid token
    has schema:1, nonce UUID and qualified writer holder Handle. Empty/old tokens are
    not safely reclaimable automatically.
+   Back up the snapshot and both tokens if present in a private location.
+   Verify the absolute path in `SUBSCRIBERS` points to the intended private
+   schema-3 reconciliation file. Reaping can prune rows and run its observers.
 3. Only after the quiescence precondition, remove exactly the two control files:
 
 ```sh
@@ -36,7 +39,7 @@ for (const path of [lockPath, reclaimPath]) {
 }
 JS
 relay list --json
-relay reap
+relay reap --subscribers "$SUBSCRIBERS"
 ```
 
 4. Verify the preserved snapshot and liveness results. Unknown process evidence

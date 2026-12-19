@@ -17,7 +17,7 @@ export const observer = (name, mode, over = {}) => ({ name, role: 'observer', re
 export const strip = (s) => Object.fromEntries(Object.entries(s).filter(([, v]) => v !== undefined));
 export const payload = (over = {}) => JSON.stringify({ session_id: 'sess', cwd: CWD, tool_name: 'Bash', tool_input: { command: 'echo PRIVATE_COMMAND' }, ...over });
 export const local = { resolveSessionPid: () => process.pid, gitContext: async () => ({ remote: null, repoRoot: null }) };
-export async function hook(p, { harness = 'claude-code', nativeEvent = 'PreToolUse', body = payload(), outerMs, subscribersPath, deps = {} } = {}) {
+export async function hook(p, { harness = 'claude-code', nativeEvent = 'PreToolUse', body = payload(), outerMs, subscribersPath = p.subscribersPath, deps = {} } = {}) {
   return dispatchHook({ harness, nativeEvent, input: Readable.from([Buffer.from(body)]), outerMs, subscribersPath }, { paths: p, applyOptions: local, ...deps });
 }
 export const absent = async (path) => access(path).then(() => false, () => true);

@@ -178,12 +178,21 @@ test('a malformed shutdown is reported and drains the queue without publishing a
 });
 
 test('the extension binds only in a process pi has named its own', async () => {
-  const { default: factory } = await import('./index.js');
+  const { bind: factory } = await import('./index.js');
   const title = process.title;
   try {
     for (const [name, handlers] of [['node', []], ['pi', ['agent_end', 'agent_settled', 'agent_start', 'session_shutdown', 'session_start']], ['pi-rpc', ['agent_end', 'agent_settled', 'agent_start', 'session_shutdown', 'session_start']]]) {
       process.title = name;
-      const pi = fakePi(); assert.equal(factory(pi), undefined);
+      const pi = fakePi();
+      const valid = { bin: '/relay.js', subscribersPath: '/config/subscribers.json' };
+      if (name !== 'node') {
+        for (const pins of [undefined, null, {}, { ...valid, bin: 'local' }, { ...valid, node: null },
+          { ...valid, node: undefined }, { ...valid, subscribersPath: '/bad\0file' }]) {
+          assert.throws(() => factory(pi, pins), { code: 'INVALID_CONFIG' });
+          assert.equal(pi.handlers.size, 0);
+        }
+      }
+      assert.equal(factory(pi, name === 'node' ? undefined : valid), undefined);
       assert.deepEqual([...pi.handlers.keys()].sort(), handlers, name);
     }
   } finally { process.title = title; }

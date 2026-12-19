@@ -8,7 +8,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { validateManifest } from '../../../scripts/hook-qualification/baseline.mjs';
 import { renderCandidate } from '../../../scripts/hook-qualification/candidate-config.mjs';
-import { loadSubscribersFrom } from '../../../src/subscribers.js';
+import { loadSubscribers } from '../../../src/subscribers.js';
 
 const freezer = fileURLToPath(new URL('../../../scripts/hook-qualification/freeze.mjs', import.meta.url));
 const runner = fileURLToPath(new URL('../../../scripts/hook-qualification/run.mjs', import.meta.url));
@@ -130,11 +130,11 @@ for (const [event, kind, matcher, nativeHooks] of [['Stop', 'turn-end', undefine
     for (const config of ['candidate.json', 'empty-candidate.json']) {
       const text = readFileSync(join(configs, config), 'utf8');
       assert.equal(text, readFileSync(join(f.root, config), 'utf8'));
-      await assert.rejects(loadSubscribersFrom(join(configs, config)), { code: 'INVALID_CONFIG', message: /searchPath\[0\]/ });
+      await assert.rejects(loadSubscribers({ subscribersPath: join(configs, config) }), { code: 'INVALID_CONFIG', message: /searchPath\[0\]/ });
       const rendered = join(f.root, 'rendered', config);
       mkdirSync(join(f.root, 'rendered'), { recursive: true, mode: 0o700 });
       writeFileSync(rendered, renderCandidate(text, { work: '/work', fixture: '/fixture' }), { mode: 0o600 });
-      assert.equal((await loadSubscribersFrom(rendered)).searchPath[0], '/work/bin');
+      assert.equal((await loadSubscribers({ subscribersPath: rendered })).searchPath[0], '/work/bin');
     }
     assert.equal(manifest.candidate.configSha256, sha(readFileSync(join(configs, 'candidate.json'))));
     assert.notEqual(f.freeze().status, 0, 'a second freeze cannot overwrite the bundle');

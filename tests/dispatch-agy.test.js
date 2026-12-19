@@ -20,16 +20,17 @@ test('agy before-tool guards: deny and allow replies', async (t) => {
 });
 test('agy failures exit 0 with diagnostics', async (t) => {
   const p = await tempPaths(t), body = await agyFixture('PreToolUse');
+  await writeSubscribers(p, []);
   let r = await hook(p, { harness: 'agy', nativeEvent: 'Stop', body: '{}' });
   assert.equal(r.exitCode, 0); assert.equal(r.stdout, ''); assert.match(r.stderr, /INVALID_INPUT/);
   r = await hook(p, { harness: 'agy', nativeEvent: 'SessionStart', body: '{}' });
   assert.equal(r.exitCode, 0); assert.equal(r.stdout, ''); assert.match(r.stderr, /INVALID_INPUT/);
   await writeSubscribers(p, [strip(guard('g', 'allow', { harnesses: ['agy'] }))]);
   const broken = { ...p, stateDir: p.subscribersPath, agentsPath: join(p.subscribersPath, 'agents.json'), lockPath: join(p.subscribersPath, 'agents.lock') };
-  r = await dispatchHook({ harness: 'agy', nativeEvent: 'PreToolUse', input: Readable.from([body]) }, { paths: broken, applyOptions: local });
+  r = await dispatchHook({ subscribersPath: p.subscribersPath, harness: 'agy', nativeEvent: 'PreToolUse', input: Readable.from([body]) }, { paths: broken, applyOptions: local });
   assert.equal(r.exitCode, 0); assert.equal(r.stdout, ''); assert.match(r.stderr, /^registry: IO_ERROR/m);
   await writeSubscribers(p, [strip(guard('g', 'allow'))]);
-  r = await dispatchHook({ harness: 'claude-code', nativeEvent: 'PreToolUse', input: Readable.from([payload()]) }, { paths: broken, applyOptions: local });
+  r = await dispatchHook({ subscribersPath: p.subscribersPath, harness: 'claude-code', nativeEvent: 'PreToolUse', input: Readable.from([payload()]) }, { paths: broken, applyOptions: local });
   assert.equal(r.exitCode, 1); assert.match(r.stderr, /^registry: IO_ERROR/m);
   r = await hook(p, { nativeEvent: 'SessionStart', body: '{}' });
   assert.equal(r.exitCode, 1); assert.match(r.stderr, /INVALID_INPUT/);
@@ -55,6 +56,7 @@ test('a budget that cannot be planned refuses agy PreToolUse and leaves other ha
 
 test('dispatchHook forwards agyAppDataDir from artifactDirectoryPath and falls back to deps.env', async (t) => {
   const p = await tempPaths(t);
+  await writeSubscribers(p, []);
   const r1 = '0199f000-0000-7000-8000-000000000501';
   const r2 = '0199f000-0000-7000-8000-000000000502';
   const r3 = '0199f000-0000-7000-8000-000000000503';

@@ -2,16 +2,14 @@
 import { adapter as claudeCode } from './claude-code.js';
 import { adapter as agy } from './agy.js';
 import { adapter as codex } from './codex.js';
-import { adapter as opencode } from './opencode.js';
 import { adapter as pi } from './pi.js';
 import { parsePayload } from './payload.js';
-import { HARNESSES, isHarnessName } from '../harnesses.js';
+import { IDENTITY_HARNESSES, isHarnessName } from '../harnesses.js';
 import { relayError, validateEvent } from '../protocol.js';
-/** @type {Record<import("../types.js").Harness, ReturnType<typeof import("./create-adapter.js").createAdapter>>} */
+/** @type {Record<import("../types.js").ActiveHarness, ReturnType<typeof import("./create-adapter.js").createAdapter>>} */
 const adapters = {
   [claudeCode.harness]: claudeCode,
   [codex.harness]: codex,
-  [opencode.harness]: opencode,
   [agy.harness]: agy,
   [pi.harness]: pi,
 };
@@ -29,7 +27,7 @@ export function hookEventOf(adapter, nativeEvent) {
 // Process boundaries include historical harnesses with no event adapter.
 /** @param {import('../types.js').ProcessRow} row @param {{executableOf: (pid: number) => string}} ops */
 export function processHarness(row, ops) {
-  return HARNESSES.find(name => name === 'opencode' ? row.comm === 'opencode' : adapters[name].isHarness(row, ops));
+  return IDENTITY_HARNESSES.find(name => name === 'opencode' ? row.comm === 'opencode' : adapters[name].isHarness(row, ops));
 }
 // The nearest harness process, skipping index zero (the caller itself).
 // See docs/adapters.md ("Model resolution", "Codex", `source.nearest`).

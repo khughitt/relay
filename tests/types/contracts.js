@@ -160,3 +160,16 @@ const launchIsEntry = launch;
 endLaunch(launch, 1, 'expired');
 // @ts-expect-error A launch is open or ended.
 launch.state = 'active';
+
+import { dispatchHook, loadSubscribers, paths, reconcile } from '../../src/index.js';
+const subscriber = { subscribersPath: '/private/policy.json' };
+loadSubscribers(subscriber);
+reconcile(subscriber);
+// @ts-expect-error A directory cannot select policy.
+loadSubscribers({ configDir: '/private' });
+// @ts-expect-error State paths do not include subscriber paths.
+paths().subscribersPath;
+// @ts-expect-error Reconciliation requires explicit policy.
+reconcile({});
+// @ts-expect-error Dispatch requires explicit policy.
+dispatchHook({ harness: 'codex', nativeEvent: 'Stop', input: process.stdin });

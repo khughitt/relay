@@ -12,7 +12,7 @@ export async function run(ctx) {
     const before = await base.registry.read();
     await killParents(ctx, fleet.slice(0, 2));
     const minimal = { HOME: ctx.root, PATH: `/usr/bin:/bin:${dirname(process.execPath)}`, RELAY_STATE_DIR: base.env.RELAY_STATE_DIR };
-    const r = await ctx.t.run('/usr/bin/env', ['-i', ...Object.entries(minimal).map(([k, v]) => `${k}=${v}`), process.execPath, join(ctx.clone, 'bin/relay.js'), '--json', 'reap']);
+    const r = await ctx.t.run('/usr/bin/env', ['-i', ...Object.entries(minimal).map(([k, v]) => `${k}=${v}`), process.execPath, join(ctx.clone, 'bin/relay.js'), '--json', 'reap', '--subscribers', base.subscribers]);
     ctx.log(`reap: exit ${r.exit}\n${r.stdout}${r.stderr}`);
     const after = await base.registry.read();
     const live = fleet.slice(2).map((p) => p.id);

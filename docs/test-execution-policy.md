@@ -51,7 +51,7 @@ Cancelled, missing, failed or empty runs are unverified.
 Hosted hygiene runs ops-check via `just ci-check-hygiene`; detached tasks check
 is omitted and remains mandatory locally. No private records are fetched. Linux
 runs include Darwin fixtures, but do not establish live Darwin process behavior
-or live Claude, Codex or OpenCode acceptance. Preserve and report all additional
+or live Claude or Codex acceptance. Preserve and report all additional
 skips and module omissions per runtime before accepting coverage.
 
 One generated terminal-HUP case differs from the 785-test local suite: the

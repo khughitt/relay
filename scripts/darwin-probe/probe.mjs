@@ -11,8 +11,8 @@ import { pythonAtLeast } from './stages/d0-env.mjs';
 import { judge } from './judge.mjs';
 import { collectHosts, redactFile, redactionMap, redactValue } from './redact.mjs';
 
-const STAGES = ['D0', 'D1', 'D2', 'D3', 'D4', 'D5', 'D6', 'D7b', 'D8', 'D9'];
-const MODULES = { D0: 'd0-env', D1: 'd1-package', D2: 'd2-suite', D3: 'd3-identity', D4: 'd4-table', D5: 'd5-registry', D6: 'd6-dispatch', D7b: 'd7b-opencode', D8: 'd8-launchd', D9: 'd9-ambient' };
+const STAGES = ['D0', 'D1', 'D2', 'D3', 'D4', 'D5', 'D6', 'D8', 'D9'];
+const MODULES = { D0: 'd0-env', D1: 'd1-package', D2: 'd2-suite', D3: 'd3-identity', D4: 'd4-table', D5: 'd5-registry', D6: 'd6-dispatch', D8: 'd8-launchd', D9: 'd9-ambient' };
 // A validation failure the user should see as one line, not a stack trace.
 class ProbeError extends Error {}
 const die = (message) => { throw new ProbeError(message); };
@@ -133,7 +133,7 @@ async function main() {
   // "after" reading is taken just before it (D9 only reads), and later changes are a finding.
   let beforeD9 = null;
   // Schema 2: D7 (the ops guard run), its D7w check and the claude-code and codex cutover rows are gone.
-  const record = { schema: 2, relay_commit: manifest.relay_commit, opencode_pinned: '2.0.15',
+  const record = { schema: 2, relay_commit: manifest.relay_commit,
     allow_linux: platform !== 'darwin', platform, started: new Date().toISOString(), requested_stages: values.stages ? wanted : null, stages: ran, isolation: {} };
   mkdirSync(raw, { recursive: true });
   const d0mod = await import('./stages/d0-env.mjs');

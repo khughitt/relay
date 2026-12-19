@@ -114,14 +114,15 @@ test('credential material in the raw results alone still refuses packing', (t) =
   const raw = join(d, 'results'), out = join(d, 'out');
   for (const dir of [raw, out]) { mkdirSync(join(dir, 'logs'), { recursive: true }); writeFileSync(join(dir, 'logs/D9.log'), 'clean'); }
   assert.deepEqual(packingHits(raw, out), []);
-  mkdirSync(join(raw, 'd7b')); writeFileSync(join(raw, 'd7b/auth.json'), '{}');
+  mkdirSync(join(raw, 'd6')); writeFileSync(join(raw, 'd6/auth.json'), '{}');
   writeFileSync(join(out, 'auth.json'), '{}');
-  assert.deepEqual(packingHits(raw, out), ['auth.json', 'd7b/auth.json']);
+  assert.deepEqual(packingHits(raw, out), ['auth.json', 'd6/auth.json']);
 });
 test('requested stages run in canonical order, once each, and an unknown id is refused', () => {
-  assert.deepEqual(requestedStages('D9,D7b,D0'), ['D0', 'D7b', 'D9']);
-  assert.deepEqual(requestedStages('D8,D7b,D7b'), ['D7b', 'D8']);
-  assert.equal(requestedStages(undefined).join(','), 'D0,D1,D2,D3,D4,D5,D6,D7b,D8,D9');
+  assert.deepEqual(requestedStages('D9,D6,D0'), ['D0', 'D6', 'D9']);
+  assert.deepEqual(requestedStages('D8,D6,D6'), ['D6', 'D8']);
+  assert.equal(requestedStages(undefined).join(','), 'D0,D1,D2,D3,D4,D5,D6,D8,D9');
+  assert.throws(() => requestedStages('D7b'), /unknown stage/);
   assert.throws(() => requestedStages('D7,D10,x'), { message: 'unknown stage id(s): D7, D10, x' });
 });
 test('the isolation reading is taken before D9 and later changes are only a finding', () => {

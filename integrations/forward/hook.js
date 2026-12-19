@@ -1,12 +1,27 @@
 import { spawn } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { isAbsolute } from 'node:path';
 import { relayError } from '../../src/protocol.js';
-export const RELAY_BIN = fileURLToPath(new URL('../../bin/relay.js', import.meta.url));
-export function spawnHook(harness, event, payload, { bin = RELAY_BIN, args, spawnFn = spawn, timeoutMs = 5000 } = {}) {
-  const argv = args ?? ['hook', '--harness', harness, event];
+
+export function hookSettings(options) {
+  const settings = Object.create(null);
+  for (const key of ['bin', 'subscribersPath', 'node']) {
+    if (key === 'node' && !Object.hasOwn(options, key)) break;
+    const value = options?.[key];
+    if (typeof value !== 'string' || !isAbsolute(value) || value.includes('\0')) {
+      throw relayError('INVALID_CONFIG', `${key} must be an absolute path without NUL`);
+    }
+    settings[key] = value;
+  }
+  return settings;
+}
+
+export async function spawnHook(harness, event, payload, options, { spawnFn = spawn, timeoutMs = 5000 } = {}) {
+  const { bin, subscribersPath, node } = hookSettings(options);
+  const argv = ['hook', '--harness', harness, '--subscribers', subscribersPath, event];
+  if (node) argv.unshift(bin);
   return new Promise((resolve,reject) => {
     let child;
-    try { child = spawnFn(bin,argv,{shell:false,stdio:['pipe','ignore','pipe']}); }
+    try { child = spawnFn(node ?? bin,argv,{shell:false,stdio:['pipe','ignore','pipe']}); }
     catch(cause) { reject(relayError('PROCESS_UNAVAILABLE',`cannot spawn ${harness} hook`,cause)); return; }
     let settled=false, bytes=0;
     const fail = (error) => {

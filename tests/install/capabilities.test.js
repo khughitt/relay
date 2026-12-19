@@ -41,10 +41,10 @@ test('the missing probe diagnostic shows Claude route guidance only for Claude C
   }
 });
 
-test('observation-only bindings need no evidence and guards cannot target OpenCode', () => {
+test('observation-only bindings need no evidence and OpenCode has no adapter', () => {
   assert.deepEqual(validateCapabilities({ harness: 'codex', subscribers: subscribers(), bindings: [{ event: 'SessionStart', outerMs: 60000 }] }), { evidence: null });
   assert.throws(() => validateCapabilities({ harness: 'opencode', subscribers: { subscribers: [{ ...guard, harnesses: ['opencode'] }] },
-    bindings: [{ event: 'session.busy', outerMs: 5000 }] }), /OpenCode/);
+    bindings: [{ event: 'session.busy', outerMs: 5000 }] }), { code: 'UNSUPPORTED_HARNESS' });
 });
 test('a Codex guard on turn-end and child-stop needs a passed SubagentStop refusal probe as well as Stop', () => {
   const only = (kinds) => subscriberConfig([{ name: 'g', role: 'guard', kinds, harnesses: ['codex'], tools: null, nativeEvents: null, argv: ['true'], timeoutMs: 1000 }]);

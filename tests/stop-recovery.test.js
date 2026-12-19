@@ -128,10 +128,12 @@ test('agy Stop: infrastructure failure never continues; cancellation with invali
 });
 
 test('a CLI option error on a known Stop event follows the Stop recovery rule', () => {
-  const run = (retry) => spawnSync(process.execPath, [cli, 'hook', '--harness', 'claude-code', '--outer-ms', 'abc', 'Stop'], { encoding: 'utf8', input: body({}, retry), env });
-  const first = run(undefined), retried = run(true);
-  assert.equal(first.status, 2); assert.match(first.stdout, /^\{"decision":"block","reason":"relay refused: USAGE/);
-  assert.equal(retried.status, 0); assert.equal(retried.stdout, ''); assert.match(retried.stderr, /USAGE/);
+  for (const [harness, event, , extra] of decoders) for (const options of [[], ['--outer-ms','abc'], ['--subscribers','relative']]) {
+    const run = (retry) => spawnSync(process.execPath, [cli, 'hook', '--harness', harness, ...options, event], { encoding: 'utf8', input: body(extra, retry), env });
+    const first = run(undefined), retried = run(true);
+    assert.equal(first.status, 2); assert.match(first.stdout, /^\{"decision":"block","reason":"relay refused: USAGE/);
+    assert.equal(retried.status, 0); assert.equal(retried.stdout, ''); assert.match(retried.stderr, /USAGE/);
+  }
   const tool = spawnSync(process.execPath, [cli, 'hook', '--harness', 'claude-code', '--outer-ms', 'abc', 'PreToolUse'], { encoding: 'utf8', input: '{}', env });
   assert.equal(tool.status, 2); assert.equal(tool.stdout, '', 'other events keep the usage-error exit');
 });

@@ -24,6 +24,7 @@ const slow = (value, ms) => () => new Promise((resolve) => setTimeout(() => reso
 
 test('no subscribers: the event publishes and the reply is an empty allow', async (t) => {
   const p = await tempPaths(t);
+  await writeSubscribers(p, []);
   const r = await hook(p);
   assert.deepEqual(r, { stdout: '', stderr: '', exitCode: 0 });
   const snapshot = await readSnapshot({ paths: p });
@@ -122,6 +123,7 @@ test('tool input beyond its structural bound refuses without invoking the guard'
 
 test('oversize tool input refuses only where a matching guard would need it', async (t) => {
   const p = await tempPaths(t), file = join(p.stateDir, '..', 'guard-ran');
+  await writeSubscribers(p, []);
   const body = JSON.stringify({ session_id: 'sess', cwd: CWD, tool_name: 'Write', tool_input: { file_path: '/tmp/big', content: 'x'.repeat(1536 * 1024) } });
   const none = await hook(p, { body });
   assert.deepEqual(none, { stdout: '', stderr: '', exitCode: 0 }, 'no guard: the write is not refused and the event publishes');
@@ -177,7 +179,7 @@ test('guard results survive missing storage, broken enrichment and lock exhausti
   const p = await tempPaths(t);
   await writeSubscribers(p, [strip(guard('g', 'allow'))]);
   const broken = { ...p, stateDir: p.subscribersPath, agentsPath: join(p.subscribersPath, 'agents.json'), lockPath: join(p.subscribersPath, 'agents.lock') };
-  let r = await dispatchHook({ harness: 'claude-code', nativeEvent: 'PreToolUse', input: Readable.from([payload()]) }, { paths: broken, applyOptions: local });
+  let r = await dispatchHook({ subscribersPath: p.subscribersPath, harness: 'claude-code', nativeEvent: 'PreToolUse', input: Readable.from([payload()]) }, { paths: broken, applyOptions: local });
   assert.equal(r.exitCode, 1); assert.equal(r.stdout, ''); assert.match(r.stderr, /^registry: IO_ERROR/m);
   r = await hook(p, { deps: { apply: async () => { throw relayError('GIT_ERROR', 'git exploded'); } } });
   assert.equal(r.exitCode, 1); assert.match(r.stderr, /registry: GIT_ERROR/);
@@ -201,6 +203,7 @@ test('guard results survive missing storage, broken enrichment and lock exhausti
 
 test('a deadline during lock reclamation leaves the guard for operator repair', async (t) => {
   const p = await tempPaths(t), ops = createProcessOps(), mine = ops.handleOf(process.pid);
+  await writeSubscribers(p, []);
   await fs.mkdir(p.stateDir, { recursive: true, mode: 0o700 });
   await fs.writeFile(p.lockPath, JSON.stringify({ schema: 1, nonce: randomUUID(), holder: { ...mine, start: String(BigInt(mine.start) + 1n) } }), { mode: 0o600 });
   let finishUnlink; const gate = new Promise((resolve) => { finishUnlink = resolve; });
@@ -215,22 +218,13 @@ test('a deadline during lock reclamation leaves the guard for operator repair', 
   assert.ok(await absent(p.reclaimPath));
 });
 
-test('path resolution failures are refusals, not startup errors', async (t) => {
+test('a request missing its file does not retain the configuration deadline timer', async t => {
   const p = await tempPaths(t);
-  await writeSubscribers(p, [strip(guard('g', 'allow'))]);
-  const env = { ...process.env, RELAY_STATE_DIR: 'relative' };
-  let r = await dispatchHook({ harness: 'claude-code', nativeEvent: 'PreToolUse', input: Readable.from([payload()]) }, { env, applyOptions: local });
-  assert.equal(r.exitCode, 2); assert.match(r.stdout, /relay refused: INVALID_INPUT: expected absolute directory/);
-  r = await dispatchHook({ harness: 'claude-code', nativeEvent: 'SessionStart', input: Readable.from([JSON.stringify({ session_id: 's', cwd: CWD })]) }, { env, applyOptions: local });
-  assert.deepEqual(r, { stdout: '', stderr: 'INVALID_INPUT: expected absolute directory\n', exitCode: 1 });
-});
-
-test('a flagless invalid HOME does not retain the configuration deadline timer', async () => {
   const script = `import { dispatchHook } from ${JSON.stringify(new URL('../src/dispatch.js', import.meta.url).href)};
 import { Readable } from 'node:stream';
 const result = await dispatchHook({ harness: 'claude-code', nativeEvent: 'PreToolUse', input: Readable.from(['{}']) }, { env: { HOME: 'relative' } });
 process.exitCode = result.exitCode;`;
-  const child = spawn(process.execPath, ['--input-type=module', '--eval', script], { stdio: 'ignore' });
+  const child = spawn(process.execPath, ['--input-type=module', '--eval', script], { stdio: 'ignore', env: { PATH: '/usr/bin:/bin', HOME: p.configDir } });
   const code = await new Promise((resolve) => {
     const timer = setTimeout(() => child.kill(), 1000);
     child.once('exit', (status) => { clearTimeout(timer); resolve(status); });
@@ -259,12 +253,11 @@ test('an unusable environment cannot reach the policy phase when the path is exp
   const allowed = await hook(p, { subscribersPath: p.subscribersPath, deps: { paths: undefined, env: bad } });
   // Context is read only on exit 0, so a reply carrying context keeps exit 0 when publication fails.
   assert.equal(allowed.exitCode, 0); assert.match(allowed.stdout, /additionalContext/); assert.match(allowed.stderr, /^registry: INVALID_INPUT/m);
-  const flagless = await hook(p, { deps: { paths: undefined, env: bad } });
-  assert.equal(flagless.exitCode, 2); assert.match(flagless.stdout, /relay refused: INVALID_INPUT/);
 });
 
 test('slow configuration loading and publication end at the deadline', async (t) => {
   const p = await tempPaths(t), empty = subscriberConfig([]);
+  await writeSubscribers(p, []);
   let started = performance.now();
   let r = await hook(p, { outerMs: 500, deps: { loadConfig: slow(empty, 650) } });
   assert.equal(r.exitCode, 2); assert.match(r.stdout, /relay refused: DEADLINE_EXCEEDED: subscriber configuration did not load before the deadline/);
@@ -364,7 +357,7 @@ test('observers are skipped, not run, after a registry failure', async (t) => {
   assert.ok(await absent(join(p.stateDir, '..', 'never')));
 });
 
-test('Codex SessionEnd publishes inside its one-second default but admits no subscriber; OpenCode events observe only', async (t) => {
+test('Codex SessionEnd publishes inside its one-second default but admits no subscriber', async (t) => {
   const p = await tempPaths(t);
   await writeSubscribers(p, []);
   await applyEvent(normalizeEvent('codex', 'SessionStart', JSON.stringify({ session_id: 'sess', cwd: CWD })), { paths: p, ...local });
@@ -374,9 +367,6 @@ test('Codex SessionEnd publishes inside its one-second default but admits no sub
   // Codex's 3 s SessionEnd cap leaves room for one observer of up to 50 ms.
   await writeSubscribers(p, [strip(observer('end', 'allow', { kinds: ['session-end'], timeoutMs: 51 }))]);
   assert.match((await hook(p, { harness: 'codex', nativeEvent: 'SessionEnd', outerMs: 3000, body: JSON.stringify({ session_id: 'sess', cwd: CWD }) })).stderr, /^INVALID_CONFIG: subscribers for codex session-end need 801 ms but 800 ms fit inside 3000 ms/);
-  const oc = await hook(p, { harness: 'opencode', nativeEvent: 'session.busy', body: JSON.stringify({ session_id: 'opencode:42', cwd: CWD }) });
-  assert.deepEqual(oc, { stdout: '', stderr: '', exitCode: 0 });
-  assert.equal((await readSnapshot({ paths: p })).agents['opencode:opencode:42'].state, 'working');
 });
 
 test('a replaced worker stop still reaches guards and observers; a refusal preserves its row',async t=>{
@@ -403,21 +393,21 @@ test('a replaced worker stop still reaches guards and observers; a refusal prese
 test('reconcile prunes, then notifies reconcile observers even when nothing changed', async (t) => {
   const p = await tempPaths(t), file = join(p.stateDir, '..', 'reconcile.json');
   await writeSubscribers(p, [strip(observer('r', 'record', { kinds: [RECONCILE], file, timeoutMs: 500 })), strip(observer('never', 'record', { kinds: ['session-end'], file: join(p.stateDir, '..', 'never') }))]);
-  let { result, diagnostics } = await reconcile({}, { paths: p });
+  let { result, diagnostics } = await reconcile({ subscribersPath: p.subscribersPath }, { paths: p });
   assert.equal(result.snapshot, null); assert.deepEqual(diagnostics, []);
   assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), { schema: 2, type: 'reconcile', subscriber: 'r', registry: { status: 'unavailable', code: 'NO_SNAPSHOT' }, reaped: [] });
   await hook(p);
-  ({ result } = await reconcile({ outerMs: 8000 }, { paths: p }));
+  ({ result } = await reconcile({ subscribersPath: p.subscribersPath, outerMs: 8000 }, { paths: p }));
   assert.equal(result.changed, false);
   assert.deepEqual(JSON.parse(await readFile(file, 'utf8')).registry, { status: 'ready', generation: result.snapshot.generation, revision: 1 });
   assert.ok(await absent(join(p.stateDir, '..', 'never')));
   await writeSubscribers(p, [strip(observer('r', 'allow', { kinds: [RECONCILE], timeoutMs: 60000 }))]);
-  await assert.rejects(reconcile({}, { paths: p }), { code: 'INVALID_CONFIG' });
+  await assert.rejects(reconcile({ subscribersPath: p.subscribersPath }, { paths: p }), { code: 'INVALID_CONFIG' });
   await writeSubscribers(p, [], { text: 'nope' });
-  await assert.rejects(reconcile({}, { paths: p }), { code: 'INVALID_CONFIG' });
+  await assert.rejects(reconcile({ subscribersPath: p.subscribersPath }, { paths: p }), { code: 'INVALID_CONFIG' });
   await writeSubscribers(p, []); // valid again, so the injected slow reap is actually reached
-  await assert.rejects(reconcile({ outerMs: 500 }, { paths: p, loadConfig: slow(subscriberConfig([]), 650) }), { code: 'DEADLINE_EXCEEDED' });
-  await assert.rejects(reconcile({ outerMs: 500 }, { paths: p, reap: slow(published, 650) }), { code: 'DEADLINE_EXCEEDED' });
+  await assert.rejects(reconcile({ subscribersPath: p.subscribersPath, outerMs: 500 }, { paths: p, loadConfig: slow(subscriberConfig([]), 650) }), { code: 'DEADLINE_EXCEEDED' });
+  await assert.rejects(reconcile({ subscribersPath: p.subscribersPath, outerMs: 500 }, { paths: p, reap: slow(published, 650) }), { code: 'DEADLINE_EXCEEDED' });
   await new Promise((resolve) => setTimeout(resolve, 700));
 });
 
@@ -425,7 +415,7 @@ test('reconcile rejects a reap that fulfills after its deadline without notifyin
   const p = await tempPaths(t), file = join(p.stateDir, '..', 'late-reap.json');
   await writeSubscribers(p, [strip(observer('late', 'record', { kinds: [RECONCILE], file, timeoutMs: 100 }))]);
   let now = 0;
-  await assert.rejects(reconcile({ outerMs: 8000 }, { paths: p, clock: () => now, reap: async () => { now = 3000; return published; } }), { code: 'DEADLINE_EXCEEDED' });
+  await assert.rejects(reconcile({ subscribersPath: p.subscribersPath, outerMs: 8000 }, { paths: p, clock: () => now, reap: async () => { now = 3000; return published; } }), { code: 'DEADLINE_EXCEEDED' });
   assert.ok(await absent(file));
 });
 
@@ -454,6 +444,7 @@ test('a malformed Codex agent_id refuses even with no guard, and publishes nothi
 const stopBody = (list) => JSON.stringify({ session_id: 'sess', cwd: CWD, stop_hook_active: false, background_tasks: list });
 test('an unreadable background report publishes and exits 1 without refusing', async t => {
   const p = await tempPaths(t);
+  await writeSubscribers(p, []);
   assert.deepEqual(await hook(p, { nativeEvent: 'Stop', body: stopBody('x') }), {
     stdout: '', stderr: 'BACKGROUND_UNREADABLE: background_tasks is not a list of {type, status} entries\n', exitCode: 1,
   });
@@ -487,5 +478,106 @@ test('observers see the counts, or null when unreadable', async t => {
 });
 test('a readable empty background report still allows without diagnostics', async t => {
   const p = await tempPaths(t);
+  await writeSubscribers(p, []);
   assert.deepEqual(await hook(p, { nativeEvent: 'Stop', body: stopBody([]) }), { stdout: '', stderr: '', exitCode: 0 });
+});
+
+test('invalid requests cannot bypass validation through a loader, even on recovery', async t => {
+  const p = await tempPaths(t);
+  let loads = 0, reaps = 0, runs = 0;
+  const deps = { paths: p, loadConfig: async () => { loads++; return subscriberConfig([]); },
+    reap: async () => { reaps++; return published; }, run: async () => { runs++; },
+    recover: async () => ({ nextCursor: null, incidents: ['fixture recovery'] }) };
+  for (const request of [undefined, null, 1, [], {}, Object.create({ subscribersPath: '/file' }),
+    { subscribersPath: null }, { subscribersPath: 'relative' }, { subscribersPath: '/bad\0path' }]) {
+    await assert.rejects(reconcile(request, deps), { code: 'INVALID_CONFIG', recovery: ['fixture recovery'] });
+    const reply = await dispatchHook(request, deps);
+    assert.equal(reply.stdout, '');
+    assert.equal(reply.exitCode, 1);
+    assert.match(reply.stderr, /INVALID_CONFIG/);
+  }
+  for (const subscribersPath of [undefined, null, 'relative', '/bad\0path']) {
+    const reply = await dispatchHook({ harness: 'claude-code', nativeEvent: 'PreToolUse', input: Readable.from([]), subscribersPath }, deps);
+    assert.equal(reply.exitCode, 2);
+    assert.match(reply.stdout, /INVALID_CONFIG/);
+  }
+  assert.deepEqual({ loads, reaps, runs }, { loads: 0, reaps: 0, runs: 0 });
+});
+
+test('both loaders receive only the captured file and injected state owns reap and recovery', async t => {
+  const p = await tempPaths(t), ambient = await tempPaths(t);
+  const old = process.env.RELAY_STATE_DIR;
+  process.env.RELAY_STATE_DIR = ambient.stateDir;
+  t.after(() => {
+    if (old === undefined) delete process.env.RELAY_STATE_DIR;
+    else process.env.RELAY_STATE_DIR = old;
+  });
+  const dir = join(p.stateDir, 'children'), cursor = join(dir, '.cursor');
+  await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+  await fs.writeFile(cursor, 'first\n', { mode: 0o600 });
+  const loaded = [], reaped = [], recovered = [];
+  const deps = {
+    env: { HOME: p.stateDir, RELAY_STATE_DIR: p.stateDir }, applyOptions: local,
+    loadConfig: async request => { loaded.push(request); return subscriberConfig([]); },
+    reap: async ({ paths }) => { reaped.push(paths.stateDir); return published; },
+    recover: async options => {
+      recovered.push([options.dir, options.cursor]);
+      return { nextCursor: 'second', incidents: ['fixture incident'] };
+    },
+  };
+  let reads = 0;
+  const request = { get subscribersPath() { reads++; return p.subscribersPath; }, configDir: 'ignored' };
+  await assert.rejects(reconcile(null, deps), { code: 'INVALID_CONFIG', recovery: ['fixture incident'] });
+  assert.equal(await fs.readFile(cursor, 'utf8'), 'second\n');
+  const { diagnostics } = await reconcile(request, deps);
+  assert.deepEqual(diagnostics, ['fixture incident']);
+  const result = await dispatchHook(Object.assign(request, {
+    harness: 'claude-code', nativeEvent: 'PreToolUse', input: Readable.from([payload()]),
+  }), deps);
+  assert.equal(result.exitCode, 0, result.stderr);
+  assert.equal(reads, 2);
+  assert.deepEqual(loaded, [{ subscribersPath: p.subscribersPath }, { subscribersPath: p.subscribersPath }]);
+  assert.deepEqual(reaped, [p.stateDir]);
+  assert.deepEqual(recovered, [[dir, 'first'], [dir, 'second']]);
+  assert.ok(await absent(ambient.stateDir));
+});
+
+test('only the selected state recovers on file or budget failure and prunes on success', async t => {
+  const selected = await tempPaths(t), ambient = await tempPaths(t);
+  const before = process.env.RELAY_STATE_DIR;
+  process.env.RELAY_STATE_DIR = ambient.stateDir;
+  t.after(() => {
+    if (before === undefined) delete process.env.RELAY_STATE_DIR;
+    else process.env.RELAY_STATE_DIR = before;
+  });
+  const event = normalizeEvent('codex', 'SessionStart', payload());
+  const { snapshot } = await applyEvent(event, { paths: selected, ...local });
+  const handle = snapshot.agents['codex:sess'].process;
+  handle.start = String(BigInt(handle.start) + 1n);
+  const bytes = JSON.stringify(snapshot);
+  await fs.mkdir(ambient.stateDir, { mode: 0o700 });
+  for (const state of [selected, ambient]) await fs.writeFile(state.agentsPath, bytes, { mode: 0o600 });
+  const children = join(selected.stateDir, 'children');
+  await fs.mkdir(children, { mode: 0o700 });
+  const dirs = [];
+  const deps = {
+    env: { HOME: selected.stateDir, RELAY_STATE_DIR: selected.stateDir },
+    recover: async ({ dir }) => {
+      dirs.push(dir);
+      return { incidents: ['incident'], nextCursor: String(dirs.length) };
+    },
+  };
+  for (const subscribers of [null, [strip(observer('slow','allow',{ kinds:[RECONCILE], timeoutMs:60000 }))]]) {
+    if (subscribers) await writeSubscribers(selected, subscribers);
+    await assert.rejects(reconcile(selected, deps), { code: 'INVALID_CONFIG', recovery: ['incident'] });
+    assert.equal(await fs.readFile(selected.agentsPath,'utf8'), bytes);
+  }
+  await writeSubscribers(selected, []);
+  const { result } = await reconcile(selected, deps);
+  assert.deepEqual(result.reaped, ['codex:sess']);
+  await reconcile(selected, { ...deps, paths: selected, env: { RELAY_STATE_DIR: ambient.stateDir } });
+  assert.deepEqual(dirs, Array(4).fill(children));
+  assert.equal(await fs.readFile(join(children,'.cursor'),'utf8'), '4\n');
+  assert.equal(await fs.readFile(ambient.agentsPath,'utf8'), bytes);
+  assert.ok(await absent(join(ambient.stateDir,'children')));
 });

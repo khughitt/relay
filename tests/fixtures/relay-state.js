@@ -18,7 +18,8 @@ export async function tempState(t) {
 export async function tempPaths(t) {
   const root = await mkdtemp(join(tmpdir(), 'relay-test-'));
   t.after(() => rm(root, { recursive: true, force: true }));
-  return paths({ RELAY_STATE_DIR: join(root, 'state'), XDG_CONFIG_HOME: join(root, 'config') });
+  const configDir = join(root, 'config', 'relay');
+  return { ...paths({ RELAY_STATE_DIR: join(root, 'state') }), configDir, subscribersPath: join(configDir, 'subscribers.json') };
 }
 export async function writeSubscribers(p, subscribers, { text, searchPath } = {}) {
   await mkdir(p.configDir, { recursive: true, mode: 0o700 });

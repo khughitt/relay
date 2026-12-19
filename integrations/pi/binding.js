@@ -1,8 +1,8 @@
-import { createEventGuard, createQueue, spawnHook, logError } from '../forward/index.js';
+import { createEventGuard, createQueue, logError } from '../forward/index.js';
 
 /** Maps one pi extension instance, which serves one session, onto relay hook events. */
-export function bind(pi, { spawn = (event, payload) => spawnHook('pi', event, payload), env = process.env,
-  report = (message) => logError('pi-extension.log', message, env), patienceMs = 1000 } = {}) {
+export function bind(pi, { spawn, env = process.env,
+  report = (message) => logError('pi-extension.log', message, env), patienceMs = 1000 }) {
   const queue = createQueue({ harness: 'pi', run: spawn, report });
   const guarded = createEventGuard('pi', report);
   let started = false, closed = false, failed = false;

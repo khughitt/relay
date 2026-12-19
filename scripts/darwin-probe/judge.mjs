@@ -19,7 +19,7 @@ const rules = {
   },
   D1(o) {
     const bad = [['install', o.install.exit], ['help', o.help.exit], ['list', o.list.exit]].filter(([, e]) => e !== 0).map(([n]) => n)
-      .concat(Object.entries({ ...o.exports, ...o.subpaths }).filter(([, v]) => v !== true).map(([n]) => `export ${n}`));
+      .concat(Object.entries({ ...o.exports, ...o.subpaths, pi: o.subpaths.pi }).filter(([, v]) => v !== true).map(([n]) => `export ${n}`));
     return result(bad.length === 0 && Object.keys(o.exports).length > 0, bad.length ? `failed: ${bad.join(', ')}` : 'package installs offline and loads');
   },
   D2(o) {
@@ -66,16 +66,6 @@ const rules = {
 };
 const guarded = (fn, o) => { try { return fn(o); } catch { return { verdict: 'error', detail: 'malformed observations', findings: [] }; } };
 
-function cutoverOpencode(stage) {
-  if (!stage) return 'missing';
-  if (stage.status !== 'ran') return stage.status === 'absent' ? 'absent' : stage.status === 'skipped' ? 'skipped' : 'error';
-  try {
-    const o = stage.observations;
-    return o.version_match && o.install.exit === 0 && o.request.status === 200 && o.request.directory_match && o.plugin_log === 'loaded' && o.appeared
-      && o.agent.count === 1 && o.agent.scope === 'process' && o.agent.matches_server && o.after.gone ? 'pass' : 'fail';
-  } catch { return 'error'; }
-}
-
 export function judge(results) {
   const checks = {};
   const platform = results.manifest.platform;
@@ -94,7 +84,7 @@ export function judge(results) {
   checks.ISO = { class: 'release', ...(Array.isArray(changed) ? result(changed.length === 0, changed.length ? `live paths changed: ${changed.join(', ')}` : 'no live path changed', d9Findings)
     : { verdict: 'error', detail: 'isolation fingerprints missing', findings: [] }) };
   const d8 = results.stages.D8?.status === 'ran' ? results.stages.D8.observations.hook_path : null;
-  const cutover = { opencode: cutoverOpencode(results.stages.D7b), 'launchd-path': d8 ? (d8.denied === true ? 'pass' : 'fail') : 'error' };
+  const cutover = { 'launchd-path': d8 ? (d8.denied === true ? 'pass' : 'fail') : 'error' };
   const verdicts = Object.values(checks).map((c) => c.verdict);
   const release = results.manifest.allow_linux ? 'smoke'
     : verdicts.some((v) => !['pass', 'fail'].includes(v)) ? 'incomplete'

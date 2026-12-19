@@ -18,7 +18,7 @@ export async function run(ctx) {
   const exports = Object.fromEntries(EXPORTS.map((n) => [n, mod[n] !== undefined]));
   const probe = async (specifier, options) => { try { await import(specifier, options); return true; } catch (error) { ctx.log(`${specifier}: ${error.message}`); return false; } };
   const req = (sub) => pathToFileURL(join(entry, sub)).href;
-  const subpaths = { opencode: await probe(req('integrations/opencode/plugin.js')),
+  const subpaths = { pi: await import(req('integrations/pi/index.js')).then((pi) => typeof pi.bind === 'function', () => false),
     handles: await probe(req('tests/fixtures/handles.json'), { with: { type: 'json' } }),
     ancestry: await probe(req('tests/fixtures/ancestry.json'), { with: { type: 'json' } }) };
   ctx.consumer = consumer;

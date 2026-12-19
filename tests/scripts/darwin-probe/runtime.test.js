@@ -26,7 +26,7 @@ test('isolation sets every redirect and drops COLUMNS and session variables', (t
 test('the watched set covers config and credentials, not session transcripts', () => {
   assert.ok(WATCHED_FILES.includes('.claude/settings.json') && WATCHED_FILES.includes('.codex/auth.json'));
   assert.ok(!WATCHED_TREES.some((p) => p === '.claude' || p === '.codex'));
-  assert.ok(WATCHED_TREES.includes('.local/share/opencode') && WATCHED_TREES.includes('.cache/opencode'));
+  assert.deepEqual(WATCHED_TREES, ['.config/relay', '.local/state/relay']);
 });
 test('fingerprints report a new file inside a watched tree and ignore unwatched writes', (t) => {
   const home = root(t); mkdirSync(join(home, '.config/relay'), { recursive: true }); mkdirSync(join(home, '.claude/projects'), { recursive: true });

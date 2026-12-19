@@ -57,14 +57,14 @@ test('Claude and Codex share the standard decision model with exit 2 refusals', 
   assert.throws(() => codex.encodeReply('SubagentStart', { decision: 'deny', reason: 'no' }), { code: 'UNSUPPORTED_REPLY' });
 });
 
-test('OpenCode has no reply channel and every adapter states its outer timeouts', () => {
-  const opencode = adapterFor('opencode');
-  assert.deepEqual(opencode.replies, {});
-  assert.deepEqual(opencode.encodeReply('session.busy', { decision: 'allow' }), { stdout: '', stderr: '', exitCode: 0 });
-  assert.throws(() => opencode.encodeReply('session.busy', { decision: 'deny', reason: 'no' }), { code: 'UNSUPPORTED_REPLY' });
+test('pi has no reply channel and every adapter states its outer timeouts', () => {
+  const pi = adapterFor('pi');
+  assert.deepEqual(pi.replies, {});
+  assert.deepEqual(pi.encodeReply('agent_start', { decision: 'allow' }), { stdout: '', stderr: '', exitCode: 0 });
+  assert.throws(() => pi.encodeReply('agent_start', { decision: 'deny', reason: 'no' }), { code: 'UNSUPPORTED_REPLY' });
   assert.deepEqual(adapterFor('claude-code').outerTimeouts, { default: 600000, UserPromptSubmit: 30000, SessionEnd: 1500, max: { SessionEnd: 60000 } });
   assert.deepEqual(adapterFor('codex').outerTimeouts, { default: 600000, SessionEnd: 1000, max: { SessionEnd: 3000 } });
-  assert.deepEqual(opencode.outerTimeouts, { default: 5000, max: {} });
+  assert.deepEqual(pi.outerTimeouts, { default: 5000, max: {} });
   assert.deepEqual(adapterFor('agy').outerTimeouts, { default: 30000, max: {} });
   assert.equal(KINDS.length, 10);
   assert.ok(Object.isFrozen(KINDS));

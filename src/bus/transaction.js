@@ -165,7 +165,7 @@ async function mutate(opts, event, context, handle, diagnostics) {
           const state = adapter.reduceState(level,previous?.state ?? null,{background});
           const {remote,repoRoot} = /** @type {{remote: string|null, repoRoot: string|null}} */ (context);
           agents[event.agentId] = {id:event.agentId,harness:event.harness,sessionId:event.sessionId,
-            scope:event.harness === 'opencode' ? 'process' : event.root === undefined ? 'session' : 'worker',
+            scope:event.root === undefined ? 'session' : 'worker',
             ...(event.root === undefined ? {} : {root:event.root}),
             ...(background === undefined ? {} : {background}),process:handle,cwd:event.cwd,repoRoot,remote,
             projectKey:projectKeyFor({remote,repoRoot,cwd:event.cwd}),project:displayProject({remote,repoRoot,cwd:event.cwd}),state: /** @type {import("../types.js").State} */ (state),updatedAt:opts.now()};

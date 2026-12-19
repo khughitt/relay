@@ -9,7 +9,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as relay from 'relay';
-import * as plugin from 'relay/opencode';
 import * as piExtension from 'relay/pi';
 import * as qualification from 'relay/qualification';
 import * as contractStore from 'relay/qualification/store';
@@ -32,8 +31,8 @@ for (const docPath of [
 ]) {
   assert.ok((await readFile(new URL(docPath, packageRoot), 'utf8')).length > 0, docPath);
 }
-assert.deepEqual(Object.keys(piExtension), ['default']); assert.equal(typeof piExtension.default, 'function');
-assert.deepEqual(Object.keys(plugin), ['Relay']); assert.equal(plugin.Relay.constructor.name, 'AsyncFunction');
+assert.deepEqual(Object.keys(piExtension), ['bind']); assert.equal(typeof piExtension.bind, 'function');
+await assert.rejects(import('relay/opencode'), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' });
 const corpus = JSON.parse(await readFile(new URL(import.meta.resolve('relay/fixtures/handles.json')), 'utf8'));
 assert.equal(corpus.schema, 1); assert.ok(corpus.starts.some(c => c.expected === '9007199254740993'));
 const chains = JSON.parse(await readFile(new URL(import.meta.resolve('relay/fixtures/ancestry.json')), 'utf8'));

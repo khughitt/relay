@@ -10,7 +10,7 @@ export function isolatedEnv(root, base = process.env) {
   for (const key of SESSION_VARS) delete env[key];
   return { ...env, RELAY_STATE_DIR: join(root, 'relay-state'), XDG_CONFIG_HOME: join(root, 'xdg'), XDG_STATE_HOME: join(root, 'state'),
     XDG_DATA_HOME: join(root, 'data'), XDG_CACHE_HOME: join(root, 'cache'), CLAUDE_CONFIG_DIR: join(root, 'claude'), CODEX_HOME: join(root, 'codex'),
-    // Temporary files too: relay's tests, npm, OpenCode and Node's own caches otherwise land in
+    // Temporary files too: relay's tests, npm and Node's own caches otherwise land in
     // the host's TMPDIR, outside the root the run removes.
     TMPDIR: join(root, 'tmp') };
 }
@@ -93,7 +93,7 @@ export function tracker(root) {
 // those two are watched by their configuration and credential files only.
 export const WATCHED_FILES = ['.claude/settings.json', '.claude/settings.local.json', '.claude/.credentials.json',
   '.codex/hooks.json', '.codex/config.toml', '.codex/auth.json'];
-export const WATCHED_TREES = ['.config/relay', '.local/state/relay', '.config/opencode', '.local/share/opencode', '.cache/opencode'];
+export const WATCHED_TREES = ['.config/relay', '.local/state/relay'];
 function tree(path) {
   let files = 0, size = 0, mtimeMs = 0;
   const walk = (p) => { const s = lstatSync(p); mtimeMs = Math.max(mtimeMs, s.mtimeMs);

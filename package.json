@@ -9,7 +9,6 @@
   },
   "exports": {
     ".": "./src/index.js",
-    "./opencode": "./integrations/opencode/plugin.js",
     "./pi": "./integrations/pi/index.js",
     "./fixtures/handles.json": "./tests/fixtures/handles.json",
     "./fixtures/ancestry.json": "./tests/fixtures/ancestry.json",
@@ -25,7 +24,6 @@
     "bin/",
     "src/",
     "integrations/forward/*.js",
-    "integrations/opencode/*.js",
     "integrations/pi/*.js",
     "tests/fixtures/handles.json",
     "tests/fixtures/ancestry.json",

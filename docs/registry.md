@@ -2,11 +2,11 @@
 
 Type: data model, protocol; document types 1.
 
-The host-local registry stores active coding-agent sessions, OpenCode processes, and Codex worker threads in `$STATE/agents.json` under an atomic writer lock (`$STATE/agents.lock`) with bounded stale-lock reclamation (`$STATE/agents.lock.reclaim`). See [api.md](api.md) for the root JavaScript exports and CLI flags.
+The host-local registry stores active coding-agent sessions, historical OpenCode processes, and Codex worker threads in `$STATE/agents.json` under an atomic writer lock (`$STATE/agents.lock`) with bounded stale-lock reclamation (`$STATE/agents.lock.reclaim`). See [api.md](api.md) for the root JavaScript exports and CLI flags.
 
 ## State layout and agents.json
 
-`Harness` is the closed union `'claude-code' | 'codex' | 'opencode' | 'agy' | 'pi'`. Agent IDs split at the first colon, preserving all remaining colons in `sessionId`. OpenCode records have `process` scope and raw `sessionId` `opencode:PID`, yielding `id` `opencode:opencode:PID`. This projection preserves existing consumer keys.
+`Harness` is the closed union `'claude-code' | 'codex' | 'opencode' | 'agy' | 'pi'`. Agent IDs split at the first colon, preserving all remaining colons in `sessionId`. OpenCode records have `process` scope and raw `sessionId` `opencode:PID`, yielding `id` `opencode:opencode:PID`. The identity walk still recognizes these processes. Mixed snapshots keep live and unknown rows. Ordinary reaping removes confirmed dead rows. New OpenCode events fail with `UNSUPPORTED_HARNESS` before mutation.
 
 ```ts
 type State = 'idle' | 'working' | 'needs-input' | 'needs-approval' | 'done' | 'error';
@@ -43,11 +43,11 @@ type Snapshot = {
 
 All fields on `Agent` are required except `root` (present only on Codex `worker` rows) and `background` (present only on Claude Code rows after a `Stop` report with readable `background_tasks`). `scope` is `'process'` for OpenCode, `'session'` for Claude Code, `agy` and pi, and for Codex `'session'` without `root` or `'worker'` with `root: 'codex:<session_id>'`; any other combination is `INVALID_SCHEMA`. Counts in `background` are nonnegative safe integers. Validators construct known fields and ignore unknown optional fields; unknown schema versions fail. Objects must be non-null and non-array. `pid` is a positive u32, timestamps and `revision` are nonnegative safe integers, `generation` is a UUID, and paths are absolute. Agent `id`, map key, `harness`, `sessionId`, and `scope` must agree. Raw payloads, tool inputs, prompts, transcripts, commands, and environment values never enter `Snapshot` records.
 
-State directory resolution (`paths(env)` in `src/config/paths.js`):
+State directory resolution (`paths(env)` in `src/bus/paths.js`):
 
 - `$STATE` is `RELAY_STATE_DIR`, else `XDG_STATE_HOME/relay`, else `HOME/.local/state/relay`.
-- Config is `XDG_CONFIG_HOME/relay`, else `HOME/.config/relay`.
-- Empty `XDG_*` bases fall back; an explicit empty or relative `RELAY_STATE_DIR` or `XDG_*` base is invalid (`INVALID_INPUT`).
+- Subscriber selection is separate. Only the absolute path passed to hook or reconciliation selects a file. State resolution ignores `XDG_CONFIG_HOME`.
+- An empty `XDG_STATE_HOME` falls back. `HOME` and nonempty `XDG_STATE_HOME` must be absolute even with an override. Empty or relative `RELAY_STATE_DIR` is `INVALID_INPUT`.
 - `paths()` computes paths only. `$STATE` must be owned by the current user with mode `0700`; new state and control files are written with mode `0600`. An existing `0755` `RELAY_STATE_DIR` is rejected with `IO_ERROR` (relay never silently `chmod`s `$STATE` or unrelated parent directories). Symlinks, wrong-owner or wrong-type entries, and unsafe-mode leaves are rejected.
 - Publication writes a complete private temporary file in `$STATE` and atomically renames it over `$STATE/agents.json`. Atomic rename promises complete visibility, not `fsync` or power-loss durability. Temporary file failures preserve the original snapshot.
 
@@ -116,7 +116,7 @@ Read operations and reaping separate liveness reporting from state mutation (`sr
 - The pretty registry list aligns IDs and labels at the available width and uses
   labelled continuations for long rows. A terminal uses HQ harness colours when
   `NO_COLOR` is empty or unset.
-- `reapRegistry` (`src/bus/transaction.js`, invoked by `relay reap` and `reconcile`) acquires the writer lock, probes every row in `agents.json`, prunes only confirmed-dead processes (`status: 'dead'`), increments `revision` only when at least one key is removed (or when superseding a schema-1 file), and returns `MutationResult` (`{ snapshot, changed, reaped, diagnostics }`).
+- `reapRegistry` (`src/bus/transaction.js`, called after subscriber admission by `relay reap --subscribers FILE` and `reconcile`) acquires the writer lock, probes every row in `agents.json`, prunes only confirmed-dead processes (`status: 'dead'`), increments `revision` only when at least one key is removed (or when superseding a schema-1 file), and returns `MutationResult` (`{ snapshot, changed, reaped, diagnostics }`).
 
 Only confirmed-dead processes are pruned:
 

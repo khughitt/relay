@@ -13,7 +13,7 @@ export async function run(ctx) {
   if (answer === null || answer.toLowerCase() === 's') return { status: 'skipped', reason: answer === null ? 'no terminal' : 'user skipped', observations: {} };
   const { createProcessOps } = await import(pathToFileURL(join(ctx.clone, 'src/index.js')).href);
   const ops = createProcessOps();
-  const processes = sampleHarnessRows(['claude', 'codex', 'opencode']).map((r) => {
+  const processes = sampleHarnessRows(['claude', 'codex']).map((r) => {
     let chain = null, args = null, error = null;
     try { chain = ops.ancestors(r.pid).map((x) => ({ pid: x.pid, ppid: x.ppid, comm: x.comm, tty: x.tty })); } catch (e) { error = e.code; }
     try { args = argSummary(ops.argvOf(r.pid)); } catch (e) { args = { error: e.code }; }
