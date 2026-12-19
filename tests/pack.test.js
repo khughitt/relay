@@ -91,13 +91,15 @@ test('package dry run and installed tarball expose only the documented runtime',
   ])assert.ok(!names.includes(forbidden),`unexpected packaged file: ${forbidden}`);
   for(const name of names)assert.ok(!/\.test\.|lock-worker|^tasks\/|^\.superpowers\/|^docs\/(?:specs|plans|notes|reports)\/|agents\.json|subscribers\.json/.test(name),name);
   const pack=packEntry(JSON.parse((await run('npm',['pack','--json','--pack-destination',temp])).stdout));
-  const consumer=join(temp,'consumer');await mkdir(consumer);await writeFile(join(consumer,'package.json'),'{"private":true,"type":"module"}');
+  const consumer=join(temp,'consumer with spaces');await mkdir(consumer);await writeFile(join(consumer,'package.json'),'{"private":true,"type":"module"}');
   // jsonc-parser is a plain dependency now; an offline install takes it from a tarball of the local copy.
   // --ignore-scripts: its own prepack calls rimraf.
   const dep=packEntry(JSON.parse((await run('npm',['pack','--json','--ignore-scripts','--pack-destination',temp,join(root,'node_modules/jsonc-parser')])).stdout));
   await run('npm',['install','--offline','--ignore-scripts','--no-audit','--no-fund',join(temp,pack.filename),join(temp,dep.filename)],consumer);
   await copyFile(join(root,'tests/fixtures/consumer-smoke.mjs'),join(consumer,'consumer-smoke.mjs'));
   const smoked=await run(process.execPath,['consumer-smoke.mjs'],consumer);assert.match(smoked.stdout,/installed package verified/);
+  await copyFile(join(root,'tests/fixtures/packed-pi.mjs'),join(consumer,'packed-pi.mjs'));
+  await run(process.execPath,['packed-pi.mjs'],consumer);
 });
 test('public Markdown relative links and #fragment anchors resolve',{timeout:20000},async t=>{
   const temp=await mkdtemp(join(tmpdir(),'relay-links-'));t.after(()=>rm(temp,{recursive:true,force:true}));

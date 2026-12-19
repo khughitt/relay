@@ -166,6 +166,22 @@ Unlisted events fail with `UNSUPPORTED_EVENT`; `kind` and `level` derive from ea
 
 A host extension imports the named `bind` function from `relay/pi` and calls it from its default export. It supplies the absolute entry and subscriber paths. An optional absolute Node path pins the interpreter too. Direct execution of `bin/relay.js` uses `#!/usr/bin/env node` and therefore depends on `PATH`.
 
+Install the wrapper alongside the selected Relay dependency. Replace the Node and digest-addressed file paths with the absolute paths for that release. The bin path resolves relative to the same package as the binding.
+
+<!-- pi-wrapper -->
+```js
+import { fileURLToPath } from 'node:url';
+import { bind } from 'relay/pi';
+
+export default function extension(pi) {
+  bind(pi, {
+    node: '/usr/bin/node',
+    bin: fileURLToPath(new URL('../bin/relay.js', import.meta.resolve('relay'))),
+    subscribersPath: '/etc/relay/DIGEST/subscribers.json',
+  });
+}
+```
+
 In `pi` and `pi-rpc`, `bind` validates and captures the paths before registering callbacks. Invalid options throw `INVALID_CONFIG` synchronously. SDK hosts skip registration. Each event runs `relay hook --harness pi --subscribers FILE EVENT` without a shell, in order, with `session_id` and `cwd` as JSON input. The child reads the file on each event. A hook has a five-second limit. The extension returns nothing to pi and logs failures once to `$STATE/pi-extension.log`.
 
 `sessionId` is pi's session id (`agentId: "pi:<session id>"`), which pi also gives its shell tool as `PI_SESSION_ID`. pi 1.1.0 was probed interactively on Linux, with an event log beside the registry (2026-11-25):
