@@ -91,9 +91,9 @@ type WhoamiOptions = ClockOptions & {
 // R1 named root exports (src/index.js):
 STATES: readonly State[];
 paths(env?: Record<string, string | undefined>): Paths;
-adapterFor(harness: Harness): Adapter;
-normalizeEvent(harness: Harness, nativeEvent: string, raw: string | Buffer): Event;
-normalizeHookEvent(harness: Harness, nativeEvent: string, raw: string | Buffer, options: { invokingCwd: string }): HookEvent;
+adapterFor(harness: ActiveHarness): Adapter;
+normalizeEvent(harness: ActiveHarness, nativeEvent: string, raw: string | Buffer): Event;
+normalizeHookEvent(harness: ActiveHarness, nativeEvent: string, raw: string | Buffer, options: { invokingCwd: string }): HookEvent;
 registryEventFor(event: HookEvent): Event | null;
 projectEnvelope(event: HookEvent, subscriber: Subscriber, registry: RegistryAccess): SubscriberEnvelope;
 readNativeInput(stream: NodeJS.ReadableStream, options?: ClockOptions): Promise<Buffer>;
@@ -116,8 +116,8 @@ parseReply(output: string, options?: { limit?: number }): Reply;
 validateSubscribers(value: unknown): SubscriberConfig;
 loadSubscribers(request: { subscribersPath: string; [key: string]: unknown }): Promise<SubscriberConfig>;
 matchSubscribers(config: SubscriberConfig, event: HookEvent): Subscriber[];
-budgetFor(options: { harness?: Harness; nativeEvent?: string; outerMs?: number }): Budget;
-checkBudget(config: SubscriberConfig, budget: Budget, scope: { harness?: Harness; kind: string; nativeEvent?: string }): Subscriber[];
+budgetFor(options: { harness?: ActiveHarness; nativeEvent?: string; outerMs?: number }): Budget;
+checkBudget(config: SubscriberConfig, budget: Budget, scope: { harness?: ActiveHarness; kind: string; nativeEvent?: string }): Subscriber[];
 dispatchHook(request: { subscribersPath: string; harness: ActiveHarness; nativeEvent: string; input: NodeJS.ReadableStream; outerMs?: number }, deps?): Promise<HookResult>;
 reconcile(request: { subscribersPath: string; outerMs?: number }, deps?): Promise<{ result: MutationResult; diagnostics: string[] }>;
 
@@ -179,9 +179,11 @@ An injected `readRegistry` owns its own read options.
 
 `hook`, `reap` and `install` require `--subscribers FILE`. Update flagless calls and reinstall hooks before switching releases. Use a separate file for the new release and keep the prior pair for rollback. For deliberate registry-only operation use `{"schema":3,"searchPath":[],"subscribers":[]}`. Active producers are Claude Code, Codex, agy and pi. Remove OpenCode selectors from new files. A wildcard selects active producers only. Process identity, stored rows and interaction messages retain their own vocabulary.
 
+A well-formed historical `opencode` event still passes schema validation. `applyEvent` rejects it with `UNSUPPORTED_HARNESS` at adapter selection before changing the registry. Malformed events fail validation with `INVALID_SCHEMA`.
+
 `loadSubscribers` requires a plain object with its own absolute, NUL-free `subscribersPath`. It ignores extra keys, including `configDir`. It checks the actual parent and file with `lstat` for current ownership, directory mode 0700 and regular file mode 0600. Missing, unreadable, symlinked or malformed inputs reject the promise with `INVALID_CONFIG`. `paths(env)` selects only registry state and ignores `XDG_CONFIG_HOME`.
 
-`dispatchHook` validates the same path before invoking any loader. A known event uses its native failure reply. Invalid CLI syntax exits 2 before dispatch, with the bounded retry escape preserved for recognizable Stop calls. `reconcile` uses injected paths or resolves state from the injected environment, with a default outer limit of 30000 ms. Invalid requests and file failures prevent pruning and observer delivery. Bounded child recovery still runs and attaches diagnostics to `error.recovery`. Direct `reapRegistry` remains independent of subscribers.
+`dispatchHook` validates the same path before invoking any loader. For a known event, an invalid path produces the native failure reply with `INVALID_CONFIG`. A request missing a string `harness` or `nativeEvent` returns empty stdout, an `INVALID_CONFIG` diagnostic and exit code 1. Named unsupported routes retain their harness or event diagnostic. Invalid CLI syntax exits 2 before dispatch, with the bounded retry escape preserved for recognizable Stop calls. `reconcile` uses injected paths or resolves state from the injected environment, with a default outer limit of 30000 ms. Invalid requests and file failures prevent pruning and observer delivery. Bounded child recovery still runs and attaches diagnostics to `error.recovery`. Direct `reapRegistry` remains independent of subscribers.
 
 A subscriber's `argv[0]` is a command basename, found only in the directories the subscriber file's `searchPath` lists ([adapters.md](adapters.md#subscriber-configuration)). Nothing in the lookup reads `PATH`, the event cwd or the invoking cwd, so the same file selects the same command from every working directory (`src/executable.js`).
 

@@ -36,7 +36,7 @@ type HookKind = 'session-start' | 'prompt' | 'before-tool' | 'after-tool' | 'too
   | 'needs-input' | 'needs-approval' | 'turn-end' | 'turn-error' | 'session-end'
   | 'child-start' | 'child-stop' | 'model-change' | 'compact-start' | 'compact-end';
 type HookEvent = {
-  schema: 2; kind: HookKind; harness: Harness; nativeEvent: string;
+  schema: 2; kind: HookKind; harness: 'claude-code' | 'codex' | 'agy' | 'pi'; nativeEvent: string;
   cwd: string;                       // absolute; the native cwd, or the invoking cwd for agy Stop only
   identity: Fact<{ agentId: string; sessionId: string; root?: string }>;
   facts: Record<string, Fact<unknown>>;   // only the members applicable to this event (below)
@@ -817,7 +817,7 @@ Infrastructure failures (configuration load or schema, budget, input, normalizat
 | agy `Stop` | empty stdout, exit 0 (never `continue`) | `{"decision":"continue","reason"}` |
 | `SessionStart` and other events | diagnostic | not available (no refusal channel) |
 
-**Guardless `INPUT_TOO_LARGE`:** When stdin exceeds the 4 MiB outer read bound (`INPUT_TOO_LARGE`) **and** subscriber configuration has already loaded (including an absent default subscriber file, which loads as empty), passed schema validation, and passed `checkBudget` for `(harness, kind, nativeEvent)` with zero configured guards for that `(harness, kind, nativeEvent)` (ignoring `tools`, since `tool_name` is unknown above 4 MiB), `failureReply` emits a uniform nonblocking continuation across Claude Code, Codex, and `agy`: empty stdout, `INPUT_TOO_LARGE: native input exceeds byte limit` on stderr (with any earlier diagnostics), and exit `0`, with no notice, observer, or registry mutation. In every other case — including when any guard is configured for `(harness, kind, nativeEvent)` (even a `Bash`-only guard on a > 4 MiB `Write`), when config loading (including an explicitly named missing `--subscribers FILE`), schema validation, or budget validation fails, or for any failure code other than `INPUT_TOO_LARGE` — the fail-closed rules above apply unchanged.
+**Guardless `INPUT_TOO_LARGE`:** When stdin exceeds the 4 MiB outer read bound (`INPUT_TOO_LARGE`) **and** subscriber configuration has already loaded (including an explicitly selected private file with no subscribers), passed schema validation, and passed `checkBudget` for `(harness, kind, nativeEvent)` with zero configured guards for that `(harness, kind, nativeEvent)` (ignoring `tools`, since `tool_name` is unknown above 4 MiB), `failureReply` emits a uniform nonblocking continuation across Claude Code, Codex, and `agy`: empty stdout, `INPUT_TOO_LARGE: native input exceeds byte limit` on stderr (with any earlier diagnostics), and exit `0`, with no notice, observer, or registry mutation. In every other case — including when any guard is configured for `(harness, kind, nativeEvent)` (even a `Bash`-only guard on a > 4 MiB `Write`), when config loading (including an explicitly named missing `--subscribers FILE`), schema validation, or budget validation fails, or for any failure code other than `INPUT_TOO_LARGE` — the fail-closed rules above apply unchanged.
 
 A failure in the dedicated addressed-delivery guard abstains. An explicit
 mandatory denial keeps its reason, then mandatory infrastructure failure uses
