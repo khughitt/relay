@@ -322,7 +322,8 @@ type HoldEntry = EntryFrame & {
   `actor: "service"` and a null `operationId`. An `explicit` close is earlier than
   `expiresAt`, has an `operationId`, and names the local user or the exempt session
   when its `releaser` is true.
-- `exemptLive` is null exactly when `exemption` is. `coverage` names each harness once.
+- `exemptLive` is null exactly when `exemption` is. `coverage` names each harness once,
+  with at most four `gaps` each.
 - Log causes are `open`, `membership`, `coverage`, `observe`, `received`, `attach`,
   `detach`, `extend`, `launches`, `explicit` and `expiry`.
 - The 30-day retention starts to apply once the hold is closed, `overflow` and
@@ -349,7 +350,7 @@ type HoldObservation = {
   refs: string[];                // evidence references, at most 4
   fenced: boolean | null;        // whether new work is refused; null when not known
   load: 'drained' | 'busy' | null;
-  stopped: boolean;              // the hold stopped the session's turn
+  stopped: boolean;              // the guard refused this session at least one start
   ended: boolean;                // the turn has ended
   discharged: boolean;           // the closed hold no longer binds the session
   continued: 'prior-work' | 'after-prompt' | null; // how work resumed after the close
@@ -455,7 +456,12 @@ type Milestone<T> = {
 };
 type Verified<T> = Milestone<T> & {
   requestedBy: Actor;            // who asked for the check
-  outcome: 'unknown' | 'incomplete' | 'entry-fenced' | 'parked' | 'quiescent' | 'released';
+  outcome: 'unknown'             // no usable evidence
+    | 'incomplete'               // evidence short of an entry fence or a verified park
+    | 'entry-fenced'             // an entry fence, without a verified park
+    | 'parked'                   // an accepted decision and a verified park
+    | 'quiescent'                // held: a park that also meets the quiescent rules below
+    | 'released';                // discharged after the close
 };
 type BroadcastObservation = {
   revision: number;              // HQ's evidence revision, at least 1
@@ -465,7 +471,10 @@ type BroadcastObservation = {
   park: 'all' | 'empty' | null;  // the session's tasks are parked, or it had none
   resources: boolean;            // its resources are cleaned up
   handoff: boolean;              // its work can be resumed
-  fence: 'entry' | 'sustained' | 'lost' | null;
+  fence: 'entry'                 // the guard refuses the session's new covered writes
+    | 'sustained'                // HQ has established that this lasts until the close
+    | 'lost'                     // guard coverage was lost, such as by a configuration change
+    | null;                      // no fence evidence
   discharged: boolean;           // HQ has released the session
   missing: string | null;        // why evidence is incomplete
 };
@@ -482,7 +491,13 @@ type BroadcastObservation = {
   discharged, except one kept in `invalidation`.
 - An observation with positive evidence (`park`, `resources`, `handoff`, an
   `entry` or `sustained` fence, or `discharged`) needs at least one entry in `refs`.
-  One without needs a `missing` reason. A discharged one has a null `fence`.
+  One without needs a `missing` reason. A discharged one has a null `fence` and a
+  null `missing`.
+- Each milestone's `at` is between `openedAt` and `updatedAt`, and no revision 1
+  milestone is later than the close. An observation's `observedAt` is not later than
+  its milestone's `at`, and in `released` not earlier than the close.
+- Milestones in a row have distinct `operationId`s, except those one check recorded
+  together, so a decision cannot reuse its receipt's ID.
 
 ## Failure modes
 

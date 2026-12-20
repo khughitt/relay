@@ -596,9 +596,11 @@ Interaction error codes (`relay serve`, `relay ask`, `relay inbox`, `relay prese
 | `STALE`, `INVALID_ANSWER`, `LOCAL_ONLY` | Revision mismatch, invalid item values, or remote authorization answer. |
 | `NOT_WAITER`, `NOT_ANSWERED`, `NOT_HANDED`, `NOT_SUPERSEDABLE` | Route ownership or transition precondition failed. |
 | `ID_CONFLICT`, `NOT_FOUND`, `NOT_A_QUESTION` | Conflicting message identity, missing entry/native call, or wrong entry kind. |
+| `BINDING_UNCONFIRMED` | `relay addressed`: a session the operation depends on could not be confirmed alive as the exact process on record, or the recipient has no registered process. |
 | `INVALID_PARTIES` | An addressed answer whose `from` and `to` do not reverse the question's parties. |
 | `NO_RUN`, `RUN_EXISTS`, `RUN_CLOSED`, `RUN_EXPIRED`, `NO_PEER`, `PEER_GONE`, `NOT_A_MEMBER`, `ROLE_TAKEN`, `SAME_SESSION` | `relay peer`: the task's run, or this session's place in it, does not allow the command. |
-| `NO_SESSION`, `WORKER_SESSION`, `UNSUPPORTED_HARNESS`, `SESSION_GONE`, `MESSAGE_TOO_LONG`, `NOT_A_NOTICE` | `relay peer`: no agent session, a worker thread, an unsupported harness, a wait outliving its session, text over 2,000 characters; `seen` on a question. |
+| `NO_SESSION`, `WORKER_SESSION` | `NO_SESSION`: a `relay peer`, `addressed`, `broadcast` or `quiet-host` command that needs an agent session run outside one, or run from a process detached from one; `relay addressed recover` run inside one. `WORKER_SESSION`: `relay peer` or `relay addressed` run from a worker thread. |
+| `UNSUPPORTED_HARNESS`, `SESSION_GONE`, `MESSAGE_TOO_LONG`, `NOT_A_NOTICE` | `relay peer`: an unsupported harness, a wait outliving its session, text over 2,000 characters; `seen` on a question. |
 | `INVALID_MESSAGE`, `INVALID_INPUT`, `INVALID_REQUEST`, `UNKNOWN_OP` | Invalid message, native input/presence/cursor, socket frame, or operation. |
 | `SERVE_RUNNING`, `SERVE_UNAVAILABLE`, `STORE_FAILED` | Existing live service, unavailable socket, or failed durable write requiring restart. |
 | `CLEANUP_FAILED` | `relay serve` exits `1`: a listener or the Codex connector did not close cleanly. |

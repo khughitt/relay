@@ -71,11 +71,13 @@ range) to review one release's history.
 | Machine paths | `git log --all -p --diff-merges=first-parent --format= -- . ':(exclude)tasks' \| grep -E '^\+' \| grep -c -F -f "$RELEASE_PRIVATE_PATHS"` | `0` |
 | Private identities | `git log --all -p --diff-merges=first-parent --format='%an%n%cn%n%B' \| grep -i -c -F -f "$RELEASE_PRIVATE_TERMS"` | `0` |
 | Work hosts, if `$RELEASE_PRIVATE_HOSTS` exists | the same command with `-f "$RELEASE_PRIVATE_HOSTS"` | `0` |
-| Push actors | `gh api --paginate 'repos/khughitt/relay/activity?per_page=100' --jq '.[].actor.login' \| sort -u` | only `khughitt` |
-| Published pre-images | `gh api --paginate 'repos/khughitt/relay/activity?per_page=100' --jq '.[] \| select(.activity_type=="force_push" or .activity_type=="branch_deletion") \| .before' \| while read -r sha; do git merge-base --is-ancestor "$sha" "$REL" \|\| echo "$sha"; done` | no output |
+| Push list | `gh api --paginate 'repos/khughitt/relay/activity?per_page=100' --jq '.[] \| [.actor.login, .activity_type, .before] \| @tsv' > "$RELEASE_ACTIVITY" && wc -l < "$RELEASE_ACTIVITY"` | at least `1` |
+| Push actors | `cut -f1 "$RELEASE_ACTIVITY" \| sort -u` | only `khughitt` |
+| Published pre-images | `awk -F'\t' '$2 == "force_push" \|\| $2 == "branch_deletion" { print $3 }' "$RELEASE_ACTIVITY" \| while read -r sha; do git merge-base --is-ancestor "$sha" "$REL" \|\| echo "$sha"; done` | no output |
 
-The pre-images check is clean only when the push-actors check, which reads the same list,
-printed `khughitt`: a failed `gh` call also prints no commits.
+`$RELEASE_ACTIVITY` is a scratch file outside the repository. The last two checks mean
+nothing unless the push list printed its count: a failed `gh` call prints none and can
+leave a partial file.
 
 A count of `0` is clean only once the patterns are shown to be real. `grep -c -F -f`
 prints `0` for a mistyped term, and how it treats an empty pattern file depends on the
