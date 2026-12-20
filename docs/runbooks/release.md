@@ -23,12 +23,14 @@ Run every step from the main checkout. Name the gh account on every gh command
 4. **Rehearse `REL`.** Clone the repository bare into a scratch directory, tag `REL` there
    (`git -C <scratch>/relay.git tag -a v<version>-rehearsal -m rehearsal "$REL"`), and run
    `node scripts/release/portability.mjs --spec git+file://<scratch>/relay.git#v<version>-rehearsal --commit "$REL"`
-   on both runtimes. Both must print `portability: pass`. A tag cannot be moved, so a
+   on both runtimes. Both must print `portability: pass`. Put both outputs in a task note;
+   step 9 copies them into the publication record. A tag cannot be moved, so a
    git-install defect has to be found here, before anything is pushed.
 5. **Account and remote.** `gh api user --jq .login` prints `khughitt`.
    `gh repo view khughitt/relay --json visibility` shows the expected visibility.
    `git ls-remote --refs origin` lists `refs/heads/main`, at an ancestor of `REL`, and no
-   refs other than earlier release tags.
+   refs other than earlier release tags. Ignore `refs/pull/*` here and in step 6:
+   GitHub keeps those refs for every pull request.
 6. **Push and tag.** Run `git push origin "$REL:refs/heads/main"`, then
    `git tag -a v<version> -m "relay v<version>" "$REL"` and
    `git push origin refs/tags/v<version>`. Then `git ls-remote origin 'refs/tags/v<version>^{}' refs/heads/main`
@@ -41,13 +43,17 @@ Run every step from the main checkout. Name the gh account on every gh command
 8. **Visibility.** Run `gh repo edit khughitt/relay --visibility public --accept-visibility-change-consequences`
    for the first release. After that, check the repository is already public.
 9. **Portability.** Run the same check against the public tag, on both runtimes. It must
-   print `portability: pass`. Record its output in the release's publication record in `records relay/docs/notes/2026-11-04-release-execution-records.md`.
+   print `portability: pass`. Record its output, and the rehearsal output from step 4, in the
+   release's publication record in `records relay/docs/notes/2026-11-04-release-execution-records.md`.
 
 A tag is never moved or deleted. A release that fails after its tag is pushed is fixed
 forward with the next patch version, but only once the failure reproduces. A network,
 DNS, GitHub 5xx or codeload error, or a newly public repository not yet serving
-anonymous fetches, is rerun after a short wait. It is a defect only when it fails the
-same way with the network healthy.
+anonymous fetches, is rerun after a few minutes, at most twice. Before each rerun, check
+the network with `GIT_TERMINAL_PROMPT=0 git ls-remote https://github.com/git/git.git HEAD`,
+which must print one line. If it does not, the network or GitHub is at fault: stop, and
+resume this step later without counting a rerun. It is a defect only when both reruns fail
+the same way and that check passed before each.
 
 ### Privacy review
 
@@ -65,9 +71,13 @@ range) to review one release's history.
 | Machine paths | `git log --all -p --diff-merges=first-parent --format= -- . ':(exclude)tasks' \| grep -E '^\+' \| grep -c -F -f "$RELEASE_PRIVATE_PATHS"` | `0` |
 | Private identities | `git log --all -p --diff-merges=first-parent --format='%an%n%cn%n%B' \| grep -i -c -F -f "$RELEASE_PRIVATE_TERMS"` | `0` |
 | Work hosts, if `$RELEASE_PRIVATE_HOSTS` exists | the same command with `-f "$RELEASE_PRIVATE_HOSTS"` | `0` |
-| Published pre-images | `gh api repos/khughitt/relay/activity --jq '[.[] \| select(.activity_type=="force_push")] \| length'` | `0` |
+| Push actors | `gh api --paginate 'repos/khughitt/relay/activity?per_page=100' --jq '.[].actor.login' \| sort -u` | only `khughitt` |
+| Published pre-images | `gh api --paginate 'repos/khughitt/relay/activity?per_page=100' --jq '.[] \| select(.activity_type=="force_push" or .activity_type=="branch_deletion") \| .before' \| while read -r sha; do git merge-base --is-ancestor "$sha" "$REL" \|\| echo "$sha"; done` | no output |
 
-A count of `0` is clean only once each term is shown to match its source. `grep -c -F -f`
+The pre-images check is clean only when the push-actors check, which reads the same list,
+printed `khughitt`: a failed `gh` call also prints no commits.
+
+A count of `0` is clean only once the patterns are shown to be real. `grep -c -F -f`
 prints `0` for a mistyped term, and how it treats an empty pattern file depends on the
 grep build. A search that prints no count at all has failed; it is not a `0`. So run
 these controls first, from the main checkout, and stop if any fails:
@@ -76,33 +86,39 @@ these controls first, from the main checkout, and stop if any fails:
   file: each holds a real pattern.
 - `grep -c -x -E '[[:space:]]*/?[[:space:]]*' <file>` prints `0` for each pattern file.
   An empty line or a bare `/` matches everything.
-- `pwd -P | grep -c -F -f "$RELEASE_PRIVATE_PATHS"` is at least `1`. The paths file is
-  generated, so one match proves it.
+- `pwd -P | grep -c -F -f "$RELEASE_PRIVATE_PATHS"` and
+  `readlink -f .worktrees | grep -c -F -f "$RELEASE_PRIVATE_PATHS"` are each at least `1`.
+  They prove only the lines that match the checkout and the worktree root. Confirm the
+  other lines by eye.
 - Term by term: `while IFS= read -r t || [ -n "$t" ]; do gh auth status 2>&1 | grep -i -c -F -e "$t"; done < "$RELEASE_PRIVATE_TERMS"`
   prints a count of at least `1` for every line, a final line without a newline included.
   A whole-file check would pass with one good term and one mistyped one.
 
 If a control fails, rebuild that file before reading any search result. Work host names
 cannot be proven against a source, so they live in their own file, which the maintainer
-writes and confirms by eye.
+writes and confirms by eye. A `0` for hosts is only as good as that reading.
 
-The two pattern files live outside the repository, so no private path or name is ever
+The three pattern files live outside the repository, so no private path or name is ever
 committed:
 
 - `$RELEASE_PRIVATE_PATHS` is written at run time from the main checkout:
-  `printf '%s\n' "/home/$USER" "/Users/$USER" "$(df --output=target . | tail -1)" "$(df --output=target "$(readlink -f .worktrees)" | tail -1)"`.
-  That covers the user directories and the storage mounts of the checkout and the worktree root.
+  `printf '%s\n' "/home/$USER" "/Users/$USER" "$(df --output=target . | tail -1)" "$(df --output=target "$(readlink -f .worktrees)" | tail -1)" | grep -v -x / > "$RELEASE_PRIVATE_PATHS"`.
+  That covers the user directories and the storage mounts of the checkout and the worktree
+  root. A checkout on the root filesystem has the mount `/`, which names nothing private and
+  is dropped. If the `pwd -P` or `.worktrees` control then finds no match, append the first
+  private directory of that path by hand.
 - `$RELEASE_PRIVATE_TERMS` holds exactly the terms the term-by-term control can prove:
   the login of the gh account that `gh auth status` lists besides `khughitt`, and the
   employer token in that login.
 - `$RELEASE_PRIVATE_HOSTS` is optional: one work host name per line, written by the
   maintainer.
 
-The record states how many terms and hosts were searched, never the terms.
+The record states how many terms and hosts were searched, never the terms or the hosts.
 
-A non-zero count of published pre-images means GitHub still serves commits that a
-force-push replaced. They stay fetchable by sha. Stop, and decide with the maintainer
-before publishing.
+A printed pre-image is a commit that a force-push replaced or a deleted branch ended at,
+and that `REL`'s history does not contain, so the checks above never read it. GitHub still
+serves it by sha. Stop, and decide with the maintainer before publishing. Do the same for a
+push by anyone else.
 
 The acceptance criterion: no secrets, credentials, transcripts, registry or subscriber
 state, user paths outside historical pre-migration `tasks/` commits, or private identities.

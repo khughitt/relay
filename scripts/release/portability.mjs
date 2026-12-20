@@ -52,7 +52,8 @@ function run(cmd, args, cwd, env) {
   return r;
 }
 
-function checks({ spec, commit, root }) {
+// Each check by name, in order. Exported so a test can run one against crafted files under `root`.
+export function checks({ spec, commit, root }) {
   const consumer = join(root, 'consumer'), manifest = join(consumer, 'package.json');
   const env = isolatedEnv(root, join(root, 'cache'));
   const hash = spec.lastIndexOf('#'), url = spec.slice('git+'.length, hash), ref = spec.slice(hash + 1);

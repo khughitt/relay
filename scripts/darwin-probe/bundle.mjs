@@ -34,9 +34,12 @@ export function packDependencies(relay, dest) {
   const deps = Object.keys(JSON.parse(readFileSync(join(relay, 'package.json'), 'utf8')).dependencies ?? {});
   const lock = JSON.parse(readFileSync(join(relay, 'package-lock.json'), 'utf8')).packages;
   return deps.map((name) => {
-    const dir = join(relay, 'node_modules', name), have = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')).version;
+    const dir = join(relay, 'node_modules', name), { version: have, dependencies } = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
     const want = lock[`node_modules/${name}`]?.version;
     if (have !== want) throw new Error(`${name} ${have} does not match the lock's ${want}`);
+    // Only relay's direct dependencies are packed, so one that needs another package cannot install offline.
+    const nested = Object.keys(dependencies ?? {});
+    if (nested.length) throw new Error(`${name} ${have} declares dependencies of its own (${nested.join(', ')}); pack them too`);
     // --ignore-scripts: a dependency's own prepack may need its dev tools (jsonc-parser's calls rimraf).
     return execFileSync('npm', ['pack', '--silent', '--ignore-scripts', '--pack-destination', dest, resolve(dir)], { encoding: 'utf8' }).trim().split('\n').pop();
   });
