@@ -5,7 +5,11 @@ Type: operator guide; document types 1.
 `relay serve` owns the durable inbox and private local socket. HTTP is optional and
 binds only `127.0.0.1`; relay ships no phone client. The Claude terminal route has
 passing capability evidence for 2.1.332 and user-present tailnet acceptance evidence from 2.1.296. This runbook
-describes operation; the package installs no unit, tailnet service or live hook.
+describes operation: the user unit, phone access, the Claude question route, desk
+commands, recovery, the quiet-host verifier, the admission settings and the Codex
+connector. The package installs no unit, tailnet service or live hook. The contracts it
+operates are [questions.md](../questions.md) (messages, lifecycle, socket and HTTP) and
+[holds.md](../holds.md) (quiet-host holds and broadcasts).
 
 ## User unit
 

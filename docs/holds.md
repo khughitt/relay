@@ -1,8 +1,8 @@
 # Quiet-Host Holds and Broadcasts
 
-Type: protocol; document types 1.
+Type: protocol, data model; document types 1.
 
-This document covers the `quiet-host.` and `broadcast.` operations on `relay serve`'s private local socket: who may call each one, what it records, the exchanges with the HQ verifier, and the errors a caller can receive. The protocol is currently unversioned; the verifier requests inside it carry `schema: 1`. [questions.md](questions.md) defines the socket framing and the inbox these entries share, [api.md](api.md) the CLI commands for [quiet-host holds](api.md#quiet-host-holds) and [broadcasts](api.md#local-broadcasts), and [`inbox-service.md`](runbooks/inbox-service.md) how to operate the service.
+This document covers the `quiet-host.` and `broadcast.` operations on `relay serve`'s private local socket: who may call each one, what it records, the exchanges with the HQ verifier, the stored hold, launch and broadcast entries, and the errors a caller can receive. The protocol is currently unversioned; stored entries and verifier requests carry `schema: 1`. [questions.md](questions.md) defines the socket framing and the inbox these entries share, [api.md](api.md) the CLI commands for [quiet-host holds](api.md#quiet-host-holds) and [broadcasts](api.md#local-broadcasts), and [`inbox-service.md`](runbooks/inbox-service.md) how to operate the service.
 
 ## Quiet-host socket contract
 
@@ -54,12 +54,9 @@ A launcher such as Band asks before it starts work that competes for the
 host, so a hold counts that work while it runs. A `kind: "launch"`,
 `purpose: "quiet-host"` entry records one admitted launch in the inbox store.
 Ordinary inbox, phone, addressed and peer reads have no access to launches,
-exactly as for holds. Its fields are the caller's `id` (a UUID reused on
-retry), `launcher` (the full process handle of a process that outlives the
-launched work, alive at `enter`) and `label` (1-256 bytes of display text, no
-control characters, carrying no authority), and Relay's `state` (`open` or
-`ended`), `live` (`alive`, `gone` or `unknown`, from the last probe of
-`launcher`), `enteredAt`, `endedAt` and `end` (`left` or `launcher gone`).
+exactly as for holds. The caller supplies `id` (a UUID reused on retry),
+`launcher` (the full handle of a process alive at `enter`) and `label`; Relay
+writes the rest of the [launch entry](#launch-entries).
 
 `enter` validates its inputs and probes `launcher` first; a launcher not
 confirmed alive is `BINDING_UNCONFIRMED`. Then, in the same commit chain that
@@ -254,6 +251,238 @@ entrant; HQ still decides whether a write is authorized. A close is followed
 by an independent discharge check for each binding, including an idle
 recipient that never acknowledged. Releasing one request preserves other
 applicable holds and completed parks.
+
+## Stored entries
+
+Holds, launches and broadcasts are entries in the same store as questions and
+notices. They extend the `EntryFrame` in [questions.md](questions.md#messages-and-entries)
+and use the process `Handle` in [registry.md](registry.md#state-layout-and-agentsjson).
+Every entry carries `schema: 1`.
+
+Rules shared by every record below:
+
+- Every field is required, and an unknown field is refused, at each level.
+- Text is nonempty, has no control characters and takes at most 256 UTF-8 bytes.
+  IDs, operation IDs and attachment IDs are UUIDs. Times are epoch milliseconds,
+  and times and revisions are nonnegative integers.
+- `log` keeps the newest sixteen rows, so it can start after the entry's creation.
+  The last row's `seq`, `at` and `state` equal the entry's `seq`, `updatedAt` and
+  `state`.
+- An entry that breaks a rule here is `INVALID_ENTRY`. A write fails and changes
+  nothing; a service start moves the file to `inbox/rejected/`.
+
+```ts
+type LocalUser = { kind: 'local-user' };
+type PeerMember = { agentId: string; process: Handle }; // one exact session; at most 1536 bytes
+type Actor = LocalUser | PeerMember;
+type Live = 'alive' | 'gone' | 'unknown';
+type Exemption = {
+  member: PeerMember;  // the session allowed to keep working
+  reason: string;
+  releaser: boolean;   // quiet-host: whether that session may also close the hold
+};
+```
+
+### Quiet-host hold entries
+
+```ts
+type HoldEntry = EntryFrame & {
+  kind: 'hold';
+  purpose: 'quiet-host';
+  state: 'active' | 'closed';
+  issuer: LocalUser;
+  host: string;
+  openedAt: number;
+  deadline: number;              // when the host should be quiet
+  initialExpiry: number;         // the expiry given at open
+  expiresAt: number;             // the current expiry
+  extensions: { id: string; expiresAt: number; revision: number }[]; // at most 32, oldest first
+  revision: number;              // lifecycle revision: 1 at open, one more per extension and for the close
+  close: { revision: number; at: number; actor: Actor | 'service'; reason: 'explicit' | 'expiry'; operationId: string | null } | null;
+  exemption: Exemption | null;
+  exemptLive: Live | null;       // the exempt session at the last reconciliation
+  snapshot: string | null;       // registry "<generation>:<revision>" at open; null when it could not be read
+  rows: HoldRow[];               // at most 32
+  coverage: { harness: string; version: string; mode: string; configuration: string; covered: boolean; gaps: string[] }[] | null;
+                                 // HQ's latest coverage, at most 16; null without a valid reply
+  gaps: string[];                // at most 4; always empty today
+  overflow: boolean;             // a session could not be given a row
+  inventoryUnavailable: boolean; // the registry could not be read at the last reconciliation while active
+  acquiredAt: number | null;     // first time, by the deadline, that the verdict was "all quiet"
+  deadlineMissed: boolean;       // the deadline passed before that
+};
+```
+
+- `deadline` is at most `initialExpiry`, which is later than `openedAt`.
+- Extensions have distinct IDs, each expiry is later than the one before, and
+  their revisions count up from 2. `expiresAt` is the last extension's expiry, or
+  `initialExpiry` without one.
+- `close` is null exactly while the hold is `active`, and `close.revision` equals
+  the closed entry's `revision`. An `expiry` close has `at` equal to `expiresAt`,
+  `actor: "service"` and a null `operationId`. An `explicit` close is earlier than
+  `expiresAt`, has an `operationId`, and names the local user or the exempt session
+  when its `releaser` is true.
+- `exemptLive` is null exactly when `exemption` is. `coverage` names each harness once.
+- Log causes are `open`, `membership`, `coverage`, `observe`, `received`, `attach`,
+  `detach`, `extend`, `launches`, `explicit` and `expiry`.
+- The 30-day retention starts to apply once the hold is closed, `overflow` and
+  `inventoryUnavailable` are false, and each row is `gone` or discharged. A
+  discharged row that had a wait or was stopped also needs a `continued` value.
+
+```ts
+type HoldRow = {
+  agentId: string;
+  process: Handle | null;        // null when the registry had no usable handle; live is then "unknown"
+  source: 'issuance' | 'entrant'; // registered when the hold opened, or later
+  root: PeerMember | null;       // a worker's root session
+  live: Live;
+  receivedAt: number | null;     // when the session acknowledged the hold
+  waits: { id: string; process: Handle }[]; // attached waits: at most 4, distinct IDs, 768 bytes each
+  waited: boolean;               // a wait was attached while the hold was active
+  woke: boolean;                 // a detach acknowledged the recorded close
+  observation: HoldObservation | null; // HQ's newest valid observation
+  unavailable: boolean;          // the last HQ check gave no valid observation
+};
+type HoldObservation = {
+  revision: number;              // HQ's evidence revision, at least 1
+  configuration: string;
+  refs: string[];                // evidence references, at most 4
+  fenced: boolean | null;        // whether new work is refused; null when not known
+  load: 'drained' | 'busy' | null;
+  stopped: boolean;              // the hold stopped the session's turn
+  ended: boolean;                // the turn has ended
+  discharged: boolean;           // the closed hold no longer binds the session
+  continued: 'prior-work' | 'after-prompt' | null; // how work resumed after the close
+  withheld: string | null;       // another gate that still holds the session
+  missing: string | null;        // why evidence is incomplete
+  root: PeerMember | null;
+};
+```
+
+- An observation with any evidence needs at least one entry in `refs`. One without
+  evidence needs a `missing` reason. Evidence is any non-null or true field among
+  `fenced`, `load`, `stopped`, `ended`, `discharged`, `continued`, `withheld` and `root`.
+- A non-null `continued` needs `discharged: true` and `withheld: null`.
+
+### Launch entries
+
+```ts
+type LaunchEntry = EntryFrame & {
+  kind: 'launch';
+  purpose: 'quiet-host';
+  launcher: Handle;              // a process that outlives the launched work; at most 680 bytes
+  label: string;                 // display text; carries no authority
+  state: 'open' | 'ended';
+  live: Live;                    // the last probe of launcher
+  enteredAt: number;
+  endedAt: number | null;
+  end: 'left' | 'launcher gone' | null;
+};
+```
+
+`endedAt` and `end` are null exactly while the launch is `open`, and `endedAt` is
+never before `enteredAt`. `live` is `gone` exactly when `end` is `launcher gone`.
+Log causes are `enter`, `live` and `end`. [Launch admission](#launch-admission)
+describes the lifecycle.
+
+### Broadcast entries
+
+```ts
+type BroadcastFrame = EntryFrame & {
+  kind: 'hold';
+  state: 'active' | 'closed';
+  issuer: Actor;
+  host: string;
+  openedAt: number;
+  deadline: number;              // later than openedAt; ends delivery, or acquisition for a strong hold
+  revision: 1 | 2;               // lifecycle revision: 1 while active, 2 once closed
+  membershipRevision: number;    // 1 at open, one more per entrant
+  close: { revision: 2; at: number; actor: Actor | 'service';
+    reason: 'received' | 'empty' | 'expiry' | 'withdrawn' | 'explicit'; operationId: string | null } | null;
+  snapshot: string | null;       // registry "<generation>:<revision>" at open; null when it could not be read
+  rows: BroadcastRow[];
+  gaps: string[];                // a strong proposal's externalGaps, at most 4; empty for information
+  overflow: boolean;             // a session or entrant could not be given a row
+  inventoryUnavailable: boolean; // the registry could not be read at open
+};
+type InformationEntry = BroadcastFrame & { purpose: 'information'; text: string };
+type StrongHoldEntry = BroadcastFrame & {
+  purpose: 'shared-subsystem' | 'save-for-shutdown';
+  scope: string;                 // what sessions must stop writing to
+  configuration: string;         // the identity HQ returned when it authorized the hold
+  exemption: Exemption | null;   // always null for save-for-shutdown
+  acquisitionEnded: boolean;     // the deadline passed while the hold was active
+  acquiredAt: number | null;     // when every writer was first verified held, before the deadline
+};
+type BroadcastEntry = InformationEntry | StrongHoldEntry;
+```
+
+- An information broadcast has at most 32 rows, all from `issuance`, and its
+  `membershipRevision` stays 1. A strong hold's row and byte bounds are under
+  [Strong verifier exchange](#strong-verifier-exchange).
+- `close` is null exactly while the broadcast is `active`. The issuer or the local
+  user closes an information broadcast as `withdrawn` and a strong hold as
+  `explicit`, each with an `operationId`. Relay closes only information broadcasts
+  itself, with `actor: "service"` and a null `operationId`: `empty` without rows,
+  `received` once every row has a receipt, or `expiry` with `at` equal to `deadline`.
+- Log causes are `open`, `attempt`, `received`, `decision`, `entrant`,
+  `entry-overflow`, `check`, `acquired`, `acquisition-deadline` and the close reasons.
+- The 30-day retention starts to apply once an information broadcast is closed. A
+  strong hold also needs `inventoryUnavailable` false and every row `released`.
+
+```ts
+type BroadcastRow = {
+  agentId: string;
+  process: Handle | null;        // null when the registry had no usable handle
+  source: 'issuance' | 'entrant';
+  route: string | null;          // how Relay could present the request, as display text
+  attemptedAt: number | null;    // when it was presented at a Stop, before the deadline
+  received: Milestone<{ received: true }> | null;
+  decision: Milestone<{ accepted: boolean; reason: string | null }> | null; // reason is null exactly when accepted
+  parked: Verified<BroadcastObservation> | null;      // first verified park after accepting
+  quiescent: Verified<BroadcastObservation> | null;   // first time verified as held
+  released: Verified<BroadcastObservation> | null;    // HQ's discharge after the close
+  observation: Verified<BroadcastObservation> | null; // HQ's latest evidence before the close
+  invalidation: Verified<{ reason: string; observation: BroadcastObservation | null }> | null;
+                                 // latest check that gave no usable evidence, or found a held row no longer held
+};
+type Milestone<T> = {
+  operationId: string;           // the request that recorded it
+  digest: string;                // SHA-256 in lowercase hex, which tells a replay from a conflict
+  at: number;
+  revision: 1 | 2;               // the broadcast's lifecycle revision then
+  result: T;
+};
+type Verified<T> = Milestone<T> & {
+  requestedBy: Actor;            // who asked for the check
+  outcome: 'unknown' | 'incomplete' | 'entry-fenced' | 'parked' | 'quiescent' | 'released';
+};
+type BroadcastObservation = {
+  revision: number;              // HQ's evidence revision, at least 1
+  configuration: string;         // matches the hold's configuration
+  observedAt: number;
+  refs: string[];                // evidence references, at most 4
+  park: 'all' | 'empty' | null;  // the session's tasks are parked, or it had none
+  resources: boolean;            // its resources are cleaned up
+  handoff: boolean;              // its work can be resumed
+  fence: 'entry' | 'sustained' | 'lost' | null;
+  discharged: boolean;           // HQ has released the session
+  missing: string | null;        // why evidence is incomplete
+};
+```
+
+- Each pair of `agentId` and `process` has one row. A row with a null `process` has
+  no milestones, and an information row has none but `received`.
+- `received`, `decision`, `parked` and `quiescent` come in that order, all before
+  the deadline. `parked` needs an accepted decision and a non-null `park`.
+- `quiescent` also needs `fence: "sustained"`, `resources: true` and
+  `missing: null`, and `handoff: true` for `save-for-shutdown`.
+- `released` is recorded at or after the close, with `revision: 2`,
+  `discharged: true` and `missing: null`. No other milestone's observation is
+  discharged, except one kept in `invalidation`.
+- An observation with positive evidence (`park`, `resources`, `handoff`, an
+  `entry` or `sustained` fence, or `discharged`) needs at least one entry in `refs`.
+  One without needs a `missing` reason. A discharged one has a null `fence`.
 
 ## Failure modes
 

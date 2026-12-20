@@ -2,7 +2,9 @@
 
 Type: protocol, data model; document types 1.
 
-`relay serve` maintains a durable interaction inbox under `$STATE/inbox/`, exposed over a private Unix domain socket (`$STATE/serve.sock`), the CLI (`relay ask`, `relay inbox`, `relay presence`, `relay peer`), and an optional guarded loopback/Tailscale HTTP surface. No root package export is added for interaction modules; the packaged JSON Schema is `schemas/interaction/message.schema.json` and the shipped operator runbook is [`inbox-service.md`](runbooks/inbox-service.md). See [api.md](api.md) for CLI summaries and error codes, and [holds.md](holds.md) for the quiet-host and broadcast operations on the same socket.
+This document covers the durable interaction inbox of `relay serve`: its message and entry records, the question lifecycle, the local socket protocol, addressed questions and notices between agent sessions, peer runs, the HTTP protocol, and the Claude Code and Codex question routes. Messages and stored entries are `schema: 1`. The HTTP protocol is version 1, the `/v1` in its paths; the socket protocol is currently unversioned. [holds.md](holds.md) covers the quiet-host and broadcast operations on the same socket, [api.md](api.md) the CLI commands and error codes, [registry.md](registry.md) the agent rows and process handles that addressed messages bind to, [adapters.md](adapters.md) the hook routes that present them, and [`inbox-service.md`](runbooks/inbox-service.md) how to operate the service.
+
+`relay serve` keeps the inbox under `$STATE/inbox/` and exposes it over a private Unix domain socket (`$STATE/serve.sock`), the CLI (`relay ask`, `relay inbox`, `relay presence`, `relay peer`, `relay addressed`), and an optional guarded loopback/Tailscale HTTP surface. No root package export is added for interaction modules; the packaged JSON Schema is `schemas/interaction/message.schema.json`.
 
 ## Messages and entries
 
@@ -64,7 +66,7 @@ type NoticeBody = { expiresAt: number; title: string; text: string; level: 'info
 
 type QuestionState = 'pending' | 'answered' | 'handed' | 'consumed' | 'unconfirmed'
   | 'undeliverable' | 'released' | 'withdrawn' | 'expired';
-type EntryState = QuestionState | 'active';
+type EntryState = QuestionState | 'active' | 'received' | 'closed' | 'open' | 'ended';
 type EntryFrame = {
   schema: 1;
   id: string;
@@ -92,7 +94,8 @@ type NoticeEntry = EntryFrame & {
   state: 'active' | 'expired';
   seen: boolean;
 };
-type Entry = QuestionEntry | NoticeEntry;
+// AddressedNoticeEntry: "Addressed notices" below. HoldEntry, BroadcastEntry, LaunchEntry: holds.md, "Stored entries".
+type Entry = QuestionEntry | NoticeEntry | AddressedNoticeEntry | HoldEntry | BroadcastEntry | LaunchEntry;
 type Presence = { mode: 'here' | 'away'; updatedAt: number };
 ```
 
@@ -418,9 +421,12 @@ For `relay ask`, an `undeliverable` entry (including one replayed on waiter reat
 | `STALE`, `INVALID_ANSWER`, `LOCAL_ONLY` | Artifact revision mismatch (`refusal:STALE` logged), invalid item values, or remote authorization answer. |
 | `NOT_WAITER`, `NOT_ANSWERED`, `NOT_HANDED`, `NOT_SUPERSEDABLE` | Waiter handle mismatch on `ask`/`handed`, pending `take`, or transition precondition failure. |
 | `ID_CONFLICT`, `NOT_FOUND`, `NOT_A_QUESTION` | Conflicting message content for an existing ID, missing entry/call, or wrong entry kind. |
+| `INVALID_PARTIES` | An addressed answer whose `from` and `to` do not reverse the question's parties. |
 | `NO_RUN`, `RUN_EXISTS`, `RUN_CLOSED`, `RUN_EXPIRED`, `NO_PEER`, `PEER_GONE`, `NOT_A_MEMBER`, `ROLE_TAKEN`, `SAME_SESSION` | `relay peer`: the task's run, or this session's place in it, does not allow the command. |
 | `NO_SESSION`, `WORKER_SESSION`, `UNSUPPORTED_HARNESS`, `SESSION_GONE`, `MESSAGE_TOO_LONG`, `NOT_A_NOTICE` | `relay peer`: no agent session, a worker thread, an unsupported harness, a wait outliving its session, text over 2,000 characters; `seen` on a question. |
 | `INVALID_MESSAGE`, `INVALID_INPUT`, `INVALID_REQUEST`, `UNKNOWN_OP` | Invalid message schema/party/timestamp, duplicate `AskUserQuestion` prompt text, invalid cursor/presence, or malformed socket frame. |
 | `SERVE_RUNNING`, `SERVE_UNAVAILABLE`, `STORE_FAILED` | Existing live `relay serve`, unavailable `$STATE/serve.sock`, or failed durable write requiring restart. |
+| `CLEANUP_FAILED` | `relay serve` exits `1`: a listener or the Codex connector did not close cleanly. |
+| `WATCH_INTERRUPTED` | `relay addressed watch` lost its connection or binding; the message gives the last sequence to resume from with `--since`. |
 | `INVALID_CONFIG`, `INVALID_ENTRY`, `HARNESS_UNAVAILABLE`, `UNSUPPORTED_ROUTE`, `UNEXPECTED_STATE` | Invalid serve configuration, corrupt durable entry, failed harness probe, or unsupported route/state. |
 | `FORBIDDEN`, `UNSUPPORTED_MEDIA`, `TOO_LARGE`, `INTERNAL`, `UNAVAILABLE` | HTTP guard rejection (`403`), non-JSON mutation (`415`), body > 64 KiB (`413`), internal fault (`500`), or shutdown (`503`). |
