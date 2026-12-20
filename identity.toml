@@ -8,9 +8,10 @@ purpose = "Harness adapters, hook dispatch, and a host-local live-agent registry
 # One to three sentences, at most 400 characters: what it does and for whom.
 abstract = """
 Relay normalizes lifecycle and tool-hook events from Claude Code, Codex,
-Antigravity, and pi into a host-local live-agent registry, dispatches synchronous guards
-and asynchronous observers, and serves a durable question inbox for away-from-desk
-decisions.
+Antigravity, and pi into a host-local live-agent registry and dispatches synchronous
+guards and asynchronous observers. Its local service keeps a durable question inbox for
+away-from-desk decisions, carries messages between agent sessions, and records broadcasts
+and quiet-host holds.
 """
 # Documents that are the authority for what is built or decided; each must be tracked.
 authority = ["docs/api.md", "docs/registry.md", "docs/adapters.md", "docs/questions.md", "docs/holds.md"]

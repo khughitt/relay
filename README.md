@@ -4,9 +4,10 @@
 *Harness adapters, hook dispatch, and a host-local live-agent registry*
 
 Relay normalizes lifecycle and tool-hook events from Claude Code, Codex,
-Antigravity, and pi into a host-local live-agent registry, dispatches synchronous guards
-and asynchronous observers, and serves a durable question inbox for away-from-desk
-decisions.
+Antigravity, and pi into a host-local live-agent registry and dispatches synchronous
+guards and asynchronous observers. Its local service keeps a durable question inbox for
+away-from-desk decisions, carries messages between agent sessions, and records broadcasts
+and quiet-host holds.
 
 Authority: `docs/api.md`, `docs/registry.md`, `docs/adapters.md`, `docs/questions.md`, `docs/holds.md`
 <!-- ops:identity end -->
@@ -19,11 +20,18 @@ band (private) · [familiar](https://github.com/khughitt/familiar "Agent pets an
 
 ## Install
 
-To install the CLI from [v0.15.0](https://github.com/khughitt/relay/releases/tag/v0.15.0), use Node.js 22 or newer, npm, and Git:
+To install the CLI from [v0.15.0](https://github.com/khughitt/relay/releases/tag/v0.15.0), use Node.js 22 or newer, npm, and Git.
+
+**Upgrading from v0.14.0 or earlier:** keep the previous release and its subscriber file
+together for rollback, so install each release under its own prefix, as below. Give the new
+release a new subscriber file without OpenCode selectors, and add `--subscribers FILE` to
+every `hook`, `reap` and `install` call. v0.15.0 refuses a file that still names OpenCode
+with `INVALID_CONFIG`, and a hook that can deny then denies.
 
 ```sh
-npm install --global --prefix "$HOME/.local" 'git+https://github.com/khughitt/relay.git#v0.15.0'
-"$HOME/.local/bin/relay" list --json
+RELAY_PREFIX="$HOME/.local/share/relay/v0.15.0"
+npm install --global --prefix "$RELAY_PREFIX" 'git+https://github.com/khughitt/relay.git#v0.15.0'
+"$RELAY_PREFIX/bin/relay" list --json
 ```
 
 With a fresh home and no state-directory overrides, the registry read returns
@@ -42,8 +50,6 @@ Dropbox, install `attr` and run `RELAY_DROPBOX_IGNORE=1 just setup` to mark
 
 Set `SUBSCRIBERS` to the absolute path of your schema-3 file. For registry-only use,
 save `{"schema":3,"searchPath":[],"subscribers":[]}` as a new private file.
-On upgrade, replace flagless calls and remove retired OpenCode selectors from
-new files. Keep the previous release and its file together for rollback.
 
 ```sh
 node bin/relay.js list --json
@@ -55,6 +61,15 @@ node bin/relay.js presence away
 node bin/relay.js inbox list
 ```
 
+`relay serve` also carries messages between agent sessions and records requests to them:
+
+- **Peer runs:** `relay peer` joins two sessions on one task and passes messages between them ([peer runs](docs/questions.md#peer-runs)).
+- **Addressed messages:** `relay addressed` sends a question or a one-way notice to one exact session ([questions](docs/api.md#addressed-questions), [notices](docs/api.md#addressed-notices)).
+- **Broadcasts:** `relay broadcast` informs every registered session, or asks them all to stop writing to a shared subsystem or to save their work before a shutdown ([broadcasts](docs/holds.md#broadcast-socket-contract)).
+- **Quiet-host holds:** `relay quiet-host` asks every session to pause work so that the host is idle until a set time, and withholds new launches meanwhile ([quiet-host holds](docs/api.md#quiet-host-holds)).
+
+The service refuses new addressed messages, broadcasts and holds until the settings under [Configuration](#configuration) allow them. Peer runs need no setting.
+
 Each hook entry written by `relay install` invokes `relay.js` through the installer's own Node binary (or `--node PATH` on Claude Code and Codex) so GUI-launched harnesses find Node >=22 without relying on `#!/usr/bin/env node`.
 
 ## Configuration
@@ -62,6 +77,8 @@ Each hook entry written by `relay install` invokes `relay.js` through the instal
 - **State directory:** `RELAY_STATE_DIR`, else `$XDG_STATE_HOME/relay`, else `$HOME/.local/state/relay` (must be owned by the current user with mode `0700`; existing `0755` directories are rejected with `IO_ERROR`).
 - **Subscriber configuration** requires `--subscribers FILE` on hook, reap and install. Own both the 0700 parent directory and the 0600 regular file. Relay ignores XDG_CONFIG_HOME.
 - **Inbox HTTP & Tailscale guard:** `RELAY_HTTP_PORT` (binds `127.0.0.1`), `RELAY_SERVE_HOST` and `RELAY_SERVE_LOGIN`, and optional `RELAY_CLIENT_DIR`.
+- **Session messaging admission:** `RELAY_ADDRESSED_ADMISSION` (addressed questions), `RELAY_ADDRESSED_NOTICE_ADMISSION` (addressed notices, with the first also set) and `RELAY_BROADCAST_ADMISSION` (broadcasts). Each is `0` by default and provisional: read the [admission steps](docs/runbooks/inbox-service.md#addressed-admission) before setting one to `1`.
+- **Hold verifier:** `RELAY_HOLD_VERIFIER`, the absolute path to HQ's verifier executable. Without it the service refuses new quiet-host holds and any broadcast that asks sessions to stop ([verifier](docs/runbooks/inbox-service.md#quiet-host-verifier)).
 - **Opt-in Codex question connector:** `RELAY_CODEX_BIN`, `RELAY_CODEX_HOME`, `RELAY_CODEX_SOCKET`, and `RELAY_CODEX_EVIDENCE` (`docs/evidence/codex-question-0.166.0.json`).
 
 ## Layout

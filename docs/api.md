@@ -178,7 +178,7 @@ An injected `readRegistry` owns its own read options.
 
 ### Subscriber commands
 
-`hook`, `reap` and `install` require `--subscribers FILE`. Update flagless calls and reinstall hooks before switching releases. Use a separate file for the new release and keep the prior pair for rollback. For deliberate registry-only operation use `{"schema":3,"searchPath":[],"subscribers":[]}`. Active producers are Claude Code, Codex, agy and pi. Remove OpenCode selectors from new files. A wildcard selects active producers only. Process identity, stored rows and interaction messages retain their own vocabulary.
+`hook`, `reap` and `install` require `--subscribers FILE`. Update flagless calls and reinstall hooks before switching releases. Use a separate file for the new release and keep the prior pair for rollback. For deliberate registry-only operation use `{"schema":3,"searchPath":[],"subscribers":[]}`. Active producers are Claude Code, Codex, agy and pi. Remove OpenCode selectors from new files. A wildcard selects active producers only. `integrations/pi` no longer has a default export, so it does not work as a pi extension by itself: a host extension calls its named `bind` ([pi wrapper](adapters.md#pi-translation-rules)). Process identity, stored rows and interaction messages retain their own vocabulary.
 
 A well-formed historical `opencode` event still passes schema validation. `applyEvent` rejects it with `UNSUPPORTED_HARNESS` at adapter selection before changing the registry. Malformed events fail validation with `INVALID_SCHEMA`.
 
@@ -586,7 +586,7 @@ Storage, process, lock, dispatch, install, and model error codes:
 - `AGY_CLASSIFICATION_UNAVAILABLE` (appears only as a diagnostic on `agy` registry mutations when conversation classification is unavailable or capped, never as a thrown error)
 - `INVALID_ROLLOUT`, `INVALID_RECORD`, `UNSUPPORTED_RUNTIME` (agy model resolution requires SQLite support in the running Node)
 
-Interaction error codes (`relay serve`, `relay ask`, `relay inbox`, `relay presence`, `relay peer`; see [questions.md](questions.md#failure-modes), and [holds.md](holds.md#failure-modes) for `relay quiet-host` and `relay broadcast`):
+Interaction error codes (`relay serve`, `relay ask`, `relay inbox`, `relay presence`, `relay peer`, `relay addressed`; see [questions.md](questions.md#failure-modes), and [holds.md](holds.md#failure-modes) for `relay quiet-host` and `relay broadcast`):
 
 | Codes | Meaning |
 | --- | --- |
@@ -596,10 +596,13 @@ Interaction error codes (`relay serve`, `relay ask`, `relay inbox`, `relay prese
 | `STALE`, `INVALID_ANSWER`, `LOCAL_ONLY` | Revision mismatch, invalid item values, or remote authorization answer. |
 | `NOT_WAITER`, `NOT_ANSWERED`, `NOT_HANDED`, `NOT_SUPERSEDABLE` | Route ownership or transition precondition failed. |
 | `ID_CONFLICT`, `NOT_FOUND`, `NOT_A_QUESTION` | Conflicting message identity, missing entry/native call, or wrong entry kind. |
+| `INVALID_PARTIES` | An addressed answer whose `from` and `to` do not reverse the question's parties. |
 | `NO_RUN`, `RUN_EXISTS`, `RUN_CLOSED`, `RUN_EXPIRED`, `NO_PEER`, `PEER_GONE`, `NOT_A_MEMBER`, `ROLE_TAKEN`, `SAME_SESSION` | `relay peer`: the task's run, or this session's place in it, does not allow the command. |
 | `NO_SESSION`, `WORKER_SESSION`, `UNSUPPORTED_HARNESS`, `SESSION_GONE`, `MESSAGE_TOO_LONG`, `NOT_A_NOTICE` | `relay peer`: no agent session, a worker thread, an unsupported harness, a wait outliving its session, text over 2,000 characters; `seen` on a question. |
 | `INVALID_MESSAGE`, `INVALID_INPUT`, `INVALID_REQUEST`, `UNKNOWN_OP` | Invalid message, native input/presence/cursor, socket frame, or operation. |
 | `SERVE_RUNNING`, `SERVE_UNAVAILABLE`, `STORE_FAILED` | Existing live service, unavailable socket, or failed durable write requiring restart. |
+| `CLEANUP_FAILED` | `relay serve` exits `1`: a listener or the Codex connector did not close cleanly. |
+| `WATCH_INTERRUPTED` | `relay addressed watch` lost its connection or binding; the message gives the last sequence to resume from with `--since`. |
 | `INVALID_CONFIG`, `INVALID_ENTRY`, `HARNESS_UNAVAILABLE`, `UNSUPPORTED_ROUTE`, `UNEXPECTED_STATE` | Invalid configuration (including a `serve.sock` path over the platform limit) or durable entry, failed harness version probe, or unsupported route/state. |
 | `FORBIDDEN`, `UNSUPPORTED_MEDIA`, `TOO_LARGE`, `INTERNAL`, `UNAVAILABLE` | HTTP guard, media/body limit, internal failure, or shutdown. |
 
