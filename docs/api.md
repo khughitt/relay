@@ -22,6 +22,7 @@ Companion reference documents:
 - [Live-Agent Registry and Lock Protocol](registry.md): `$STATE/agents.json` schema 2, `$STATE/agents.lock` and `$STATE/agents.lock.reclaim` tokens, start-time intervals, liveness sweeps, and `reapRegistry`.
 - [Harness Adapters, Hook Dispatch, and Model Resolution](adapters.md): `Event` contract, session and terminal process ancestry, per-harness event mappings, Codex worker rows and root retirement, `agy` conversation retirement and subagent rows, Codex and `agy` model resolution, and `relay hook` budgets, guard protocol, and observer protocol.
 - [Interaction Messages, Inbox Service, and Question Routes](questions.md): interaction message and entry schemas, 9-state lifecycle, `$STATE/serve.sock` NDJSON protocol, loopback/Tailscale HTTP guard, and the Claude Code and Codex question routes.
+- [Quiet-Host Holds and Broadcasts](holds.md): `quiet-host.` and `broadcast.` socket operations, launch admission, the HQ verifier exchanges, and their error codes.
 
 ## Public interfaces
 
@@ -536,7 +537,7 @@ Supply the same operation ID when retrying an extension. A successful wait
 reports release only from a correlated service close reply. If the service
 remains unavailable at the last known expiry, the wait reports that outcome
 and exits 1. The next guard lookup determines whether an extension applies.
-See [the quiet-host socket contract](questions.md#quiet-host-socket-contract).
+See [the quiet-host socket contract](holds.md#quiet-host-socket-contract).
 
 `enter` outcomes keep `held` and `unknown` apart:
 
@@ -585,7 +586,7 @@ Storage, process, lock, dispatch, install, and model error codes:
 - `AGY_CLASSIFICATION_UNAVAILABLE` (appears only as a diagnostic on `agy` registry mutations when conversation classification is unavailable or capped, never as a thrown error)
 - `INVALID_ROLLOUT`, `INVALID_RECORD`, `UNSUPPORTED_RUNTIME` (agy model resolution requires SQLite support in the running Node)
 
-Interaction error codes (`relay serve`, `relay ask`, `relay inbox`, `relay presence`, `relay peer`; see [questions.md](questions.md#failure-modes)):
+Interaction error codes (`relay serve`, `relay ask`, `relay inbox`, `relay presence`, `relay peer`; see [questions.md](questions.md#failure-modes), and [holds.md](holds.md#failure-modes) for `relay quiet-host` and `relay broadcast`):
 
 | Codes | Meaning |
 | --- | --- |
@@ -604,7 +605,7 @@ Interaction error codes (`relay serve`, `relay ask`, `relay inbox`, `relay prese
 
 ## Local broadcasts
 
-The [broadcast socket contract](questions.md#broadcast-socket-contract)
+The [broadcast socket contract](holds.md#broadcast-socket-contract)
 defines the private local CLI and socket operations for informational notices,
 shared-subsystem holds and save-for-shutdown. They use the same inbox sequence
 and durable store as addressed questions. The mixed Stop lookup is opt-in

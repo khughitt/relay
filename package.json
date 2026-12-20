@@ -33,6 +33,7 @@
     "docs/registry.md",
     "docs/adapters.md",
     "docs/questions.md",
+    "docs/holds.md",
     "docs/runbooks/registry-lock-repair.md",
     "schemas/",
     "docs/runbooks/inbox-service.md",

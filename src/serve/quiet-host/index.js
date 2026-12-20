@@ -56,7 +56,7 @@ export function createQuietHost({ store, serial, current, commit, subscribe, pro
     }
     return /** @type {Hold} */ ((await commit({ entry, changed: true, error: null })).entry);
   }
-  // Runs inside a serial step after a launch change (docs/questions.md, "Quiet-host launches"):
+  // Runs inside a serial step after a launch change (docs/holds.md, "Launch admission"):
   // the clock closes an expired hold first, then every hold still active is re-saved, so recorded
   // verdicts, acquiredAt and watch pushes follow the launches.
   /** @param {number} now */

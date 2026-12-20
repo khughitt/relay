@@ -1,8 +1,21 @@
 // Proof 2 of the writer-hold plan (relay-580538 Task 4): Relay's service from this tree with HQ's
-// real strong-hold guard, verifier and `hq quiesce`, and the real Tasks CLI, on a disposable host.
-// It runs only when RELAY_PROOF_HQ names an HQ tree (tools/quiet-host-guard) and RELAY_PROOF_TASKS a
-// tasks binary; RELAY_PROOF_REPORT, when set, receives the JSON receipt. Nothing here is live: every
-// state directory, registry, claim and fence is the run's own, and nothing is shut down.
+// real strong-hold guard, verifier and `hq quiesce`, and the real Tasks CLI, on a disposable host
+// (tests/fixtures/writer-hold/disposable-host.js). Each writer is a session.py process in its own
+// transient user scope, named as its harness, running its hooks, tools and CLI calls as its own
+// children; the local user is a session.py process detached from the caller's process tree.
+//
+// It needs `systemd-run --user` and Python 3, and runs only when RELAY_PROOF_HQ names an HQ tree
+// (tools/quiet-host-guard) and RELAY_PROOF_TASKS a tasks binary:
+//
+//   git -C <hq> archive <commit> | tar -x -C <hq-tree>
+//   RELAY_PROOF_HQ=<hq-tree> RELAY_PROOF_HQ_REVISION=<commit> RELAY_PROOF_TASKS=$(command -v tasks) \
+//     RELAY_PROOF_REPORT=<receipt.json> just test-one tests/serve/writer-hold-proof.test.js
+//
+// RELAY_PROOF_REPORT, when set, receives the JSON receipt: each case's row, claim and aggregate
+// evidence before and after, every hold's qualification, and the gaps the run cannot close. The run
+// arranges its own qualification files, so it shows the protocol, not a qualified harness. Nothing
+// here is live: every state directory, registry, claim and fence is the run's own, and nothing is
+// shut down.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -690,7 +703,7 @@ test('writer-hold joint proof on a disposable host', { skip, timeout: 1_800_000 
     { gap: 'other sharing hosts and automation outside hooked sessions are not covered; the import owner must coordinate them independently', owner: 'import owner' },
     { gap: 'a claim Tasks records without a pid (Codex sessions; a Claude session without CLAUDE_PID) stays live by TTL; while HQ holds no binding for its session it withholds park evidence from every row on the host (seen in development runs of this proof before its writers exported CLAUDE_PID)', owner: 'hq-60eb69 (qualification); operator release' },
     { gap: 'Relay names a remaining hold by scope while HQ fences the whole host under any strong hold; after one hold releases, a shared-subsystem hold on another scope still refuses writes but is not reported as remaining', owner: 'relay-372d97' },
-    { gap: 'a same-user process writing Relay\'s socket directly can assert a live registered actor\'s receipt or decision (the documented same-UID trust, docs/questions.md Broadcast socket contract); park and fence evidence still come only from HQ', owner: 'documented limit' },
+    { gap: 'a same-user process writing Relay\'s socket directly can assert a live registered actor\'s receipt or decision (the documented same-UID trust, docs/holds.md Broadcast socket contract); park and fence evidence still come only from HQ', owner: 'documented limit' },
     { gap: 'installed routes, live wiring and rollback-window closure', owner: 'relay-b65f84, relay-887952, hq-50b5f3, relay-2b9c2f, trans-a2455d' },
   );
   failed = false;

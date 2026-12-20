@@ -1,5 +1,5 @@
 // @ts-check
-// Quiet-host launch records (docs/questions.md, "Quiet-host launches"): a process a launcher
+// Quiet-host launch records (docs/holds.md, "Launch admission"): a process a launcher
 // was admitted to start, counted as load by every active hold until it ends.
 import { isDeepStrictEqual } from 'node:util';
 import { validateHandle } from '../handle.js';

@@ -25,6 +25,7 @@ for (const docPath of [
   'docs/registry.md',
   'docs/adapters.md',
   'docs/questions.md',
+  'docs/holds.md',
   'docs/runbooks/inbox-service.md',
   'docs/runbooks/registry-lock-repair.md',
   'docs/evidence/codex-question-0.166.0.json',

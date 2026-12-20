@@ -223,7 +223,7 @@ Keep the production setting unset during the current rollback window. The
 designated rollback reader quarantines quiet-host and addressed entries. Before
 any live writes, the rollback procedure needs a compatible reader or a closed
 rollback window, the inbox backup and tested restore, and authorization for
-activation. The [socket and verifier contract](../questions.md#quiet-host-socket-contract)
+activation. The [socket and verifier contract](../holds.md#quiet-host-socket-contract)
 describes the isolated fixture interface.
 
 ## Addressed admission

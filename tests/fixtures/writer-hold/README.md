@@ -14,21 +14,5 @@ present in that case. A higher observation revision reports a lost guard. The
 final observation follows a separate explicit close and confirms discharge of
 only that hold at lifecycle revision 2. Completed parks survive discharge.
 
-## Joint proof
-
-`tests/serve/writer-hold-proof.test.js` runs these exchanges, then the whole strong-hold
-lifecycle, against HQ's real guard, verifier and `hq quiesce` and the real Tasks CLI, on a
-disposable host (`disposable-host.js`). Each writer is a `session.py` process in its own
-transient user scope, named as its harness, running its hooks, tools and CLI calls as its own
-children; the local user is a `session.py` process detached from the caller's process tree. It
-needs `systemd-run --user`, Python 3 and an HQ tree, and is skipped unless both variables are set:
-
-```sh
-git -C <hq> archive <commit> | tar -x -C <hq-tree>
-RELAY_PROOF_HQ=<hq-tree> RELAY_PROOF_HQ_REVISION=<commit> RELAY_PROOF_TASKS=$(command -v tasks) \
-  RELAY_PROOF_REPORT=<receipt.json> just test-one tests/serve/writer-hold-proof.test.js
-```
-
-The receipt records each case's row, claim and aggregate evidence before and after, every
-hold's qualification, and the gaps the run cannot close. It arranges its own qualification
-files, so it shows the protocol, not a qualified harness; nothing it does is live.
+`tests/serve/writer-hold-proof.test.js` runs these exchanges against real HQ and Tasks tools; its
+header says how to run it.

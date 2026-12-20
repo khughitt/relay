@@ -13,7 +13,7 @@ and asynchronous observers, and serves a durable question inbox for away-from-de
 decisions.
 """
 # Documents that are the authority for what is built or decided; each must be tracked.
-authority = ["docs/api.md", "docs/registry.md", "docs/adapters.md", "docs/questions.md"]
+authority = ["docs/api.md", "docs/registry.md", "docs/adapters.md", "docs/questions.md", "docs/holds.md"]
 # Directories with their own identity.toml, README.md, and AGENTS.md.
 subsystems = []
 

@@ -38,7 +38,7 @@ export function launchStatus(launch) {
   return launch.live === 'alive' ? { state: 'busy', reason: 'admitted launch running' } : { state: 'unverifiable', reason: 'launcher liveness unknown' };
 }
 // Every open launch counts in every active hold: enter admits nothing while a hold is active,
-// so each open launch predates each active hold (docs/questions.md, "Quiet-host launches").
+// so each open launch predates each active hold (docs/holds.md, "Launch admission").
 /** @param {Hold} hold @param {import('../../types.js').LaunchEntry[]} launches */
 export function verdict(hold, launches) {
   if (hold.close) return 'released';

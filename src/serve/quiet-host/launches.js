@@ -1,5 +1,5 @@
 // @ts-check
-// Quiet-host launch admission (docs/questions.md, "Quiet-host launches"). enter decides inside the
+// Quiet-host launch admission (docs/holds.md, "Launch admission"). enter decides inside the
 // inbox commit chain, the same chain that commits hold openings, so every enter and every open is
 // ordered. Launcher probes run outside the chain; their results are applied only to unchanged entries.
 import { isDeepStrictEqual } from 'node:util';
@@ -62,7 +62,7 @@ export function createLaunches({ store, serial, commit, processOps, touchHolds }
             ? { outcome: /** @type {const} */ ('admitted'), id: prior.id }
             : { outcome: /** @type {const} */ ('ended'), id: prior.id, end: endOf(prior) };
         }
-        // Launches are never exempt: any unexpired active hold withholds them (docs/questions.md, "Exemption").
+        // Launches are never exempt: any unexpired active hold withholds them (docs/holds.md, "Launch admission").
         const holds = store.activeHolds().filter((hold) => hold.state === 'active' && hold.expiresAt > now)
           .sort((a, b) => a.expiresAt - b.expiresAt).map((hold) => ({ id: hold.id, expiresAt: hold.expiresAt }));
         if (holds.length) return { outcome: /** @type {const} */ ('held'), holds };
