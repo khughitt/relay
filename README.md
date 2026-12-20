@@ -66,7 +66,7 @@ Each hook entry written by `relay install` invokes `relay.js` through the instal
 
 ## Layout
 
-- `bin/relay.js` — CLI entrypoint (`list`, `reap`, `hook`, `install`, `rollback`, `model`, `serve`, `ask`, `inbox`, `presence`).
+- `bin/relay.js` — CLI entrypoint; commands are listed in the [CLI reference](docs/api.md#cli).
 - `src/` — Core library, process/lock/registry bus (`src/bus/`), harness adapters (`src/adapters/`), hook dispatcher (`src/dispatch.js`), installer and route admission (`src/install/`), host contract store (`src/qualification/`), interaction store (`src/interaction/`), and inbox service (`src/serve/`, `src/routes/`).
 - See the [pi wrapper](docs/adapters.md#pi-translation-rules) for the named `bind` export of relay/pi and its hook queue.
 - `schemas/interaction/message.schema.json` — Packaged JSON Schema for interaction envelopes.

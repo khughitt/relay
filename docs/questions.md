@@ -328,13 +328,12 @@ unspent fallback slots are offered again at the next Stop.
 `status` reports route evidence per recipient harness and boundary
 ([adapters.md](adapters.md#addressed-notice-routes)). No route reports
 `waiting for boundary` yet, because readiness must come from a matched
-qualification record (relay-6ec765). A spent slot appears only as
+qualification record. A spent slot appears only as
 `entry.route.push` or `entry.route.fallback` (boundary, route and time), and
 never means the notice was displayed. **The blocked-wait incident is not
 solved.** A session blocked in a long tool call or a native wait reaches no
-boundary, so a notice to it waits until that call returns. Serve-initiated
-busy routes are owned by relay-a8d664. Manual coordination stays available
-throughout.
+boundary, so a notice to it waits until that call returns. Relay has no
+serve-initiated busy route. Manual coordination stays available throughout.
 
 ## Quiet-host socket contract
 
@@ -537,10 +536,10 @@ Every path, including static assets, is guarded:
 - **Exit codes:** `relay ask` exits `0` on all runtime failures (stdout is the hook reply; runtime errors emit a `relay:` diagnostic on stderr and pass through with empty stdout so the native terminal UI handles the question) and exits `2` on argv usage errors.
 - **`PreToolUse` reply encoding:**
   - When an answer is delivered (`outcome: 'answered'`), `allowReply` returns `hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", updatedInput: { questions, answers } }`, where `updatedInput.answers` maps each question's prompt text to the selected option label(s) or free text.
-  - When declined (`outcome: 'declined'`), `allowReply` returns `permissionDecision: "allow"` with `updatedInput: { questions, answers: {} }` and `additionalContext: "The user declined to answer AskUserQuestion in the relay inbox."`
+  - When declined (`outcome: 'declined'`), `allowReply` returns `permissionDecision: "allow"` with every answer in `updatedInput.answers` set to `"(declined)"` and `additionalContext: "The user chose not to answer these questions."`
   - When released via `--handback` (`state: 'released'`) or passed through while `presence` is `'here'`, `relay ask` exits `0` with empty stdout.
-  - When withdrawn, expired, or `undeliverable` without `--handback`, `denyReply` returns `permissionDecision: "deny"` with a `permissionDecisionReason` explaining that the question closed in the relay inbox and the agent should not retry or wait.
-- **`PostToolUse` receipt confirmation:** Reads `tool_response.answers` (or `tool_input.answers`) and sends `confirm` to `relay serve`.
+  - When withdrawn, or when expired or `undeliverable` without `--handback`, `denyReply` returns `permissionDecision: "deny"` with a `permissionDecisionReason` naming why the question closed and telling the agent not to wait for an answer.
+- **`PostToolUse` receipt confirmation:** Reads `tool_response.answers` and sends `confirm` to `relay serve`.
 - **Duplicate question text refusal:** Because Claude Code keys `tool_input.answers` and `tool_response.answers` by prompt text (`question`), an `AskUserQuestion` call carrying duplicate `question` text within the same form fails `toQuestion` with `INVALID_INPUT` (`AskUserQuestion carries duplicate question text`), logs a diagnostic on stderr, and passes through to the native terminal UI even while presence is `'away'`.
 - **Capability gate:** `docs/evidence/claude-code-answer-routes.json` records the five passing capability rows (`terminal-answer`, `deny-stops`, `receipt`, `release`, `under-denial`) for Claude Code `2.1.332` (initial user-present tailnet acceptance passed phone answer, phone defer, and desk withdrawal at `2.1.296`). Installing the route via `relay install --harness claude-code ... --with ask` requires this evidence file (see [`inbox-service.md`](runbooks/inbox-service.md#installing-the-question-route); for re-probing an upgraded version, see `docs/runbooks/answer-route-probes.md` in the repository).
 

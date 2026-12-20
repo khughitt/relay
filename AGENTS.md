@@ -27,8 +27,7 @@ Code follows `tools/code-organization.md`.
   Capture full stdout to a persistent file, name its path, and read the warnings,
   halts and required sections in bounded pieces. Report capture errors and other
   summary errors as failures.
-- Work in a task worktree under the main checkout's .worktrees directory (`work-link --ensure .worktrees`, `git worktree add`, and `git worktree lock`).
-- Run `just setup` immediately after creating a worktree. It links the .worktrees directory, installs the sole runtime npm dependency (`jsonc-parser`, used only by `relay install`) plus development-only TypeScript and Node 22 types. For a Linux checkout synced by Dropbox, use `RELAY_DROPBOX_IGNORE=1 just setup` with `attr` installed to mark `node_modules` ignored.
+- Run `just setup` immediately after creating a worktree. It links the .worktrees directory, installs the sole runtime npm dependency (`jsonc-parser`, used only by `src/install/`) plus development-only TypeScript and Node 22 types. For a Linux checkout synced by Dropbox, use `RELAY_DROPBOX_IGNORE=1 just setup` with `attr` installed to mark `node_modules` ignored.
 - Install `git config core.hooksPath .githooks` in a new clone so hooks run through the vendored `ops` front door.
 
 ## Gates
@@ -39,7 +38,6 @@ Code follows `tools/code-organization.md`.
 - Relay's registered pre-release stage skips routine broad local tests (`test`, `test-fast`) by default; `check-code` runs at every stage, including in the commit and push hooks. A valid `.tt.toml` at the invoking checkout's Git root overrides the stage default. Do not rerun broad targets solely for a commit or gate. Policy skips are not passing tests.
 - Use `just test-full` to force the full test suite, and `just check` to run strict `tsc --checkJs --noEmit` across `src/`, `bin/`, and `tests/types/`. Read `docs/test-execution-policy.md` for current activation state and coverage gaps. Fast and full commands intentionally run the same suite.
 - Test the Node 22 floor as well as the development runtime. The suite includes a local tarball install/CLI smoke test (`tests/pack.test.js`) and real Linux IPC/process tests.
-- Before removing a worktree, harvest its timing logs with `tt-report`.
 
 ## Layout
 
@@ -55,8 +53,5 @@ Code follows `tools/code-organization.md`.
 ## Rules
 
 - Planned work requires reviewed specs and plans before implementation. Reuse the approved extraction spec in `ops`; `tasks` identity has a separate design gate.
-- New design specs, implementation plans, briefs, and handoffs go under the project's detached records directory (`records relay/docs/specs/`, `records relay/docs/plans/`, `records relay/docs/notes/`), committed in the `records` repository, never in this tree. Reference documents tracked in this tree (`docs/*.md`, `docs/runbooks/*.md`, `README.md`, `AGENTS.md`) are revised in place.
-- Use conventional commits without AI attribution.
 - Runtime: Node >=22, ES modules, Node built-ins. No presentation dependencies.
-- GitHub owner is `khughitt`; check the active `gh` account (`gh auth status`) before every `gh` write.
 - Never register a live hook until the installation and capability gates pass.
