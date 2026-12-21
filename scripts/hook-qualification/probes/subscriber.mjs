@@ -1,15 +1,50 @@
 // Live-probe programs, one file for both kinds of caller:
 //   relay subscriber:  subscriber.mjs LOGDIR observe | guard WORD | notice SIZE MARKER [FILL] | hang SECONDS
+//                      | stopguard first|wake TIMELINE | stopguard exact TIMELINE REASON
 //     guard denies when its envelope mentions WORD and allows otherwise; notice returns SIZE characters
 //     (JavaScript string length) of context framed by BEGIN-MARKER and END-MARKER, filled with FILL
 //     (one UTF-16 unit, default c); hang never replies.
+//     stopguard is the agy Stop guard, deciding on the envelope's event.facts executionNum and fullyIdle. Its
+//     policy: first denies every Stop at executionNum 0; wake denies only a Stop with fullyIdle true at
+//     executionNum 0; both reply with a fresh 8-byte hex ID as `relay addressed get <ID>`. exact denies the
+//     Stop at executionNum 0 with REASON and allows the re-fire, so it never denies twice in a turn. Every
+//     decision is appended to TIMELINE as { source: 'guard', policy, decision, id, reason, executionNum,
+//     fullyIdle, conversationId, at } before the reply, and its record carries the decision as `stopguard`.
+//     The mode is one word, so verdict.mjs's records() parses the record name.
 //   native hook:       subscriber.mjs LOGDIR native LABEL | sleep LABEL SECONDS
 //     native records the harness's own payload; sleep also holds the hook SECONDS and logs its start and
 //     end (epoch milliseconds) to LOGDIR/schedule.jsonl, so two matching hooks show parallel or serial.
 //     The native event name is the payload's hook_event_name (Claude Code, Codex) or hookEventName (agy).
 // Every invocation records its input under LOGDIR as <ms>-<pid>-<mode>-<kind>-<event>.json.
+import { randomBytes } from 'node:crypto';
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+
+/** The agy Stop guard's policies: whether a Stop at this executionNum and fullyIdle is denied. */
+const STOP_POLICIES = Object.freeze({
+  first: (/** @type {number|null} */ executionNum) => executionNum === 0,
+  wake: (/** @type {number|null} */ executionNum, /** @type {boolean|null} */ fullyIdle) => executionNum === 0 && fullyIdle === true,
+  exact: (/** @type {number|null} */ executionNum) => executionNum === 0,
+});
+/** A fact's value when relay read it as valid, else null. @param {any} fact */
+const factValue = (fact) => fact?.status === 'valid' ? fact.value : null;
+
+/**
+ * The stopguard decision for one envelope, or an error message for a policy or argument it cannot run.
+ * @param {string[]} args POLICY TIMELINE [REASON] @param {any} event the envelope's event
+ */
+function stopDecision(args, event) {
+  const [policy, timeline, exactReason] = args;
+  if (!Object.hasOwn(STOP_POLICIES, policy)) return { error: `unknown stopguard policy ${policy}` };
+  if (!timeline) return { error: 'stopguard needs a TIMELINE path' };
+  if (policy === 'exact' && !exactReason) return { error: 'stopguard exact needs a REASON' };
+  const executionNum = factValue(event?.facts?.executionNum), fullyIdle = factValue(event?.facts?.fullyIdle);
+  const deny = STOP_POLICIES[/** @type {keyof typeof STOP_POLICIES} */ (policy)](executionNum, fullyIdle);
+  const id = deny && policy !== 'exact' ? randomBytes(8).toString('hex') : null;
+  const reason = !deny ? null : policy === 'exact' ? exactReason : `relay addressed get ${id}`;
+  return { timeline, line: { source: 'guard', policy, decision: deny ? 'deny' : 'allow', id, reason, executionNum, fullyIdle,
+    conversationId: factValue(event?.identity)?.sessionId ?? null } };
+}
 
 const [logDir, mode, ...args] = process.argv.slice(2);
 const started = Date.now();
@@ -23,7 +58,22 @@ process.stdin.on('end', () => {
   const kind = native ? args[0] : parsed.event?.kind ?? 'none';
   const event = native ? parsed.hook_event_name ?? parsed.hookEventName ?? 'none' : parsed.event?.nativeEvent ?? 'none';
   mkdirSync(logDir, { recursive: true, mode: 0o700 });
-  writeFileSync(join(logDir, `${started}-${process.pid}-${mode}-${kind}-${event}.json`), input || '{}', { mode: 0o600 });
+  const record = join(logDir, `${started}-${process.pid}-${mode}-${kind}-${event}.json`);
+  if (mode === 'stopguard') {
+    const decided = stopDecision(args, parsed.event);
+    if ('error' in decided) {
+      writeFileSync(record, input || '{}', { mode: 0o600 });
+      process.stderr.write(`probe subscriber: ${decided.error}\n`);
+      process.exitCode = 2;
+      return;
+    }
+    const { timeline, line } = decided;
+    writeFileSync(record, JSON.stringify({ ...parsed, stopguard: { policy: line.policy, decision: line.decision, id: line.id, reason: line.reason } }), { mode: 0o600 });
+    appendFileSync(timeline, `${JSON.stringify({ ...line, at: Date.now() })}\n`, { mode: 0o600 });
+    process.stdout.write(JSON.stringify(line.decision === 'deny' ? { decision: 'deny', reason: line.reason } : { decision: 'allow' }));
+    return;
+  }
+  writeFileSync(record, input || '{}', { mode: 0o600 });
   if (mode === 'guard') {
     const word = args[0];
     process.stdout.write(JSON.stringify(input.includes(word) ? { decision: 'deny', reason: `PROBE-DENY ${word} by the probe subscriber` } : { decision: 'allow' }));

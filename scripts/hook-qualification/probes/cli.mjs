@@ -273,12 +273,13 @@ const HARNESSES = {
  * harness's print driver); the probe context carries the session mode for mode-aware model programs.
  * This function owns the run directory, relay wiring, monitoring and cleanup. `network` lists the visible interfaces.
  * `hostEnv` is where a harness module looks up its binary (agy: AGY_BIN, HOME); it never reaches the session.
- * `harnessExec` (tests only) gives the argv that runs the resolved binary.
+ * `harnessExec` (tests only) gives the argv that runs the resolved binary. `turnTiming` (tests only) shortens a turn-driving
+ * probe's quiet period and limit ({ quietMs, limitMs }, agy.mjs's TURN by default).
  * @param {{harness: string, probe: string, output: string, mode?: string, relay?: string, harnessBin?: string, node?: string, network?: () => string[],
- *   hostEnv?: Record<string, string|undefined>, harnessExec?: (binary: string) => string[]}} options
+ *   hostEnv?: Record<string, string|undefined>, harnessExec?: (binary: string) => string[], turnTiming?: {quietMs?: number, limitMs?: number}}} options
  */
 export async function runProbe({ harness, probe, output, mode = 'interactive', relay = ROOT, harnessBin, node = process.execPath, network = interfaces,
-  hostEnv = process.env, harnessExec }) {
+  hostEnv = process.env, harnessExec, turnTiming }) {
   const visible = network();
   if (visible.length !== 1 || visible[0] !== 'lo') fail(`refusing to run: interfaces ${visible.join(', ')} are visible; run under bwrap --unshare-net so only loopback exists`);
   if (!Object.hasOwn(HARNESSES, harness)) fail(`unknown harness ${harness}`);
@@ -329,7 +330,7 @@ export async function runProbe({ harness, probe, output, mode = 'interactive', r
     } else {
       terminal = privateTmux({ root, label: `relay-probe-${probe}`, owner, log });
       await terminal.start(session.command, dirs.work);
-      await definition.flow({ ...ctx, terminal, session, log, phase: phases.swap, has: (/** @type {string} */ text) => async () => (await terminal.pane()).includes(text),
+      await definition.flow({ ...ctx, terminal, session, log, turnTiming, phase: phases.swap, has: (/** @type {string} */ text) => async () => (await terminal.pane()).includes(text),
         seen: (/** @type {RegExp} */ pattern) => () => readdirSync(dirs.subs).some((file) => pattern.test(file)),
         mentions: (/** @type {string} */ text) => () => readdirSync(dirs.subs).some((file) => readFileSync(join(dirs.subs, file), 'utf8').includes(text)) });
       await terminal.waitFor('session exit', async () => !(await terminal.alive()), 90000);

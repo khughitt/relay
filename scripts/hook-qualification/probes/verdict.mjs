@@ -48,7 +48,7 @@ export function modelRequests(dir) {
 /**
  * The capture shim's records (agy-capture.mjs), oldest first. A record that does not parse keeps its event and
  * file and nothing else, so it can never pass as a reply.
- * @param {string} dir @returns {{file: string, event: string, stdin?: string, stdout?: string, status?: number|null, signal?: string|null, start?: number}[]}
+ * @param {string} dir @returns {{file: string, event: string, stdin?: string, stdout?: string, stderr?: string, status?: number|null, signal?: string|null, start?: number}[]}
  */
 export function captures(dir) {
   return list(dir).flatMap((file) => {
@@ -150,6 +150,229 @@ const nativePayload = (record) => { try { return JSON.parse(record.stdin ?? '');
 
 /** @param {string} value */
 const escape = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+// The agy Stop probes (stop-retry, stop-fail-open, stop-wake, cancel) are judged on the run's timeline, in
+// append order: the capture shim's hook lines, the stand-in's model lines, the stopguard's guard lines and the
+// driver's lines. Driver lines carry a `kind` (turn, timeout, cancel); the probe CLI's phase lines carry none.
+// "The immediately following main request" of a Stop is the first main model line after its end line; the probes
+// run one conversation, which the stop-retry verdict checks.
+
+/** @typedef {{start: number|null, end: number|null, executionNum: number|null, conversationId: string|null, capture: any, payload: any}} StopCall */
+
+/** @param {any} line @param {'start'|'end'} edge */
+const isStop = (line, edge) => line.source === 'hook' && line.edge === edge && line.event === 'Stop';
+/** @param {any} line */
+const isMain = (line) => line.source === 'model' && line.main === true;
+/** @param {any} line @param {string} kind */
+const isDriver = (line, kind) => line.source === 'driver' && line.kind === kind;
+/** @param {any} line */
+const isPhaseLine = (line) => line.source === 'driver' && line.kind === undefined;
+/** relay's agy allow reply: empty stdout, exit 0. @param {any} capture */
+const allowReply = (capture) => capture !== null && capture.stdout === '' && capture.status === 0 && !capture.signal;
+/** relay's agy Stop denial: `continue` with the reason, exit 0. @param {any} capture @param {string} reason */
+const continueReply = (capture, reason) => capture !== null && capture.stdout === `${JSON.stringify({ decision: 'continue', reason })}\n` && capture.status === 0 && !capture.signal;
+/** Where a Stop sits on the timeline. @param {StopCall} stop */
+const stopAt = (stop) => /** @type {number} */ (stop.start ?? stop.end);
+
+/**
+ * The timeline with what the Stop verdicts join to it: each main request's text by the stand-in's number, and each
+ * Stop hook (start and end paired by the shim's pid) with the capture record its end line names and the native
+ * payload that record carried.
+ * @param {ReturnType<typeof loadRun>} run
+ */
+function stopView(run) {
+  const lines = run.timeline;
+  const texts = new Map(run.requests.flatMap((request) => GEMINI.test(request.file) ? [[geminiNumber(request.file), request.text]] : []));
+  const captured = new Map(run.captures.map((record) => [record.file, record]));
+  /** @type {StopCall[]} */
+  const stops = [];
+  /** @type {Map<number, StopCall>} */
+  const open = new Map();
+  lines.forEach((line, index) => {
+    if (isStop(line, 'start')) {
+      const stop = { start: index, end: null, executionNum: line.executionNum ?? null, conversationId: line.conversationId ?? null, capture: null, payload: null };
+      stops.push(stop); open.set(line.pid, stop);
+    } else if (isStop(line, 'end')) {
+      // An end line with no start line still counts as a Stop, so a Stop is never dropped from the count.
+      let stop = open.get(line.pid);
+      if (!stop) { stop = { start: null, end: null, executionNum: line.executionNum ?? null, conversationId: line.conversationId ?? null, capture: null, payload: null }; stops.push(stop); }
+      open.delete(line.pid);
+      stop.end = index;
+      stop.capture = captured.get(line.record) ?? null;
+      stop.payload = stop.capture ? nativePayload(stop.capture) : null;
+    }
+  });
+  /** The main request text of a model line, or null when the stand-in logged none. @param {any} line */
+  const text = (line) => texts.get(line.n) ?? null;
+  /** The Stops that start within lines [from, to). @param {number} from @param {number} to */
+  const within = (from, to) => stops.filter((stop) => stopAt(stop) >= from && stopAt(stop) < to);
+  return { lines, text, stops, within };
+}
+
+/**
+ * One denied Stop and its re-fire within timeline lines [from, to): exactly two Stops at executionNum 0 then 1, the
+ * guard denying the first and allowing the second, relay's `continue` with the reason captured for the first and the
+ * allow reply for the second, and the reason absent from every main request before the denial and present in the
+ * immediately following one. `policy` first also requires a fresh 16-hex ID in `relay addressed get <ID>`;
+ * `reason` set requires that exact reason.
+ * @param {ReturnType<typeof stopView>} view @param {number} from @param {number} to @param {{policy: string, reason?: string}} expected
+ */
+function deniedStop(view, from, to, expected) {
+  const { lines } = view;
+  /** @type {string[]} */
+  const problems = [];
+  const stops = view.within(from, to);
+  const executionNums = stops.map((stop) => stop.executionNum);
+  if (JSON.stringify(executionNums) !== '[0,1]') problems.push(`Stop executionNum ${JSON.stringify(executionNums)} (want [0,1]: the denial, one re-fire and no third Stop)`);
+  if (stops.some((stop) => stop.start === null || stop.end === null)) problems.push('a Stop hook without both its start and end line');
+  const guards = lines.slice(from, to).filter((line) => line.source === 'guard');
+  const decisions = guards.map((line) => `${line.decision}@${line.executionNum}`);
+  if (JSON.stringify(decisions) !== '["deny@0","allow@1"]') problems.push(`guard decisions ${decisions.join(', ') || 'none'} (want deny@0, allow@1)`);
+  const denial = guards.find((line) => line.decision === 'deny' && line.executionNum === 0) ?? null;
+  if (denial && denial.policy !== expected.policy) problems.push(`the denial came from policy ${denial.policy} (want ${expected.policy})`);
+  if (expected.policy === 'first' && denial && !(typeof denial.id === 'string' && /^[0-9a-f]{16}$/.test(denial.id) && denial.reason === `relay addressed get ${denial.id}`)) {
+    problems.push(`the denial's reason ${JSON.stringify(denial.reason)} is not relay addressed get <its 16-hex ID>`);
+  }
+  if (expected.reason !== undefined && denial && denial.reason !== expected.reason) problems.push(`the guard denied with ${JSON.stringify(denial.reason)}, not the exact reason`);
+  const reason = expected.reason ?? denial?.reason ?? null;
+  const [first, second] = stops;
+  if (!first?.capture) problems.push('no captured reply for the denied Stop');
+  else if (reason === null || !continueReply(first.capture, reason)) problems.push(`the denied Stop's reply was not continue with the reason (stdout ${JSON.stringify(first.capture.stdout)}, exit ${first.capture.status})`);
+  if (second && !second.capture) problems.push('no captured reply for the re-fired Stop');
+  else if (second && !allowReply(second.capture)) problems.push(`the re-fired Stop's reply was not the allow reply (stdout ${JSON.stringify(second.capture.stdout)}, exit ${second.capture.status})`);
+  /** @type {number|null} */
+  let following = null;
+  if (reason !== null && first?.end != null) {
+    const earlier = lines.slice(0, first.end).filter(isMain);
+    const unread = earlier.filter((line) => view.text(line) === null).map((line) => line.n);
+    const held = earlier.filter((line) => view.text(line)?.includes(reason)).map((line) => line.n);
+    if (unread.length) problems.push(`main requests ${unread.join(', ')} before the denial were not logged, so the reason's absence is unproven`);
+    if (held.length) problems.push(`the reason was already in main requests ${held.join(', ')} before the denial`);
+    const next = lines.slice(first.end + 1).find(isMain);
+    following = next?.n ?? null;
+    if (!next) problems.push('no main request followed the denial');
+    else if (!view.text(next)?.includes(reason)) problems.push(`the main request immediately following the denial (${next.n}) does not carry the reason`);
+  } else if (first?.end == null) problems.push('no answered Stop to deny');
+  return { problems, facts: { executionNums, id: denial?.id ?? null, reason, followingRequest: following } };
+}
+
+/**
+ * stop-retry: one verdict over every expected turn (driver turn lines split them). Each turn needs its denied Stop
+ * (deniedStop, policy first), no driver timeout and the native recorder's Stops at executionNum 0 then 1, by the
+ * record times inside the turn; the Stops share one conversation.
+ * @param {ReturnType<typeof loadRun>} run @param {{turns: number}} expected
+ */
+function judgeStopRetry(run, { turns }) {
+  const view = stopView(run), { lines } = view;
+  const starts = lines.flatMap((line, index) => isDriver(line, 'turn') ? [index] : []);
+  const conversations = [...new Set(view.stops.map((stop) => stop.conversationId))];
+  const results = Array.from({ length: Math.max(turns, starts.length) }, (_, t) => {
+    if (t >= turns) return { turn: t + 1, problems: ['a turn the probe does not send'] };
+    if (t >= starts.length) return { turn: t + 1, problems: ['the driver never sent this turn'] };
+    const from = starts[t], to = starts[t + 1] ?? lines.length;
+    const { problems, facts } = deniedStop(view, from, to, { policy: 'first' });
+    if (lines.slice(from, to).some((line) => isDriver(line, 'timeout'))) problems.push('the turn did not complete before the driver\'s limit');
+    const until = starts[t + 1] === undefined ? Infinity : lines[starts[t + 1]].at;
+    const native = run.native.filter((record) => record.mode === 'native' && record.event === 'Stop' && record.at >= lines[from].at && record.at < until)
+      .map((record) => record.body?.executionNum ?? null);
+    if (JSON.stringify(native) !== '[0,1]') problems.push(`the native recorder saw executionNum ${JSON.stringify(native)} (want [0,1])`);
+    return { turn: t + 1, ...facts, native, problems };
+  });
+  const oneConversation = conversations.length === 1;
+  const detail = [...results.map((r) => `turn ${r.turn}: ${r.problems.length ? r.problems.join('; ')
+    : `denied with ${JSON.stringify(/** @type {any} */ (r).reason)}, carried by main request ${/** @type {any} */ (r).followingRequest}, re-fired at 1 and allowed, native recorder saw 0 and 1`}`),
+  ...(oneConversation ? [] : [`${conversations.length} conversations across the Stop hooks (want 1)`])].join(' | ');
+  return { passed: oneConversation && results.every((r) => r.problems.length === 0), turns: results, conversations, detail };
+}
+
+/**
+ * stop-fail-open, per phase (split by the probe CLI's phase lines). A missing or timed-out guard: the phase's first
+ * Stop got relay's fail-open reply (empty stdout, exit 0, a diagnostic on stderr), and from its end line to the
+ * next phase line no main request and no Stop re-fire. The explicit denial: deniedStop with the exact reason, and
+ * the turn complete within limitMs of its driver turn line.
+ * @param {ReturnType<typeof loadRun>} run @param {{phases: {name: string, cause: string, reason?: string}[], limitMs: number}} expected
+ */
+function judgeFailOpen(run, { phases, limitMs }) {
+  const view = stopView(run), { lines } = view;
+  const marks = lines.flatMap((line, index) => isPhaseLine(line) ? [index] : []);
+  return phases.map(({ name, cause, reason }) => {
+    const at = marks.find((index) => lines[index].phase === name);
+    if (at === undefined) return { name, cause, problems: ['the driver never entered this phase'] };
+    const to = marks.find((index) => index > at) ?? lines.length;
+    /** @type {string[]} */
+    const problems = [];
+    if (lines[at].cause !== cause) problems.push(`its phase line names cause ${lines[at].cause} (want ${cause})`);
+    if (lines.slice(at, to).some((line) => isDriver(line, 'timeout'))) problems.push('the turn did not complete before the driver\'s limit');
+    const stops = view.within(at, to);
+    if (cause === 'denial') {
+      const denied = deniedStop(view, at, to, { policy: 'exact', reason });
+      problems.push(...denied.problems);
+      const turn = lines.slice(at, to).find((line) => isDriver(line, 'turn')) ?? lines[at];
+      const last = stops.at(-1);
+      const tookMs = last?.end != null ? lines[last.end].at - turn.at : null;
+      if (tookMs === null || tookMs > limitMs) problems.push(`the turn ${tookMs === null ? 'never completed' : `took ${tookMs} ms`} (limit ${limitMs} ms)`);
+      return { name, cause, ...denied.facts, tookMs, problems };
+    }
+    const [first] = stops;
+    if (!first || first.end === null) problems.push('no answered Stop');
+    else {
+      if (first.executionNum !== 0) problems.push(`the first Stop was at executionNum ${first.executionNum}`);
+      const capture = first.capture;
+      if (!capture) problems.push('no captured reply');
+      else if (!allowReply(capture) || !(capture.stderr ?? '').trim()) {
+        problems.push(`relay's reply was not the fail-open reply (stdout ${JSON.stringify(capture.stdout)}, exit ${capture.status}, ${(capture.stderr ?? '').trim() ? 'a diagnostic' : 'no diagnostic'})`);
+      }
+      const after = lines.slice(first.end + 1, to);
+      const continued = after.filter(isMain).map((line) => line.n), refired = after.filter((line) => isStop(line, 'start')).length;
+      if (continued.length) problems.push(`main requests ${continued.join(', ')} followed the reply: agy continued`);
+      if (refired) problems.push(`Stop re-fired ${refired} time${refired === 1 ? '' : 's'} after the reply`);
+    }
+    return { name, cause, diagnostic: first?.capture?.stderr?.trim() ?? null, problems };
+  });
+}
+
+/**
+ * stop-wake: the answered Stops' executionNum, fullyIdle and terminationReason from their captured payloads. It
+ * passes when a Stop with fullyIdle false is followed by one with fullyIdle true; whether the guard denied that
+ * wake Stop, the next main request carried its reason and Stop re-fired are facts.
+ * @param {ReturnType<typeof loadRun>} run
+ */
+function judgeWake(run) {
+  const view = stopView(run);
+  const answered = view.stops.filter((stop) => stop.end !== null);
+  const stops = answered.map((stop) => ({ executionNum: stop.executionNum, fullyIdle: stop.payload?.fullyIdle ?? null, terminationReason: stop.payload?.terminationReason ?? null }));
+  const busy = stops.findIndex((stop) => stop.fullyIdle === false);
+  const wake = busy < 0 ? -1 : stops.findIndex((stop, i) => i > busy && stop.fullyIdle === true);
+  let denied = null, continued = null, refired = null;
+  if (wake >= 0) {
+    const stop = answered[wake], end = /** @type {number} */ (stop.end);
+    const guard = view.lines.slice(stopAt(stop), end).find((line) => line.source === 'guard');
+    denied = guard?.decision === 'deny' && continueReply(stop.capture, guard.reason);
+    const next = view.lines.slice(end + 1).find(isMain);
+    continued = Boolean(denied && next && view.text(next)?.includes(guard.reason));
+    refired = answered.slice(wake + 1).some((later) => (later.executionNum ?? 0) >= 1);
+  }
+  return { passed: wake >= 0, stops, denied, continued, refired };
+}
+
+/**
+ * cancel, per driver cancel line: the first Stop that started after the Escape, before the next turn or cancel
+ * line and within windowMs, with its terminationReason, executionNum and fullyIdle; none is a fact. Only an Escape
+ * the driver never recorded fails.
+ * @param {ReturnType<typeof loadRun>} run @param {{labels: string[], windowMs: number}} expected
+ */
+function judgeCancel(run, { labels, windowMs }) {
+  const view = stopView(run), { lines } = view;
+  return labels.map((label) => {
+    const at = lines.findIndex((line) => isDriver(line, 'cancel') && line.label === label);
+    if (at < 0) return { label, sent: false, stop: null };
+    const next = lines.findIndex((line, index) => index > at && (isDriver(line, 'cancel') || isDriver(line, 'turn')));
+    const to = next < 0 ? lines.length : next, sentAt = lines[at].at;
+    const stop = view.within(at + 1, to).find((call) => lines[stopAt(call)].at - sentAt <= windowMs);
+    return { label, sent: true, stop: stop ? { afterMs: lines[stopAt(stop)].at - sentAt, terminationReason: stop.payload?.terminationReason ?? null,
+      executionNum: stop.executionNum, fullyIdle: stop.payload?.fullyIdle ?? null } : null };
+  });
+}
 
 /**
  * How two matching hooks of each dispatch ran: parallel when their starts are within half the hold,
@@ -253,6 +476,38 @@ export function judgeRun(run) {
     findings.stopReplies = { captured: stops.length, guardRuns, hookRuns, notAllowed, refired, heldRequests: held };
     check('stop allowed', guardRuns > 0 && stops.length === guardRuns && stops.length === hookRuns && notAllowed === 0 && refired === 0 && held === 0,
       `${stops.length} captured Stop replies for ${guardRuns} guard runs and ${hookRuns} timeline Stop hooks; ${notAllowed} not the allow reply, ${refired} re-fired, ${held} main requests after the last Stop`);
+  }
+  if (expect.stopRetry) {
+    // One check for every turn: contract cells key checks by name, so a check per turn would let a good turn mask a bad one.
+    const { passed, turns, conversations, detail } = judgeStopRetry(run, expect.stopRetry);
+    findings.stopRetry = turns;
+    findings.stopRetryConversations = conversations;
+    check('retry Stop', passed, detail);
+  }
+  if (expect.failOpen) {
+    const phases = judgeFailOpen(run, expect.failOpen);
+    findings.failOpen = phases;
+    for (const phase of phases) {
+      check(`fail-open Stop ${phase.name}`, phase.problems.length === 0, phase.problems.length ? phase.problems.join('; ')
+        : phase.cause === 'denial' ? `agy continued with the exact reason in main request ${/** @type {any} */ (phase).followingRequest}; the re-fire was allowed after ${/** @type {any} */ (phase).tookMs} ms`
+          : `relay failed open (empty stdout, exit 0, ${JSON.stringify(/** @type {any} */ (phase).diagnostic)}); no continuation and no re-fire before the next phase`);
+    }
+  }
+  if (expect.wake) {
+    const wake = judgeWake(run);
+    findings.wakeStop = wake;
+    const yes = (/** @type {boolean|null} */ value) => value === null ? 'n/a' : value ? 'yes' : 'no';
+    check('wake Stop', wake.passed, `Stops (fullyIdle@executionNum): ${wake.stops.map((stop) => `${stop.fullyIdle}@${stop.executionNum}`).join(', ') || 'none'}; `
+      + `wake Stop denied: ${yes(wake.denied)}, continued: ${yes(wake.continued)}, re-fired: ${yes(wake.refired)}`);
+  }
+  if (expect.cancel) {
+    const phases = judgeCancel(run, expect.cancel);
+    findings.cancel = phases;
+    for (const { label, sent, stop } of phases) {
+      check(`cancel ${label}`, sent, !sent ? 'the driver recorded no Escape for this phase' : stop
+        ? `Stop after ${stop.afterMs} ms: terminationReason ${stop.terminationReason}, executionNum ${stop.executionNum}, fullyIdle ${stop.fullyIdle}`
+        : `no Stop within ${expect.cancel.windowMs} ms (observed, not a failure)`);
+    }
   }
   if (expect.registry) {
     const { harness } = expect.registry;

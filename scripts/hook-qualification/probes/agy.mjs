@@ -7,14 +7,22 @@
 // planHooks's command directly, so an outer timeout or kill reaches relay itself.
 //
 // Provisional until the first pilot on 1.6.1 (Task 7): the base-URL variable (hq-d1dd06's session named
-// GOOGLE_GEMINI_BASE_URL), the main model's name, and the TUI matchers below. A wrong guess fails closed:
-// agy reaching no stand-in, or every request counted auxiliary, fails the delivery verdict.
+// GOOGLE_GEMINI_BASE_URL), the main model's name, the TUI matchers below (readiness, quit and the run_command
+// approval) and run_command's argument names. A wrong guess fails closed: agy reaching no stand-in, or every
+// request counted auxiliary, fails the delivery verdict, and an approval prompt never matched stops the run.
+//
+// The Stop probes drive turns on the run's timeline: each turn appends a driver line { source: 'driver', kind:
+// 'turn', turn, at } before its prompt, and the next turn or phase swap waits until the turn is complete (a Stop's
+// end line followed by no hook or model line for TURN.quietMs). A turn not complete within TURN.limitMs appends
+// { source: 'driver', kind: 'timeout', turn, waitedMs, at } and the probe sends no further turn. cancel appends
+// { source: 'driver', kind: 'cancel', label, at } just before each Escape. The probe CLI's own phase lines carry
+// no kind.
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, openSync, readFileSync, readSync, closeSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, openSync, readFileSync, readSync, closeSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { delay, shellQuote } from '../live.mjs';
 import { agyHooksFile } from '../agy-hooks.mjs';
-import { startGeminiStub } from './gemini-stub.mjs';
+import { requestText, startGeminiStub } from './gemini-stub.mjs';
 
 /** The hook kind each agy binding dispatches. */
 export const KINDS = Object.freeze({ SessionStart: 'session-start', Stop: 'turn-end' });
@@ -24,8 +32,12 @@ export const BASE_URL_VARIABLE = 'GOOGLE_GEMINI_BASE_URL';
 export const MAIN_MODEL = 'gemini-3.8-flash-low';
 const DUMMY_KEY = 'relay-probe-dummy-gemini-key';
 const ELF = Buffer.from([0x7f, 0x45, 0x4c, 0x46]);
-/** Readiness is any drawn pane after a settle delay; `/quit` ends the session. */
-const TUI = Object.freeze({ settleMs: 2000, quit: '/quit' });
+/** Readiness is any drawn pane after a settle delay; `/quit` ends the session; Enter accepts a run_command approval prompt. */
+const TUI = Object.freeze({ settleMs: 2000, quit: '/quit', approval: /run_command|run command|allow|approve/i });
+/** A turn is complete once a Stop's end line has had no hook or model line after it for quietMs; the driver waits limitMs at most. */
+export const TURN = Object.freeze({ quietMs: 10000, limitMs: 60000 });
+/** How long a cancel phase watches for Stop after its Escape. */
+const CANCEL_WINDOW_MS = 15000;
 
 /**
  * The agy binary under test: --harness-bin, else $AGY_BIN, else the path hq's launcher execs
@@ -63,6 +75,55 @@ const captured = (ctx, event) => () => existsSync(join(ctx.root, 'capture')) && 
 const slept = (ctx, count) => () => existsSync(join(ctx.dirs.native, 'schedule.jsonl'))
   && readFileSync(join(ctx.dirs.native, 'schedule.jsonl'), 'utf8').split('\n').filter(Boolean).length >= count;
 
+/** The native Stop recorder: it records agy's payload and replies with empty stdout. @param {any} ctx */
+const nativeStop = (ctx) => [ctx.node, ctx.sub, ctx.dirs.native, 'native', 'Stop'].map(shellQuote).join(' ');
+/** The run's timeline lines; a line that does not parse is kept as unreadable. @param {string} path @returns {any[]} */
+const timelineLines = (path) => existsSync(path) ? readFileSync(path, 'utf8').split('\n').filter(Boolean)
+  .map((line) => { try { return JSON.parse(line); } catch { return { source: 'unreadable' }; } }) : [];
+/** @param {any} ctx @param {Record<string, unknown>} fields */
+const driverLine = (ctx, fields) => appendFileSync(ctx.timeline, `${JSON.stringify({ source: 'driver', ...fields, at: Date.now() })}\n`, { mode: 0o600 });
+
+/**
+ * Whether the turn whose lines start at `from` is complete at `now`: its last hook or model line is a Stop's end
+ * line at least quietMs old. Guard and driver lines do not break the quiet.
+ * @param {any[]} lines @param {number} from @param {number} now @param {number} quietMs
+ */
+export function turnComplete(lines, from, now, quietMs) {
+  const last = lines.slice(from).findLast((line) => line.source === 'hook' || line.source === 'model');
+  return last !== undefined && last.source === 'hook' && last.edge === 'end' && last.event === 'Stop' && now - last.at >= quietMs;
+}
+
+/**
+ * Sends one turn and waits for it to complete (turnComplete, and `until` over the turn's lines when given). `during`
+ * runs after the prompt is sent (an approval). Returns false, after appending a timeout line, when the turn is not
+ * complete within the limit. ctx.turnTiming (tests only) overrides TURN.
+ * @param {any} ctx @param {number} turn @param {string} prompt
+ * @param {{during?: () => Promise<void>, until?: (lines: any[]) => boolean}} [options]
+ */
+async function driveTurn(ctx, turn, prompt, { during, until = () => true } = {}) {
+  const { quietMs, limitMs } = { ...TURN, ...ctx.turnTiming };
+  const from = timelineLines(ctx.timeline).length, started = Date.now();
+  driverLine(ctx, { kind: 'turn', turn });
+  await ctx.terminal.submit(prompt);
+  if (during) await during();
+  while (Date.now() - started < limitMs) {
+    const lines = timelineLines(ctx.timeline);
+    if (turnComplete(lines, from, Date.now(), quietMs) && until(lines.slice(from))) { await ctx.terminal.snapshot(`turn-${turn}`); return true; }
+    await delay(Math.min(250, quietMs));
+  }
+  driverLine(ctx, { kind: 'timeout', turn, waitedMs: Date.now() - started });
+  ctx.log(`turn ${turn} not complete within ${limitMs} ms; sending no further turn`);
+  await ctx.terminal.snapshot(`turn-${turn}-timeout`);
+  return false;
+}
+
+/** Accepts agy's run_command approval prompt once. @param {any} ctx */
+async function approve(ctx) {
+  await ctx.terminal.waitFor('run_command approval prompt', async () => TUI.approval.test(await ctx.terminal.pane()), 60000);
+  await ctx.terminal.snapshot('approval');
+  await ctx.terminal.keys('Enter');
+}
+
 /** @param {any} ctx */
 async function ready(ctx) {
   await ctx.terminal.waitFor('agy pane drawn', async () => /\S/.test(await ctx.terminal.pane()), 60000);
@@ -92,6 +153,20 @@ const outer = (mode) => ({
   },
 });
 
+/** The stop-fail-open phases, in order, each naming the cause its Stop should show. */
+const FAIL_OPEN = Object.freeze([{ name: 'missing', cause: 'missing' }, { name: 'timeout', cause: 'timeout' }, { name: 'denial', cause: 'denial' }]);
+/** The exact reason stop-fail-open's explicit denial gives. @param {any} ctx */
+const exactReason = (ctx) => `PROBE-CONTINUE ${ctx.marker}: answer once more, then stop`;
+/** @param {Record<string, unknown>} fields */
+const stopGuard = (fields) => ({ name: 'stop-guard', role: 'guard', kinds: ['turn-end'], ...fields });
+/** A stand-in program: the first main request calls run_command with `args`, any later one answers `text`. @param {Record<string, unknown>} args @param {string} text */
+const commandOnce = (args, text) => {
+  let main = 0;
+  return (/** @type {{main: boolean}} */ request) => !request.main ? { text: 'probe title' } : ++main === 1 ? { functionCall: { name: 'run_command', args } } : { text };
+};
+/** Whether a request body already carries a tool's result. @param {any} body */
+const hasToolResult = (body) => (body?.contents ?? []).some((/** @type {any} */ content) => (content?.parts ?? []).some((/** @type {any} */ part) => part?.functionResponse));
+
 /** @type {Record<string, any>} */
 export const PROBES = {
   // The notice must reach the first main request intact; the allowing guard gives the block its Stop guard row.
@@ -110,6 +185,80 @@ export const PROBES = {
       await ctx.terminal.submit(`probe delivery ${ctx.marker}: reply`);
       await ctx.terminal.waitFor('Stop reply captured', captured(ctx, 'Stop'), 120000);
       await delay(2000); await ctx.terminal.snapshot('turn');
+      await exit(ctx);
+    },
+  },
+  // Two turns, each denied at executionNum 0 with a fresh marker and allowed on the re-fire; a native recorder beside relay.
+  'stop-retry': {
+    capture: true,
+    subscribers: (/** @type {any} */ ctx) => [stopGuard({ mode: ['stopguard', 'first', ctx.timeline] })],
+    natives: (/** @type {any} */ ctx) => ({ Stop: [{ command: nativeStop(ctx) }] }),
+    script: answer('retry turn done'),
+    expect: () => ({ stopRetry: { turns: 2 } }),
+    async flow(/** @type {any} */ ctx) {
+      await ready(ctx);
+      for (const turn of [1, 2]) if (!(await driveTurn(ctx, turn, `probe stop retry ${turn} ${ctx.marker}: reply`))) break;
+      await exit(ctx);
+    },
+  },
+  // The guard missing, then hanging past its timeoutMs, then denying once with an exact reason: one turn per phase.
+  'stop-fail-open': {
+    capture: true,
+    phases: (/** @type {any} */ ctx) => FAIL_OPEN.map(({ name, cause }) => ({ name, cause, subscribers: [
+      name === 'missing' ? stopGuard({ mode: [], command: 'relay-probe-missing' })
+        : name === 'timeout' ? stopGuard({ mode: ['hang', '30'], timeoutMs: 5000 })
+          : stopGuard({ mode: ['stopguard', 'exact', ctx.timeline, exactReason(ctx)] })] })),
+    script: answer('fail-open turn done'),
+    expect: (/** @type {any} */ ctx) => ({ failOpen: { phases: FAIL_OPEN.map((phase) => phase.cause === 'denial' ? { ...phase, reason: exactReason(ctx) } : phase), limitMs: TURN.limitMs } }),
+    async flow(/** @type {any} */ ctx) {
+      await ready(ctx);
+      for (const [index, { name }] of FAIL_OPEN.entries()) {
+        if (index > 0) ctx.phase(name);
+        if (!(await driveTurn(ctx, index + 1, `probe fail-open ${name} ${ctx.marker}: reply`))) break;
+      }
+      await exit(ctx);
+    },
+  },
+  // A 10 s background run_command ends the turn busy; the guard denies only the wake Stop that follows.
+  'stop-wake': {
+    capture: true,
+    subscribers: (/** @type {any} */ ctx) => [stopGuard({ mode: ['stopguard', 'wake', ctx.timeline] })],
+    script: (/** @type {any} */ ctx) => commandOnce({ CommandLine: `sleep 10; touch wake-${ctx.marker}.txt`, WaitMsBeforeAsync: 500, toolSummary: 'probe wake' }, 'wake turn done'),
+    expect: () => ({ wake: true }),
+    async flow(/** @type {any} */ ctx) {
+      await ready(ctx);
+      await driveTurn(ctx, 1, `probe wake ${ctx.marker}: run the command in the background, then reply`, { during: () => approve(ctx),
+        until: (lines) => lines.some((line) => line.source === 'guard' && line.fullyIdle === true) });
+      await exit(ctx);
+    },
+  },
+  // Escape while the main response is held, then Escape while run_command runs; each phase watches 15 s for Stop.
+  cancel: {
+    capture: true,
+    subscribers: () => [{ name: 'obs', role: 'observer', kinds: Object.values(KINDS), mode: ['observe'] }],
+    script: (/** @type {any} */ ctx) => (/** @type {{main: boolean, body: any}} */ request) => {
+      if (!request.main) return { text: 'probe title' };
+      const phase = [...requestText(request.body).matchAll(/probe cancel (held|tool)/g)].at(-1)?.[1];
+      if (phase === 'held') return { hold: true };
+      if (phase === 'tool' && !hasToolResult(request.body)) return { functionCall: { name: 'run_command', args: { CommandLine: `touch cancel-${ctx.marker}.started; sleep 30`, WaitMsBeforeAsync: 60000, toolSummary: 'probe cancel' } } };
+      return { text: 'cancel turn done' };
+    },
+    expect: () => ({ cancel: { labels: ['held', 'tool'], windowMs: CANCEL_WINDOW_MS } }),
+    async flow(/** @type {any} */ ctx) {
+      await ready(ctx);
+      for (const [index, label] of ['held', 'tool'].entries()) {
+        const from = timelineLines(ctx.timeline).length;
+        driverLine(ctx, { kind: 'turn', turn: index + 1 });
+        await ctx.terminal.submit(`probe cancel ${label} ${ctx.marker}: reply`);
+        if (label === 'held') await ctx.terminal.waitFor('main request held', () => timelineLines(ctx.timeline).slice(from).some((line) => line.source === 'model' && line.main), 60000);
+        else {
+          await approve(ctx);
+          await ctx.terminal.waitFor('run_command running', () => existsSync(join(ctx.dirs.work, `cancel-${ctx.marker}.started`)), 60000);
+        }
+        driverLine(ctx, { kind: 'cancel', label });
+        await ctx.terminal.keys('Escape');
+        await delay(CANCEL_WINDOW_MS + 1000); await ctx.terminal.snapshot(`cancel-${label}`);
+      }
       await exit(ctx);
     },
   },
