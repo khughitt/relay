@@ -6,6 +6,7 @@
 //   native hook:       subscriber.mjs LOGDIR native LABEL | sleep LABEL SECONDS
 //     native records the harness's own payload; sleep also holds the hook SECONDS and logs its start and
 //     end (epoch milliseconds) to LOGDIR/schedule.jsonl, so two matching hooks show parallel or serial.
+//     The native event name is the payload's hook_event_name (Claude Code, Codex) or hookEventName (agy).
 // Every invocation records its input under LOGDIR as <ms>-<pid>-<mode>-<kind>-<event>.json.
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -20,7 +21,7 @@ process.stdin.on('end', () => {
   try { parsed = JSON.parse(input); } catch {}
   const native = mode === 'native' || mode === 'sleep';
   const kind = native ? args[0] : parsed.event?.kind ?? 'none';
-  const event = native ? parsed.hook_event_name ?? 'none' : parsed.event?.nativeEvent ?? 'none';
+  const event = native ? parsed.hook_event_name ?? parsed.hookEventName ?? 'none' : parsed.event?.nativeEvent ?? 'none';
   mkdirSync(logDir, { recursive: true, mode: 0o700 });
   writeFileSync(join(logDir, `${started}-${process.pid}-${mode}-${kind}-${event}.json`), input || '{}', { mode: 0o600 });
   if (mode === 'guard') {

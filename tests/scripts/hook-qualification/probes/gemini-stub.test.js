@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { startGeminiStub, markersIn } from '../../../../scripts/hook-qualification/probes/gemini-stub.mjs';
+import { startGeminiStub, markersIn, requestText } from '../../../../scripts/hook-qualification/probes/gemini-stub.mjs';
 
 const MAIN = 'gemini-main';
 const AUX = 'gemini-flash-aux';
@@ -147,4 +147,16 @@ test('markersIn reads systemInstruction and contents', () => {
   assert.deepEqual(markersIn(body), ['RELAY-PROBE-MARKER-aaa111', 'RELAY-PROBE-MARKER-bbb222', 'RELAY-PROBE-MARKER-ccc333']);
   assert.deepEqual(markersIn({ contents: [{ parts: [{ text: 'none' }] }] }), []);
   assert.deepEqual(markersIn({}), []);
+});
+
+test('markersIn takes the pattern to look for, and requestText is the text that reached the model', () => {
+  // Break caught: the Stop probes' `relay addressed get <ID>` reasons are not RELAY-PROBE-MARKER tokens.
+  const body = {
+    systemInstruction: { parts: [{ text: 'relay addressed get 0123456789abcdef' }] },
+    contents: [{ role: 'user', parts: [{ text: 'then relay addressed get fedcba9876543210' }, { functionResponse: { name: 'f', response: { text: 'relay addressed get 1111111111111111' } } }] }],
+    tools: [{ functionDeclarations: [{ name: 'relay addressed get 2222222222222222' }] }],
+  };
+  assert.deepEqual(markersIn(body, /relay addressed get [0-9a-f]{16}/g), ['relay addressed get 0123456789abcdef', 'relay addressed get fedcba9876543210']);
+  assert.throws(() => markersIn(body, /relay addressed get [0-9a-f]{16}/), /global/);
+  assert.equal(requestText(body), 'relay addressed get 0123456789abcdef\nthen relay addressed get fedcba9876543210');
 });

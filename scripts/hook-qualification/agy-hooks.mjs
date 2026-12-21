@@ -8,14 +8,16 @@ const GROUP = 'relay-probe';
 /**
  * The file text for one probe: the relay entries planHooks writes for AGY_BINDINGS, moved into agy's
  * shape, then the native entries. With capture, each relay command runs behind the capture program as
- * `<program> <logDir> <event> -- <planHooks command>`; the words after `--` are planHooks's command.
- * @param {{planHooks: Function, node: string, relayBin: string, subscribersPath: string, outerMs?: number,
+ * `<program> <logDir> <event> -- <planHooks command>`; the words after `--` are planHooks's command. A native-only
+ * file (relay false) holds the natives alone.
+ * @param {{planHooks: Function, node: string, relayBin: string, subscribersPath: string, outerMs?: number, relay?: boolean,
  *   timeoutSeconds?: number|null, natives?: Record<string, {command: string, timeout?: number}[]>,
  *   capture?: {program: string, logDir: string}|null}} options
  */
-export function agyHooksFile({ planHooks, node, relayBin, subscribersPath, outerMs = 60000, timeoutSeconds = null, natives = {}, capture = null }) {
-  const bindings = AGY_BINDINGS.map((binding) => ({ ...binding, outerMs }));
-  const planned = JSON.parse(planHooks({ text: '{}', harness: 'agy', relayBin, nodeBin: node, subscribersPath, bindings }));
+export function agyHooksFile({ planHooks, node, relayBin, subscribersPath, outerMs = 60000, relay = true, timeoutSeconds = null, natives = {}, capture = null }) {
+  if (!relay && capture) throw new Error('a native-only hooks file has no relay reply to capture');
+  const bindings = relay ? AGY_BINDINGS.map((binding) => ({ ...binding, outerMs })) : [];
+  const planned = relay ? JSON.parse(planHooks({ text: '{}', harness: 'agy', relayBin, nodeBin: node, subscribersPath, bindings })) : { hooks: {} };
   /** @type {Record<string, {type: string, command: string, timeout?: number}[]>} */
   const events = {};
   for (const binding of bindings) {

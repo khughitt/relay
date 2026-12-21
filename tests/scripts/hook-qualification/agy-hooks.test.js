@@ -104,3 +104,13 @@ test("bindingsOf serves agy's own list and defers to the candidate for the rest"
   assert.deepEqual(AGY_BINDINGS.map(({ event, matcher, outerMs }) => [event, matcher, outerMs]), [['SessionStart', undefined, 60000], ['Stop', undefined, 60000]]);
   assert.deepEqual(bindingsOf('codex', candidate), [{ event: 'codex' }]);
 });
+
+test('a native-only file holds the natives under the one group and no relay entry', () => {
+  // Break caught: a relay: false probe (schedule) dispatching through relay after all.
+  const natives = { SessionStart: [{ command: '/bin/a' }], Stop: [{ command: '/bin/b', timeout: 5 }] };
+  const { name, table } = agyGroup(agyHooksFile({ ...base, relay: false, natives }));
+  assert.equal(name, 'relay-probe');
+  assert.deepEqual(table, { SessionStart: [{ type: 'command', command: '/bin/a' }], Stop: [{ type: 'command', command: '/bin/b', timeout: 5 }] });
+  assert.deepEqual(relayLines(table, 'Stop'), []);
+  assert.throws(() => agyHooksFile({ ...base, relay: false, capture: { program: '/p', logDir: '/l' } }), /capture/);
+});

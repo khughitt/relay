@@ -4,6 +4,7 @@
 // so the verdict rules are tested without a harness.
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { requestText } from './gemini-stub.mjs';
 
 // Claude Code notification events carry their matcher (Notification:idle_prompt).
 const RECORD = /^(\d+)-(\d+)-([a-z]+)-(.+)-([A-Za-z]+(?::[a-z_]+)?)\.json$/;
@@ -22,15 +23,46 @@ export function records(dir) {
   }).sort((a, b) => a.at - b.at || a.file.localeCompare(b.file));
 }
 
+// The Gemini stand-in logs `model-<n>.json` as { route, model, main, body }.
+const GEMINI = /^model-(\d+)\.json$/;
+const geminiNumber = (/** @type {string} */ file) => Number(/** @type {RegExpExecArray} */ (GEMINI.exec(file))[1]);
+
 /**
- * Model requests that carry tools, in order; internal requests (titles, token counts) carry none.
- * @param {string} dir
+ * Model requests that carry tools, in order; internal requests (titles, token counts) carry none. A Gemini
+ * stand-in log counts only its main requests, in request order, as the text that reached the model.
+ * @param {string} dir @returns {{file: string, text: string}[]}
  */
 export function modelRequests(dir) {
-  return list(dir).filter((file) => file.endsWith('.json') && !file.includes('count_tokens')).flatMap((file) => {
+  const files = list(dir);
+  const logged = files.filter((file) => !GEMINI.test(file) && file.endsWith('.json') && !file.includes('count_tokens')).flatMap((file) => {
     const body = json(join(dir, file), null);
     return body && Array.isArray(body.tools) && body.tools.length > 0 ? [{ file, text: JSON.stringify(body) }] : [];
   });
+  const gemini = files.filter((file) => GEMINI.test(file)).sort((a, b) => geminiNumber(a) - geminiNumber(b)).flatMap((file) => {
+    const record = json(join(dir, file), null);
+    return record?.main === true ? [{ file, text: requestText(record.body) }] : [];
+  });
+  return [...logged, ...gemini];
+}
+
+/**
+ * The capture shim's records (agy-capture.mjs), oldest first. A record that does not parse keeps its event and
+ * file and nothing else, so it can never pass as a reply.
+ * @param {string} dir @returns {{file: string, event: string, stdin?: string, stdout?: string, status?: number|null, signal?: string|null, start?: number}[]}
+ */
+export function captures(dir) {
+  return list(dir).flatMap((file) => {
+    const match = /^(\d+)-(\d+)-([A-Za-z]+)\.json$/.exec(file);
+    if (!match) return [];
+    const record = json(join(dir, file), null);
+    return [record && typeof record === 'object' ? { ...record, file } : { file, event: match[3], start: Number(match[1]) }];
+  }).sort((a, b) => (a.start ?? 0) - (b.start ?? 0) || a.file.localeCompare(b.file));
+}
+
+/** The run's timeline (one JSON object per line, in append order); a line that does not parse is kept as unreadable. @param {string} path */
+function timelineOf(path) {
+  if (!existsSync(path)) return [];
+  return readFileSync(path, 'utf8').split('\n').filter(Boolean).map((line) => { try { return JSON.parse(line); } catch { return { source: 'unreadable', line }; } });
 }
 
 /**
@@ -58,6 +90,9 @@ export function loadRun(root) {
     survivors: json(join(root, 'survivors.json'), null),
     reap: json(join(root, 'reap.json'), null),
     children: childPids(join(root, 'state/children')),
+    captures: captures(join(root, 'capture')),
+    timeline: timelineOf(join(root, 'timeline.jsonl')),
+    registry: json(join(root, 'registry.json'), null),
   };
 }
 
@@ -110,6 +145,9 @@ function outerEvidence(run, mode, boundMs) {
   return { events, unattributed, unrecorded };
 }
 
+/** The native payload a capture record carried to relay, or null. @param {{stdin?: string}} record @returns {any} */
+const nativePayload = (record) => { try { return JSON.parse(record.stdin ?? ''); } catch { return null; } };
+
 /** @param {string} value */
 const escape = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -153,20 +191,23 @@ export function judgeRun(run) {
 
   // A context arrives intact (its exact length), spilled (the harness replaced it with a preview naming a
   // saved file), or not at all. `observe` contexts record which; the others must arrive intact.
-  for (const { label, marker, size, fill = 'c', observe = false } of expect.contexts ?? []) {
+  // A `first` context counts only in the first model request (agy: the first main request).
+  for (const { label, marker, size, fill = 'c', observe = false, first = false } of expect.contexts ?? []) {
+    const pool = first ? requests.slice(0, 1) : requests;
     const pattern = new RegExp(`BEGIN-${escape(marker)} ${escape(fill)}*(?: END-${escape(marker)})?`, 'gu');
-    const perRequest = requests.map((request) => [...request.text.matchAll(pattern)].map((match) => match[0].length));
+    const perRequest = pool.map((request) => [...request.text.matchAll(pattern)].map((match) => match[0].length));
     const lengths = perRequest.flat();
     const intact = perRequest.filter((found) => found.includes(size)).length;
     const longest = lengths.length ? Math.max(...lengths) : 0;
     // The harness's preview keeps the context's head and tail, so the context's own end marker is followed
     // directly by the saved-file footer; another hook's spill in the same request does not count.
     const preview = new RegExp(`END-${escape(marker)}(?:\\\\n|\\s)*Full hook output saved to`, 'u');
-    const spilled = requests.filter((request) => preview.test(request.text)).length;
+    const spilled = pool.filter((request) => preview.test(request.text)).length;
     const bytes = Buffer.byteLength(`BEGIN-${marker} ${fill.repeat(Math.max(0, size - `BEGIN-${marker} `.length - ` END-${marker}`.length))} END-${marker}`);
     const outcome = intact ? 'intact' : spilled ? 'spilled' : 'missing';
     findings[`${label}Context`] = { size, utf8Bytes: bytes, outcome, intactRequests: intact, spilledRequests: spilled, longest };
-    const detail = intact ? `${size} characters (${bytes} UTF-8 bytes) intact in ${intact} of ${requests.length} model requests`
+    const detail = first ? `${size} characters ${intact ? 'intact' : spilled ? 'spilled' : `missing (longest fragment ${longest} characters)`} in the first of ${requests.length} main model requests`
+      : intact ? `${size} characters (${bytes} UTF-8 bytes) intact in ${intact} of ${requests.length} model requests`
       : spilled ? `${size} characters (${bytes} UTF-8 bytes) spilled: ${spilled} model requests carry the harness's preview and saved-file path instead`
         : `no ${size}-character context; longest fragment ${longest} characters across ${requests.length} model requests`;
     check(`context ${label}`, observe ? outcome !== 'missing' : intact > 0, detail);
@@ -198,6 +239,29 @@ export function judgeRun(run) {
     findings[`${event}Retry`] = flags;
     check(`retry ${event}`, JSON.stringify(flags) === JSON.stringify(wanted) && carried > 0,
       `stop_hook_active ${JSON.stringify(flags)} (want ${JSON.stringify(wanted)}); the refusal reached ${carried} model requests`);
+  }
+  if (expect.stopAllowed) {
+    // Every Stop relay ran is captured, each reply is agy's allow (empty stdout, exit 0), none re-fired, and no
+    // main request followed the last Stop: the guard ran without holding the turn.
+    const stops = run.captures.filter((record) => record.event === 'Stop');
+    const guardRuns = run.subs.filter((record) => record.mode === 'guard' && record.event === 'Stop').length;
+    const hookRuns = run.timeline.filter((line) => line.source === 'hook' && line.edge === 'start' && line.event === 'Stop').length;
+    const notAllowed = stops.filter((record) => !(record.stdout === '' && record.status === 0 && !record.signal)).length;
+    const refired = stops.filter((record) => (nativePayload(record)?.executionNum ?? 0) > 0).length;
+    const lastEnd = run.timeline.findLastIndex((line) => line.source === 'hook' && line.edge === 'end' && line.event === 'Stop');
+    const held = lastEnd < 0 ? 0 : run.timeline.slice(lastEnd + 1).filter((line) => line.source === 'model' && line.main === true).length;
+    findings.stopReplies = { captured: stops.length, guardRuns, hookRuns, notAllowed, refired, heldRequests: held };
+    check('stop allowed', guardRuns > 0 && stops.length === guardRuns && stops.length === hookRuns && notAllowed === 0 && refired === 0 && held === 0,
+      `${stops.length} captured Stop replies for ${guardRuns} guard runs and ${hookRuns} timeline Stop hooks; ${notAllowed} not the allow reply, ${refired} re-fired, ${held} main requests after the last Stop`);
+  }
+  if (expect.registry) {
+    const { harness } = expect.registry;
+    const conversations = [...new Set(run.captures.map((record) => nativePayload(record)?.conversationId).filter((id) => typeof id === 'string'))];
+    const agentId = conversations.length === 1 ? `${harness}:${conversations[0]}` : null;
+    const row = agentId === null ? null : run.registry?.agents?.[agentId] ?? null;
+    findings.registry = { conversations, agentId, row: row ? { harness: row.harness, state: row.state } : null };
+    check('registry row', row !== null && row.id === agentId && row.harness === harness,
+      agentId === null ? `${conversations.length} conversations in the captured payloads (want 1)` : `${agentId} ${row ? `registered as ${row.harness}` : run.registry ? 'missing from the registry snapshot' : 'with no registry snapshot'}`);
   }
   if (expect.requests?.exact !== undefined) check('model requests', requests.length === expect.requests.exact, `${requests.length} model requests (want ${expect.requests.exact})`);
   if (expect.outer) {
@@ -231,6 +295,6 @@ export function judgeRun(run) {
       : reaped ? 'clean' : incidents ? `reported ${incidents} CLEANUP_INCIDENT records` : `failed: ${run.reap.stderr.trim().slice(0, 200)}`}`);
 
   return { schema: 1, harness: meta.harness, version: meta.version, sessionMode: meta.sessionMode, platform: meta.platform, probe: meta.probe, marker: meta.marker,
-    relayCommit: meta.relay?.commit, dirty: meta.relay?.dirty, tool: meta.tool, modelRequests: requests.length, findings,
+    relayCommit: meta.relay?.commit, dirty: meta.relay?.dirty, tool: meta.tool, ...(meta.binary ? { binary: meta.binary } : {}), modelRequests: requests.length, findings,
     passed: checks.every((entry) => entry.status === 'passed'), checks };
 }

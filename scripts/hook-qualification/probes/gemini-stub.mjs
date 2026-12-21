@@ -80,14 +80,24 @@ export async function startGeminiStub({ dir, script, mainModel, timeline, maxBod
 }
 
 /**
- * The probe markers present in a request body, read from `systemInstruction` and `contents` (text parts only),
- * in order of first appearance and without repeats.
- * @param {any} body @returns {string[]}
+ * The text a request carried to the model: the text parts of `systemInstruction`, then of `contents`, one per line.
+ * Tool declarations and function responses are not model-visible prompt text and are left out.
+ * @param {any} body @returns {string}
  */
-export function markersIn(body) {
-  const texts = [
+export function requestText(body) {
+  return [
     ...(body?.systemInstruction?.parts ?? []),
     ...(body?.contents ?? []).flatMap((/** @type {any} */ content) => content?.parts ?? []),
-  ].flatMap((/** @type {any} */ part) => (typeof part?.text === 'string' ? [part.text] : []));
-  return [...new Set(texts.flatMap(text => text.match(MARKER_PATTERN) ?? []))];
+  ].flatMap((/** @type {any} */ part) => (typeof part?.text === 'string' ? [part.text] : [])).join('\n');
+}
+
+/**
+ * The markers present in a request body, read from `systemInstruction` and `contents` (text parts only), in order
+ * of first appearance and without repeats. `pattern` (global) names what a marker is: probe tokens by default, or a
+ * probe's own frame such as the Stop probes' `relay addressed get <ID>` reasons.
+ * @param {any} body @param {RegExp} [pattern] @returns {string[]}
+ */
+export function markersIn(body, pattern = MARKER_PATTERN) {
+  if (!pattern.global) throw new Error('markersIn: the pattern must be global');
+  return [...new Set(requestText(body).match(pattern) ?? [])];
 }
