@@ -1,8 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { statistics } from '../../../scripts/hook-qualification/statistics.mjs';
 import { validateManifest, checkAddition, checkNotices, checkRetainedWork, runBaseline, workLists } from '../../../scripts/hook-qualification/baseline.mjs';
 
@@ -216,4 +219,117 @@ test('each declared candidate notice is a candidate notice subscriber that no de
   refused({ candidate: candidate(candidate().subscribers.slice(0, 5)) }, /no subscriber git-index-repair/, 'a declared notice absent from the config');
   refused({ candidate: candidate(candidate().subscribers.map((s) => s.name === 'lore-stale-notice' ? { ...s, role: 'guard' } : s)) }, /lore-stale-notice has role guard; a candidate notice must have role notice/, 'a guard declared as a notice');
   refused({ deployed: [deployed, { schema: 2, subscribers: [sub('tasks-halt-notice')] }] }, /deployed side already runs tasks-halt-notice/, 'the deployed side has it');
+});
+
+// agy routes through the whole runner (plan Task 9): a native-only baseline beside the prepared
+// fixture, the payload from the agy route templates, and a pilot of the route. Each subprocess gets
+// an environment built key by key, with HOME in the test's own directory and a fake GEMINI_API_KEY.
+const runner = fileURLToPath(new URL('../../../scripts/hook-qualification/run.mjs', import.meta.url));
+const relayRoot = fileURLToPath(new URL('../../..', import.meta.url));
+const workloadFile = fileURLToPath(new URL('../../../scripts/hook-qualification/workload.json', import.meta.url));
+const agyTemplates = JSON.parse(readFileSync(new URL('../../../scripts/hook-qualification/agy-route-templates.json', import.meta.url), 'utf8'));
+const contextChars = JSON.parse(readFileSync(workloadFile, 'utf8')).qualification.contextChars;
+const onLinux = { skip: process.platform !== 'linux' };
+const sha256 = (file) => createHash('sha256').update(readFileSync(file)).digest('hex');
+const agyEnv = (root) => ({ PATH: '/usr/bin:/bin', HOME: root, GEMINI_API_KEY: 'fake-gemini-key-for-tests', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' });
+const agySubscriber = (name, role, kind) => ({ name, role, ...(role === 'observer' ? { registry: 'snapshot' } : {}), harnesses: ['agy'], kinds: [kind], argv: [`relay-fixture-${role}`], timeoutMs: 1000 });
+const stopSubscribers = [agySubscriber('familiar', 'observer', 'turn-end'), agySubscriber('claim-guard', 'guard', 'turn-end')];
+const startSubscribers = [agySubscriber('familiar', 'observer', 'session-start'), agySubscriber('lore-profile-notice', 'notice', 'session-start'), agySubscriber('mindful-notice', 'notice', 'session-start')];
+
+/** The prepared fixture and a one-route agy manifest set over it. */
+function agyRoute(t, event, subscribers) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'relay-agy-route-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const prepared = spawnSync(process.execPath, [runner, '--prepare', '--output', root], { encoding: 'utf8', env: agyEnv(root) });
+  assert.equal(prepared.status, 0, prepared.stderr);
+  const config = join(root, 'fixture', 'config'), template = agyTemplates.manifests.find((m) => m.event === event);
+  const write = (name, value) => { writeFileSync(join(config, name), `${JSON.stringify(value)}\n`, { mode: 0o600 }); return sha256(join(config, name)); };
+  const configSha256 = write(`candidate-${event.toLowerCase()}.json`, { schema: 3, searchPath: ['@WORK@/bin', '@FIXTURE@/bin', '/usr/bin', '/bin'], subscribers });
+  write('candidate-empty.json', { schema: 3, searchPath: [], subscribers: [] });
+  writeFileSync(join(root, 'set.json'), `${JSON.stringify({ schema: 1, host: 'h', manifests: [{ schema: 1, host: 'h', harness: 'agy', version: '0.0.0', mode: 'interactive', event,
+    baselineKind: 'native-only', settings: { repository: 'hq-local', commit: 'synthetic', path: 'synthetic', blob: 'synthetic' }, inventory: { relayedEvents: [] },
+    schedule: { kind: 'parallel', evidence: 'synthetic' }, fixture: 'fixture', payload: template.payload, padField: template.padField,
+    candidate: { config: `candidate-${event.toLowerCase()}.json`, configSha256 }, noSubscriber: { candidate: 'candidate-empty.json' },
+    branches: subscribers.map((s) => ({ name: s.name, role: 'native', migrates: true, fixture: 'relay-fixture-native', argv: ['@FIXTURE@/bin/relay-fixture-native'] })),
+    replacementMap: subscribers.map((s) => ({ invocation: s.name, baseline: s.name, candidate: `candidate:${s.name}` })) }] })}\n`);
+  /** One pilot of the route into its own output directory. */
+  const pilot = (out, candidate = relayRoot) => {
+    const r = spawnSync(process.execPath, [runner, '--candidate', candidate, '--baseline-manifest', join(root, 'set.json'), '--workload', workloadFile, '--output', join(root, out), '--pilot'],
+      { encoding: 'utf8', env: agyEnv(root) });
+    const work = join(root, out, `agy-${event}`, `${process.version}-pilot`), file = `${work}.json`;
+    return { r, work, value: existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null };
+  };
+  return { root, configSha256, pilot };
+}
+const configIn = (work, name) => JSON.parse(readFileSync(join(work, 'config', name), 'utf8'));
+
+test('agy Stop: with the observer first and the guard second, both failure conditions replace the guard and relay fails open', onLinux, (t) => {
+  const { pilot } = agyRoute(t, 'Stop', stopSubscribers);
+  const { r, work, value } = pilot('out');
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /pilot: every condition ran once and cleaned up/, r.stdout);
+  const measured = configIn(work, 'measured-candidate-stop.json'), missing = configIn(work, 'missing.json'), hang = configIn(work, 'timeout.json');
+  assert.deepEqual(missing.subscribers[0], measured.subscribers[0], 'the observer is kept in the missing condition');
+  assert.deepEqual(missing.subscribers[1], { ...measured.subscribers[1], argv: ['relay-qualification-missing'] }, 'the guard\'s program is the one missing');
+  assert.deepEqual(hang.subscribers[0], measured.subscribers[0], 'the observer is kept in the timeout condition');
+  assert.deepEqual(hang.subscribers[1], { ...measured.subscribers[1], argv: ['relay-fixture-hang'], timeoutMs: 1000 }, 'the guard is the one that hangs');
+  assert.deepEqual(value.conditions.missing.map((s) => [s.ok, s.expected, s.observed, s.fallback, s.stdout]), [[true, 'fail-open', 'fail-open', false, '']]);
+  assert.deepEqual(value.conditions.timeout.map((s) => [s.ok, s.expected, s.observed, s.cleanup, s.stdout]), [[true, 'fail-open', 'fail-open', 'complete', '']]);
+  assert.deepEqual(value.derivedConfigs, { missing: sha256(join(work, 'config', 'missing.json')), timeout: sha256(join(work, 'config', 'timeout.json')) });
+});
+
+test('agy SessionStart: a failing observer still lets both notices reach injectSteps, and the run is healthy', onLinux, (t) => {
+  const { pilot } = agyRoute(t, 'SessionStart', startSubscribers);
+  const { r, work, value } = pilot('out');
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /pilot: every condition ran once and cleaned up/, r.stdout);
+  assert.deepEqual(configIn(work, 'missing.json').subscribers.map((s) => s.argv[0]), ['relay-qualification-missing', 'relay-fixture-notice', 'relay-fixture-notice'], 'the observer is replaced');
+  assert.deepEqual(configIn(work, 'timeout.json').subscribers.map((s) => s.argv[0]), ['relay-fixture-hang', 'relay-fixture-notice', 'relay-fixture-notice']);
+  const both = `${JSON.stringify({ injectSteps: [{ systemMessage: { systemMessage: `${'n'.repeat(contextChars)}\n${'n'.repeat(contextChars)}` } }] })}\n`;
+  assert.deepEqual(value.conditions.missing.map((s) => [s.ok, s.expected, s.observed, s.fallback, s.stdout]), [[true, 'allow', 'allow', false, both]]);
+  // The empty-reply expectation is agy Stop's alone: the SessionStart timeout keeps no reply expectation.
+  assert.deepEqual(value.conditions.timeout.map((s) => [s.ok, s.cleanup, 'expected' in s, s.stdout]), [[true, 'complete', false, both]]);
+});
+
+test('two agy work paths that differ only in the output directory give two measured digests and one template hash', onLinux, (t) => {
+  const { pilot, configSha256 } = agyRoute(t, 'Stop', stopSubscribers);
+  const runs = ['out-a', 'out-b'].map((out) => pilot(out));
+  for (const { r } of runs) assert.equal(r.status, 0, r.stdout + r.stderr);
+  const [a, b] = runs.map(({ value }) => value.candidate);
+  assert.deepEqual([a.configSha256, b.configSha256], [configSha256, configSha256], 'one frozen template hash');
+  assert.notEqual(a.measuredConfigSha256, b.measuredConfigSha256, 'each work path measured its own rendered config');
+  for (const { work, value } of runs) assert.equal(value.candidate.measuredConfigSha256, sha256(join(work, 'config', 'measured-candidate-stop.json')));
+});
+
+// A candidate that is this relay, except that it continues the turn wherever relay fails open:
+// the bridge's behaviour on a missing or timed-out guard.
+test('agy Stop: a continue reply under the missing and timeout conditions fails the run', onLinux, (t) => {
+  const { root, pilot } = agyRoute(t, 'Stop', stopSubscribers);
+  const candidate = join(root, 'candidate');
+  mkdirSync(join(candidate, 'bin'), { recursive: true });
+  symlinkSync(join(relayRoot, 'src'), join(candidate, 'src'));
+  writeFileSync(join(candidate, 'package.json'), '{"type":"module"}\n');
+  writeFileSync(join(candidate, 'bin', 'relay.js'), `import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+const r = spawnSync(process.execPath, [${JSON.stringify(join(relayRoot, 'bin', 'relay.js'))}, ...process.argv.slice(2)], { input: readFileSync(0), encoding: 'utf8' });
+process.stdout.write(r.stdout === '' && r.stderr !== '' ? '{"decision":"continue","reason":"agy-hook: the guard could not run"}\\n' : r.stdout);
+process.stderr.write(r.stderr);
+process.exitCode = r.status ?? 1;
+`);
+  const git = (...args) => spawnSync('git', ['-C', candidate, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', ...args], { encoding: 'utf8', env: agyEnv(root) });
+  assert.equal(git('init', '--quiet').status, 0);
+  assert.equal(git('rev-parse', '--show-toplevel').stdout.trim(), candidate);
+  assert.equal(git('rev-parse', '--absolute-git-dir').stdout.trim(), join(candidate, '.git'));
+  assert.equal(git('rev-parse', '--path-format=absolute', '--git-path', 'index').stdout.trim(), join(candidate, '.git', 'index'));
+  git('add', '-A'); assert.equal(git('commit', '--quiet', '-m', 'candidate').status, 0);
+  const { r, value } = pilot('out', candidate);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.ok(value, r.stdout + r.stderr);
+  const continued = '{"decision":"continue","reason":"agy-hook: the guard could not run"}\n';
+  assert.deepEqual(value.conditions.missing.map((s) => [s.expected, s.observed, s.stdout]), [['fail-open', 'refusal', continued]]);
+  assert.deepEqual(value.conditions.timeout.map((s) => [s.ok, s.expected, s.observed, s.cleanup]), [[false, 'fail-open', 'refusal', 'complete']]);
+  assert.match(r.stdout, /missing first command: expected fail-open, observed refusal/);
+  assert.match(r.stdout, /timeout with grandchild: expected fail-open, observed refusal/);
+  // The healthy samples are this relay's own.
+  for (const name of ['warm', 'cold', 'concurrent']) for (const s of value.conditions[name].candidate) assert.equal(s.ok, true, `${name} candidate`);
 });
