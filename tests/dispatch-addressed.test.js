@@ -484,7 +484,7 @@ test('dispatch presents mid-turn itself, after an allowing mandatory guard, and 
   for (const verdict of ['allow', 'deny']) {
     const mandatory = strip(guard('required', verdict, { kinds: ['before-tool'], harnesses: ['claude-code'] }));
     const config = await midTurnConfig(p, [mandatory]);
-    for (const [answer, stderr] of [[{ context: 'POINTER' }, ''], [{}, ''], [{ skipped: 'empty' }, 'ADDRESSED_DELIVERY_SKIPPED: PreToolUse empty\n'],
+    for (const [answer, stderr] of [[{ context: 'POINTER' }, ''], [{ skipped: 'empty' }, 'ADDRESSED_DELIVERY_SKIPPED: PreToolUse empty\n'],
       [{ skipped: 'deadline' }, 'ADDRESSED_DELIVERY_SKIPPED: PreToolUse deadline\n'],
       [{ failed: 'UNCONFIRMED' }, 'ADDRESSED_DELIVERY_FAILED: addressed PreToolUse UNCONFIRMED\n']]) {
       const seen = [], asked = [];

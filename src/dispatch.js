@@ -177,10 +177,10 @@ async function runGuards(guards, event, capability, { clock, workDeadline, optio
         continue;
       }
       if (midTurn) {
-        const { context, skipped, failed } = await present(monotonicMs() + guard.timeoutMs);
-        if (context !== undefined) optionalContexts.push({ name: guard.name, context });
-        else if (skipped) diagnostics.push(`ADDRESSED_DELIVERY_SKIPPED: ${event.nativeEvent} ${skipped}`);
-        else if (failed) diagnostics.push(`ADDRESSED_DELIVERY_FAILED: ${guard.name} ${event.nativeEvent} ${failed}`);
+        const presented = await present(monotonicMs() + guard.timeoutMs);
+        if ('context' in presented) optionalContexts.push({ name: guard.name, context: presented.context });
+        else if ('skipped' in presented) diagnostics.push(`ADDRESSED_DELIVERY_SKIPPED: ${event.nativeEvent} ${presented.skipped}`);
+        else diagnostics.push(`ADDRESSED_DELIVERY_FAILED: ${guard.name} ${event.nativeEvent} ${presented.failed}`);
         continue;
       }
       deliveryDeadline = monotonicMs() + guard.timeoutMs - ADDRESSED_REPLY_RESERVE_MS;

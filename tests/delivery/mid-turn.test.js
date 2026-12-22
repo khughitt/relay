@@ -14,7 +14,8 @@ const actor = { agentId: 'claude-code:sess', process: HANDLE };
 const pending = { ok: true, pending: true };
 const row = (sender = 'codex:other') => ({ id: randomUUID(), sender });
 
-/** A fixture service answering each operation from `replies`; an operation without one is never answered. */
+/** A fixture service answering each operation from `replies`; an operation without one is never answered. It never
+ * closes its side, so a presentation that waits for the service to hang up never returns. */
 async function fixture(t, replies) {
   const dir = await mkdtemp(join(tmpdir(), 'relay-mid-turn-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -22,7 +23,7 @@ async function fixture(t, replies) {
   let connections = 0;
   if (replies !== null) {
     const sockets = new Set();
-    const server = net.createServer((conn) => {
+    const server = net.createServer({ allowHalfOpen: true }, (conn) => {
       connections++; sockets.add(conn);
       conn.on('error', () => {});
       conn.on('data', (data) => {
@@ -39,7 +40,7 @@ async function fixture(t, replies) {
   return { requests, present, connections: () => connections };
 }
 
-test('a pending notice is looked up and reserved on one connection, and comes back as one pointer', async (t) => {
+test('a pending notice is looked up and reserved on one connection, and comes back as one pointer', { timeout: 5000 }, async (t) => {
   const notice = row();
   const { requests, present, connections } = await fixture(t, { 'agent.pending': pending, 'agent.attempt': { ok: true, notices: [notice] } });
   const { context, ...rest } = await present();
@@ -52,7 +53,7 @@ test('a pending notice is looked up and reserved on one connection, and comes ba
   assert.equal(connections(), 1);
 });
 
-test('a lookup that is not positive reserves nothing and names why', async (t) => {
+test('a lookup that is not positive reserves nothing and names why', { timeout: 5000 }, async (t) => {
   for (const [reply, skipped] of [[{ ok: true, pending: false }, 'empty'], [{ ok: false, error: { code: 'INVALID_INPUT', message: 'x' } }, 'unavailable'],
     [{ ok: true }, 'unavailable']]) {
     const { requests, present } = await fixture(t, { 'agent.pending': reply });
@@ -64,7 +65,7 @@ test('a lookup that is not positive reserves nothing and names why', async (t) =
   assert.deepEqual(await present(-1), { skipped: 'deadline' });
 });
 
-test('a silent service costs the lookup bound; a slow reservation has the whole budget, and no more', async (t) => {
+test('a silent service costs the lookup bound; a slow reservation has the whole budget, and no more', { timeout: 5000 }, async (t) => {
   const silent = await fixture(t, {});
   let started = monotonicMs();
   assert.deepEqual(await silent.present(), { skipped: 'deadline' });
@@ -76,7 +77,18 @@ test('a silent service costs the lookup bound; a slow reservation has the whole 
   assert.ok(spent >= 390 && spent < 1000, `${spent}`);
 });
 
-test('a reservation the service refuses or garbles presents nothing', async (t) => {
+test('a reply ends the presentation at once, even when the service never closes its side', { timeout: 5000 }, async (t) => {
+  for (const [replies, key] of [[{ 'agent.pending': { ok: true, pending: false } }, 'skipped'],
+    [{ 'agent.pending': pending, 'agent.attempt': { ok: true, notices: [row()] } }, 'context'],
+    [{ 'agent.pending': pending, 'agent.attempt': { ok: false, error: { code: 'BINDING_UNCONFIRMED', message: 'x' } } }, 'failed']]) {
+    const { present } = await fixture(t, replies);
+    const started = monotonicMs();
+    assert.deepEqual(Object.keys(await present(3000)), [key]);
+    assert.ok(monotonicMs() - started < 1000, `${key} ${monotonicMs() - started}`);
+  }
+});
+
+test('a reservation the service refuses or garbles presents nothing', { timeout: 5000 }, async (t) => {
   const same = row();
   for (const [reply, expected] of [
     [{ ok: false, error: { code: 'BINDING_UNCONFIRMED', message: 'x' } }, { failed: 'UNCONFIRMED' }],
@@ -84,8 +96,8 @@ test('a reservation the service refuses or garbles presents nothing', async (t) 
     [{ ok: true, notices: [{ ...row(), text: 'PRIVATE' }] }, { failed: 'INVALID_REPLY' }],
     [{ ok: true, notices: [same, same] }, { failed: 'INVALID_REPLY' }],
     [{ ok: true, notices: Array.from({ length: 5 }, () => row()) }, { failed: 'INVALID_REPLY' }],
-    // Another boundary or a receipt took the slot between the lookup and the reservation.
-    [{ ok: true, notices: [] }, {}],
+    // The service could not confirm a binding, or another boundary or a receipt took the slot after the lookup.
+    [{ ok: true, notices: [] }, { failed: 'NOT_RESERVED' }],
   ]) {
     const { present } = await fixture(t, { 'agent.pending': pending, 'agent.attempt': reply });
     assert.deepEqual(await present(), expected, JSON.stringify(reply));

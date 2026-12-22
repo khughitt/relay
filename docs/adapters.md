@@ -484,7 +484,10 @@ connection. The service confirms the session and process against the registry
 before it reserves a slot. The lookup and the reservation together have the
 subscriber's `timeoutMs`. A reservation that is refused, malformed, late or
 cut off records `ADDRESSED_DELIVERY_FAILED: <name> <event> <code>`, with
-`UNCONFIRMED`, `INVALID_REPLY`, `DEADLINE` or `UNAVAILABLE` as its code. A
+`UNCONFIRMED`, `INVALID_REPLY`, `DEADLINE` or `UNAVAILABLE` as its code. The
+code is `NOT_RESERVED` when the service reserves nothing after a positive
+lookup: it could not confirm the recipient's or sender's binding, or the notice
+was settled or shown elsewhere in between. A
 mid-turn presentation can only add context: it never refuses a tool call or
 changes its input.
 

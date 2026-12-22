@@ -11,9 +11,10 @@ import { noticeReason, validNotices } from '../interaction/notice-pointer.js';
 export const LOOKUP_MS = 100;
 
 /** @typedef {'empty'|'unavailable'|'deadline'} Skipped Nothing was reserved. */
-/** @typedef {'UNAVAILABLE'|'DEADLINE'|'INVALID_REPLY'|'UNCONFIRMED'} Failed A reservation was asked for and not presented. */
-/** @typedef {{context?: string, skipped?: Skipped, failed?: Failed}} Presentation context is the pointer to show; none of
- *  the three means another boundary or a receipt took every slot after the lookup. */
+/** @typedef {'UNAVAILABLE'|'DEADLINE'|'INVALID_REPLY'|'UNCONFIRMED'|'NOT_RESERVED'} Failed A reservation was asked for and
+ *  not presented. NOT_RESERVED: the service reserved nothing after a positive lookup, because it could not confirm a
+ *  binding or another boundary, a receipt, a withdrawal or the clock settled the notice first. */
+/** @typedef {{context: string}|{skipped: Skipped}|{failed: Failed}} Presentation context is the pointer to show. */
 
 /** Present this binding's notices before a tool call. The lookup is answered from the service's in-memory index and is
  * a hint: the service confirms the binding, slot, state and expiry when it reserves. The caller passes the service
@@ -44,13 +45,15 @@ export async function presentMidTurn({ connect, socketPath, actor, deadline }) {
     if (late()) return { failed: 'DEADLINE' };
     if (reply?.ok !== true) return { failed: reply?.ok === false ? 'UNCONFIRMED' : 'INVALID_REPLY' };
     if (!validNotices(reply.notices)) return { failed: 'INVALID_REPLY' };
-    return reply.notices.length ? { context: noticeReason(reply.notices) } : {};
+    return reply.notices.length ? { context: noticeReason(reply.notices) } : { failed: 'NOT_RESERVED' };
   } catch (caught) {
     if (late()) return reserving ? { failed: 'DEADLINE' } : { skipped: 'deadline' };
     if (!reserving) return { skipped: 'unavailable' };
     return { failed: /** @type {import('../types.js').Failure} */ (caught).code === 'INVALID_REPLY' ? 'INVALID_REPLY' : 'UNAVAILABLE' };
   } finally {
     clearTimeout(timer);
-    if (conn) { conn.close(); await conn.closed; }
+    // The answer is in hand: drop the connection rather than wait for the service to close its side.
+    abort.abort();
+    if (conn) await conn.closed;
   }
 }

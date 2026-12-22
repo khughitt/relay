@@ -324,7 +324,8 @@ and [`includeBroadcasts`](holds.md#broadcast-socket-contract) is `INVALID_INPUT`
 text never enters a hook reply. `agent.pending` is a hint: a positive answer
 is revalidated when the attempt commits.
 
-Simultaneous attempts at both boundaries spend each slot once. They can make
+Simultaneous attempts at both boundaries spend each slot at most once. If the
+turn-end attempt commits first, the push slot closes unused. They can also make
 the turn-end attempt's question binding check stale twice, and that attempt
 then refuses `BINDING_UNCONFIRMED`, as described above. The Stop presenter
 treats that as a failed lookup and allows the stop. The questions and any
