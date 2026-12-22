@@ -336,6 +336,7 @@ test('the timing verdict needs the short-timeout diagnostic in each turn log', (
 const entry = (index, command, timeout) => ({ index, command, timeout });
 function mappingRun(t, name, entries) {
   const dir = join(scratch(t), name);
+  writeJson(join(dir, 'probe.json'), {});
   writeJson(join(dir, 'expected-entries.json'), { SessionStart: entries.map((e) => ({ ...e, matcher: 'startup|resume' })), Stop: entries });
   return dir;
 }
@@ -529,6 +530,11 @@ test('the per-case mapping accounts for each route\'s timed branches and keeps t
   const alone = mapped(asked);
   assert.equal(alone.status, 2);
   assert.match(alone.stderr, /no PreToolUse manifest times case other/);
+  // Break caught: a Codex manifest in the same set would account for the Claude Code case nobody timed.
+  const codex = { ...base, harness: 'codex' };
+  assert.match(mapped(asked, codex).stderr, /no PreToolUse manifest times case other/);
+  assert.match(mapped(codex).stderr, /no claude-code PreToolUse manifest/);
+  assert.equal(mapped(base, asked, { ...codex, candidateOnly: 'candidate:addressed-context' }).status, 0, "another harness's addition is not this route's");
   assert.match(mapped(base, { ...asked, candidateOnly: 'candidate:addressed-context' }).stderr, /declare different candidate-only invocations/);
   set.manifests[0].branches = set.manifests[0].branches.filter((branch) => branch.name !== 'turn-pause');
   writeJson(manifest, set);

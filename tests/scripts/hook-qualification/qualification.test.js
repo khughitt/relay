@@ -241,6 +241,8 @@ test('a route whose addition dispatch presents passes only when every call shows
     [([r]) => { r.conditions.concurrent.candidate[0].presented = 1; }, /1 concurrent batch\(es\) did not present/],
     // A notice presented twice in one batch and never in the next is two faults, not an even total.
     [([r]) => { r.conditions.concurrent.candidate[0].presented = 1; r.conditions.concurrent.candidate[6].presented = 0; }, /2 concurrent batch\(es\) did not present/],
+    // A call that neither presents nor says none was left may never have looked, so its batch lacks that cost.
+    [([r]) => { r.conditions.concurrent.candidate[0].stderr = ''; }, /1 concurrent candidate call\(s\) neither presented the notice nor said none was left/],
     [([r]) => { r.conditions.warm.candidate[0].stderr = SKIPPED; }, /a warm candidate dispatch printed a failure diagnostic/],
     [([r]) => { r.conditions.concurrent.candidate[2].stderr = SKIPPED; }, /a concurrent candidate dispatch printed a failure diagnostic/],
     [([r]) => { r.conditions.concurrent.candidate[0].stderr = `${SKIPPED}HOOK_FAILED: x\n`; }, /a concurrent candidate dispatch printed a failure diagnostic/],

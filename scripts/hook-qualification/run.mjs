@@ -22,7 +22,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { cpus, tmpdir } from 'node:os';
 import { isEntry } from './entry.mjs';
 import { statistics } from './statistics.mjs';
-import { validateManifest, checkAddition, checkNotices, checkRetainedWork, presentsInDispatch, runBaseline, workLists } from './baseline.mjs';
+import { validateManifest, checkAddition, checkDeployedBranch, checkNotices, checkRetainedWork, presentsInDispatch, runBaseline, workLists } from './baseline.mjs';
 import { failureDiagnostic, judge } from './judge.mjs';
 import { packageFiles } from './deployment.mjs';
 import { CANDIDATE_HOOK_PATH, renderTemplate, selectPrograms } from './candidate-config.mjs';
@@ -173,7 +173,7 @@ function parse(argv) {
     const key = argv[i];
     if (['--pilot', '--measure', '--prepare'].includes(key)) options[key.slice(2)] = true;
     else if (key === '--route' && i + 1 < argv.length) options.route.push(argv[++i]);
-    else if (['--candidate', '--baseline-manifest', '--workload', '--output', '--one'].includes(key) && i + 1 < argv.length) options[key.slice(2)] = argv[++i];
+    else if (['--candidate', '--baseline-manifest', '--workload', '--output', '--one', '--state-link'].includes(key) && i + 1 < argv.length) options[key.slice(2)] = argv[++i];
     else refuse(`unknown or incomplete option ${key}`);
   }
   return options;
@@ -190,6 +190,7 @@ function manifestsOf(file) {
     if (!Array.isArray(m.inventory?.relayedEvents)) refuse(`${m.harness} ${m.event}: the manifest needs inventory.relayedEvents from the deployed settings`);
     if (typeof m.fixture !== 'string' || typeof m.candidate.config !== 'string' || m.payload === null || typeof m.payload !== 'object') refuse(`${m.harness} ${m.event}: the manifest needs fixture, candidate.config and payload`);
     if (m.baselineKind === 'deployed-relay-plus-native' && typeof m.deployed.config !== 'string') refuse(`${m.harness} ${m.event}: a deployed baseline needs deployed.config`);
+    checkDeployedBranch(m);
     if (m.case !== undefined) {
       const { field } = routeOf(m.event, m.harness);
       if (field === null || m.payload[field] !== m.case) refuse(`${routeKey(m)}: the payload is not of the manifest's matcher case`);
@@ -256,8 +257,9 @@ async function runRoute(options) {
   // Where dispatch presents a notice itself, every timed candidate call gets a real service in its state directory
   // and one fresh notice. A socket path is short by rule, so these routes name their state through a short link.
   const presents = presentsInDispatch(manifest), states = join(work, 'state');
-  const alias = presents ? mkdtempSync(join(tmpdir(), 'rq-')) : null, stateRoot = alias === null ? states : join(alias, 's');
-  if (alias !== null) { mkdirSync(states, { recursive: true, mode: 0o700 }); symlinkSync(states, stateRoot); process.once('exit', () => rmSync(alias, { recursive: true, force: true })); }
+  // The parent runner makes and removes the link's directory, so a route killed at its bound leaves none.
+  const stateRoot = presents ? join(options['state-link'], 's') : states;
+  if (presents) { mkdirSync(states, { recursive: true, mode: 0o700 }); symlinkSync(states, stateRoot); }
   const stateDir = (/** @type {string} */ name) => { const dir = join(stateRoot, name); mkdirSync(dir, { recursive: true, mode: 0o700 }); return dir; };
   const env = (/** @type {string} */ state) => { const n = ++counter; return { PATH: `${workBin}:${fixtureBin}:/usr/bin:/bin`, HOME: home, RELAY_STATE_DIR: state,
     XDG_CONFIG_HOME: join(home, '.config'), XDG_STATE_HOME: join(home, '.local/state'), RELAY_PILOT_PPID_FILE: join(notes, `${n}.ppid`), RELAY_QUAL_GRANDCHILD_FILE: join(notes, `${n}.grandchild`) }; };
@@ -584,8 +586,10 @@ async function main() {
     const prior = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null;
     if (!(prior && prior.candidate?.commit === commit && prior.manifestSetSha256 === setSha && prior.mode === mode)) {
       // Each route names itself for its harness (becomeHarness), so its hooks have a verified fake harness ancestor.
-      const args = [fileURLToPath(import.meta.url), ...process.argv.slice(2).filter((a, i, all) => a !== '--route' && all[i - 1] !== '--route'), '--one', routeKey(m)];
+      const link = presentsInDispatch(m) ? mkdtempSync(join(tmpdir(), 'rq-')) : null;
+      const args = [fileURLToPath(import.meta.url), ...process.argv.slice(2).filter((a, i, all) => a !== '--route' && all[i - 1] !== '--route'), '--one', routeKey(m), ...(link === null ? [] : ['--state-link', link])];
       const child = spawnSync(process.execPath, args, { stdio: ['ignore', 'inherit', 'inherit'], timeout: workload.qualification.wallMs, killSignal: 'SIGKILL' });
+      if (link !== null) rmSync(link, { recursive: true, force: true });
       if (child.status !== 0 || !existsSync(file)) { failed++; process.stdout.write(`${routeKey(m)}: run failed (${child.error?.message ?? `exit ${child.status ?? child.signal}`}); no result written\n`); continue; }
     }
     const result = JSON.parse(readFileSync(file, 'utf8'));

@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { statistics } from '../../../scripts/hook-qualification/statistics.mjs';
-import { validateManifest, checkAddition, checkNotices, checkRetainedWork, presentsInDispatch, runBaseline, workLists } from '../../../scripts/hook-qualification/baseline.mjs';
+import { validateManifest, checkAddition, checkNotices, checkDeployedBranch, checkRetainedWork, presentsInDispatch, runBaseline, workLists } from '../../../scripts/hook-qualification/baseline.mjs';
 
 const range = (n, f) => Array.from({ length: n }, (_, i) => f(i));
 
@@ -150,6 +150,22 @@ test('an already-relayed Claude Code or Codex PreToolUse may declare the exact m
   for (const over of [{ privateFields: undefined }, { privateFields: ['toolInput'] }, { argv: ['relay', 'addressed', 'stop'] }, { harnesses: ['claude-code', 'codex'] }, { nativeEvents: undefined }, { purpose: undefined }]) {
     assert.throws(() => checkAddition(toolManifest(), configs(over)), { message: /not the exact addressed PreToolUse guard/ }, JSON.stringify(over));
   }
+});
+
+test('the deployed branch must run the bound relay on the bound config, in either written form', () => {
+  const words = ['@NODE@', '@DEPLOYED@', 'hook', '--harness', 'claude-code', '--outer-ms', '600000', '--subscribers', '@CONFIG@/deployed.json', 'Stop'];
+  const of = (argv, over = {}) => ({ harness: 'claude-code', event: 'Stop', baselineKind: 'deployed-relay-plus-native', deployed: { config: 'deployed.json', outerMs: 600000, ...over }, branches: [{ name: 'deployed-relay', role: 'deployed-relay', argv }] });
+  const positional = (list) => ['/bin/sh', '-c', '"$@"', 'relay', ...list], quoted = (list) => ['/bin/sh', '-c', list.map((word) => (word.startsWith('@') ? `'${word}'` : word)).join(' ')];
+  for (const form of [positional, quoted]) {
+    checkDeployedBranch(of(form(words)));
+    // Break caught: a branch naming another file times that file while the bound one's work is credited.
+    for (const [index, other] of [[8, '@FIXTURE@/config/decoy.json'], [8, '@CONFIG@/other.json'], [1, '/elsewhere/relay.js'], [4, 'codex'], [6, '20000'], [9, 'PreToolUse']]) {
+      assert.throws(() => checkDeployedBranch(of(form(words.with(index, other)))), { code: 'BASELINE_INVALID', message: /the deployed branch must run/ }, other);
+    }
+  }
+  for (const argv of [words, ['/bin/sh', '-c', 'sleep 1; "$@"', 'relay', ...words], ['/bin/sh', '-c', `sleep 1; ${quoted(words)[2]}`], [...quoted(words), 'x']]) assert.throws(() => checkDeployedBranch(of(argv)), { message: /the deployed branch must run/ }, argv.join(' '));
+  assert.throws(() => checkDeployedBranch(of(positional(words), { outerMs: undefined })), { message: /the deployed branch must run/ });
+  checkDeployedBranch({ ...of([]), baselineKind: 'native-only', branches: [] });
 });
 
 test('a manifest may name the one literal matcher case it times', () => {

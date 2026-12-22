@@ -197,7 +197,7 @@ const stopSubscriber = (name, command, over = {}) => ({ name, role: 'observer', 
 const addressedGuard = { name: 'addressed-delivery', role: 'guard', harnesses: ['claude-code'], kinds: ['turn-end'], nativeEvents: ['Stop'], argv: ['relay', 'addressed', 'stop'], timeoutMs: 750, purpose: 'addressed-delivery' };
 const donorStandIns = [stopSubscriber('familiar', 'relay-fixture-observer'), stopSubscriber('tasks-claim-guard', 'relay-fixture-guard', { role: 'guard', registry: undefined }),
   stopSubscriber('harness-state-refresh', 'relay-fixture-observer', { registry: 'occurrence' })];
-function stopRoute(f, { subscribers = [...donorStandIns, addressedGuard], declare = true, deployedSchema = 2, deployedSearchPath = template().searchPath, strayLink = false, harness = 'claude-code', event = 'Stop', kind = 'turn-end', natives = ['claim-guard', 'harness-state-refresh'], extra = {} } = {}) {
+function stopRoute(f, { subscribers = [...donorStandIns, addressedGuard], declare = true, deployedSchema = 2, deployedSearchPath = template().searchPath, strayLink = false, branchConfig = '@CONFIG@/deployed-stop.json', harness = 'claude-code', event = 'Stop', kind = 'turn-end', natives = ['claim-guard', 'harness-state-refresh'], extra = {} } = {}) {
   const config = join(f.root, 'fixture', 'config'), out = join(f.root, 'out'), deployed = join(f.root, 'deployed');
   const write = (file, value) => { writeFileSync(file, `${JSON.stringify(value)}\n`, { mode: 0o600 }); return createHash('sha256').update(readFileSync(file)).digest('hex'); };
   for (const dir of ['bin', 'src']) mkdirSync(join(deployed, dir), { recursive: true });
@@ -222,7 +222,7 @@ function stopRoute(f, { subscribers = [...donorStandIns, addressedGuard], declar
       config: 'deployed-stop.json', fileList: 'deployed-files.sha256', outerMs: 600000 },
     candidate: { config: 'candidate-stop.json', configSha256: candidateSha256 }, ...(declare ? { candidateOnly: 'candidate:addressed-delivery' } : {}),
     branches: [...natives.map((name) => native(name)), { name: 'deployed-relay', role: 'deployed-relay',
-      argv: ['/bin/sh', '-c', `'@NODE@' '@DEPLOYED@' hook --harness ${harness} --outer-ms 600000 --subscribers '@CONFIG@/deployed-stop.json' ${event}`] }, native('turn-pause', false)],
+      argv: ['/bin/sh', '-c', `'@NODE@' '@DEPLOYED@' hook --harness ${harness} --outer-ms 600000 --subscribers '${branchConfig}' ${event}`] }, native('turn-pause', false)],
     replacementMap: [{ invocation: 'familiar', baseline: 'deployed-relay:familiar', candidate: 'candidate:familiar' },
       { invocation: 'claim-guard', baseline: 'claim-guard', candidate: 'candidate:tasks-claim-guard' },
       { invocation: 'harness-state-refresh', baseline: 'harness-state-refresh', candidate: 'candidate:harness-state-refresh' }],
@@ -351,6 +351,14 @@ test('a deployed relay that reads schema 3 runs, and is credited with, the progr
   assert.equal(refused.r.status, 1);
   assert.match(refused.r.stderr, new RegExp(`deployed subscriber familiar selects ${join(decoys, 'relay-fixture-observer')}, not the prepared program`));
   assert.equal(existsSync(refused.state), false, 'no condition ran');
+});
+
+test('the runner refuses a deployed branch that names another config than the bound one, and measures nothing', onLinux, (t) => {
+  const f = prepared(t), decoy = join(f.root, 'fixture', 'config', 'decoy.json');
+  const { r, state } = stopRoute(f, { deployedSchema: 3, branchConfig: '@FIXTURE@/config/decoy.json' });
+  assert.equal(r.status, 2, r.stdout + r.stderr);
+  assert.match(r.stderr, /claude-code Stop: the deployed branch must run .*@CONFIG@\/deployed-stop\.json/);
+  assert.equal(existsSync(state), false, decoy);
 });
 
 // A PreToolUse route whose candidate adds the mid-turn notice presenter to the deployed observer.

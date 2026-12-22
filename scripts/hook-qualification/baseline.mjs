@@ -5,6 +5,7 @@
 // schedule and the event is timed from the first launch until the last branch has exited and its
 // process group is empty: a parallel event is its critical path, never a sum of branches.
 import { spawn } from 'node:child_process';
+import { commandWords } from './hook-settings.mjs';
 
 const KINDS = ['deployed-relay-plus-native', 'native-only'];
 /** @type {(message: string) => never} */
@@ -116,6 +117,22 @@ export function candidateAddition(manifest) {
   if (!Array.isArray(manifest.replacementMap)) fail('candidateOnly needs the replacement map that pairs every other invocation');
   if (manifest.replacementMap.some((/** @type {any} */ e) => e?.candidate === invocation)) fail('the replacement map also credits the candidate-only invocation');
   return invocation;
+}
+
+/**
+ * Refuses a deployed baseline whose timed command is not the bound relay on the bound config: its branch must run
+ * exactly `@NODE@ @DEPLOYED@ hook ... --subscribers @CONFIG@/<deployed.config> EVENT`, as positional arguments of a
+ * bare `"$@"` or as one quoted command line. Otherwise another file's cost would be timed under this one's work.
+ * @param {any} manifest
+ */
+export function checkDeployedBranch({ harness, event, baselineKind, deployed, branches }) {
+  if (baselineKind !== 'deployed-relay-plus-native') return;
+  const expected = ['@NODE@', '@DEPLOYED@', 'hook', '--harness', harness, '--outer-ms', String(deployed.outerMs), '--subscribers', `@CONFIG@/${deployed.config}`, event];
+  const [shell, flag, script, ...rest] = branches.find((/** @type {any} */ b) => b.role === 'deployed-relay').argv;
+  let words = null;
+  if (shell === '/bin/sh' && flag === '-c' && script === '"$@"') words = rest.slice(1);
+  else if (shell === '/bin/sh' && flag === '-c' && rest.length === 0) try { words = commandWords(script); } catch { /* more than one plain command: refused below */ }
+  if (!same(words, expected)) fail(`${harness} ${event}: the deployed branch must run ${expected.join(' ')}`);
 }
 
 /** Whether dispatch presents the manifest's declared addition itself, with no subscriber process. @param {any} manifest */

@@ -199,8 +199,8 @@ export function failureDiagnostic(condition, { stderr, presented }) {
 
 /**
  * The evidence of an addition dispatch presents itself: the reply of every warm and cold candidate call carried the one
- * notice submitted for it, and exactly one call of each concurrent batch carried the batch's, so the presentation's cost
- * is inside the candidate durations the unchanged gates judge.
+ * notice submitted for it, and exactly one call of each concurrent batch carried the batch's while the others said none
+ * was left, so the presentation's cost is inside the candidate durations the unchanged gates judge.
  * @param {any} r @param {string} where @param {string} addition @param {number} batchSize @param {string[]} failures
  */
 function judgePresentation(r, where, addition, batchSize, failures) {
@@ -211,6 +211,8 @@ function judgePresentation(r, where, addition, batchSize, failures) {
     if (off.length) failures.push(`${where}: ${off.length} ${name} candidate sample(s) did not present their notice`);
   }
   const calls = r.conditions?.concurrent?.candidate ?? [];
+  const silent = calls.filter((/** @type {any} */ s) => s.presented === 0 && !NOTHING_LEFT.test(s.stderr ?? '')).length;
+  if (silent) failures.push(`${where}: ${silent} concurrent candidate call(s) neither presented the notice nor said none was left`);
   let off = 0;
   for (let i = 0; i < calls.length; i += batchSize) if (calls.slice(i, i + batchSize).reduce((/** @type {number} */ n, /** @type {any} */ s) => n + (s.presented ?? NaN), 0) !== 1) off++;
   if (off) failures.push(`${where}: ${off} concurrent batch(es) did not present their one notice exactly once`);

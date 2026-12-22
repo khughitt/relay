@@ -20,18 +20,19 @@ export async function openNoticeService({ relay, stateDir, harness, sessionId })
     ['index.js', 'serve/inbox.js', 'serve/socket.js', 'serve/socket-path.js', 'routes/index.js'].map(load));
   const ops = createProcessOps(), relayPaths = paths({ RELAY_STATE_DIR: stateDir });
   const handle = (/** @type {number|undefined} */ pid) => (pid === undefined ? null : ops.handleOf(pid)) ?? (() => { throw new Error(`no process handle for ${pid}`); })();
-  const sleeper = spawn('/bin/sleep', ['3600000'], { stdio: 'ignore' });
-  const exited = new Promise((done) => { sleeper.once('exit', done); sleeper.once('error', done); });
+  // The sender's process waits on this process's end of a pipe, so it exits with it however it ends.
+  const holder = spawn('/bin/cat', [], { stdio: ['pipe', 'ignore', 'ignore'] });
+  const exited = new Promise((done) => { holder.once('exit', done); holder.once('error', done); });
   /** @type {{close: () => Promise<void>}|null} */
   let server = null;
   const close = async () => {
     await server?.close(); server = null;
-    if (sleeper.exitCode === null && sleeper.signalCode === null) sleeper.kill();
+    holder.stdin.end();
     await exited;
   };
   try {
     const recipient = { agentId: `${harness}:${sessionId}`, process: handle(process.pid) };
-    const sender = { agentId: `codex:notice-sender-${randomUUID()}`, process: handle(sleeper.pid) };
+    const sender = { agentId: `codex:notice-sender-${randomUUID()}`, process: handle(holder.pid) };
     // The service reads only a row's identity and process. The recipient's published row wins once a hook has
     // written one; a first call in a fresh state directory presents before it publishes.
     const row = ({ agentId, process }) => ({ id: agentId, harness: agentId.split(':', 1)[0], sessionId: agentId.slice(agentId.indexOf(':') + 1), scope: 'session', process });

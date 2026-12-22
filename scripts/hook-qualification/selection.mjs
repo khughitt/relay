@@ -352,9 +352,10 @@ function entryName(expectedEntry, routeKey) {
 const same = (left, right) => JSON.stringify([...left].sort()) === JSON.stringify([...right].sort());
 
 export function mapSelection({ manifest, baselineRun, candidateRun, event }) {
-  const set = readJson(manifest), routes = (set.manifests ?? [set]).filter((item) => item.event === event);
-  requireThat(routes.length > 0, `${manifest}: no ${event} manifest`);
-  const harness = routes[0].harness ?? 'claude-code';
+  const [harness, candidateHarness] = [baselineRun, candidateRun].map((run) => readJson(join(run, 'probe.json')).harness ?? 'claude-code');
+  requireThat(harness === candidateHarness, `the runs are of different harnesses (${harness}, ${candidateHarness})`);
+  const set = readJson(manifest), routes = (set.manifests ?? [set]).filter((item) => item.event === event && (item.harness ?? 'claude-code') === harness);
+  requireThat(routes.length > 0, `${manifest}: no ${harness} ${event} manifest`);
   const native = routeOf(event, harness);
   // A declared addition runs inside the candidate relay's own entry, so it adds no settings entry.
   const [candidateOnly, ...others] = new Set(routes.map((route) => candidateAddition(route)));
