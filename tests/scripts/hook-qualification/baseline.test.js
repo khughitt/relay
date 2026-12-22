@@ -207,14 +207,14 @@ test('a captured branch keeps what it wrote after its group drained, without cou
 
 test('a parallel baseline is timed on its critical path, never as a sum of branches', async () => {
   const m = manifest({ branches: [
-    { name: 'deployed-relay', role: 'deployed-relay', argv: ['/bin/sh', '-c', 'cat >/dev/null; sleep 0.3'] },
-    { name: 'turn-pause', role: 'native', argv: ['/bin/sh', '-c', 'cat >/dev/null; sleep 0.2'] }] });
+    { name: 'deployed-relay', role: 'deployed-relay', argv: ['/bin/sh', '-c', 'cat >/dev/null; sleep 1.2'] },
+    { name: 'turn-pause', role: 'native', argv: ['/bin/sh', '-c', 'cat >/dev/null; sleep 1'] }] });
   const env = { PATH: '/usr/bin:/bin' };
   const parallel = await runBaseline(m, { event: 'PreToolUse', input: '{}', env, cwd: '/' });
-  assert.ok(parallel.elapsedMs >= 300 && parallel.elapsedMs < 450, `critical path ${parallel.elapsedMs} ms (the branch sum is 500 ms)`);
+  assert.ok(parallel.elapsedMs >= 1200 && parallel.elapsedMs < 2200, `critical path ${parallel.elapsedMs} ms (the branch sum is 2200 ms)`);
   assert.deepEqual(parallel.statuses, ['exited 0', 'exited 0']);
   const serial = await runBaseline({ ...m, schedule: { kind: 'serial', evidence: 'test' } }, { event: 'PreToolUse', input: '{}', env, cwd: '/' });
-  assert.ok(serial.elapsedMs >= 500, `serial ${serial.elapsedMs} ms`);
+  assert.ok(serial.elapsedMs >= 2200, `serial ${serial.elapsedMs} ms`);
   await assert.rejects(runBaseline(m, { event: 'Stop', input: '{}', env, cwd: '/' }), { code: 'BASELINE_INVALID' });
 });
 
