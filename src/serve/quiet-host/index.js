@@ -3,29 +3,20 @@
 import { isDeepStrictEqual } from 'node:util';
 import { relayError } from '../../protocol.js';
 import { isUuid } from '../../interaction/shape.js';
-import { HOLD_LIMITS, LOCAL_ISSUER, holdExemption, holdMember, holdTime, makeHold, updateHold, closeHold } from '../../interaction/hold.js';
+import { HOLD_LIMITS, holdExemption, holdMember, holdTime, makeHold, updateHold, closeHold } from '../../interaction/hold.js';
 import { isAddressedAgentId } from '../../identity/addressed.js';
 import { containedBy, ASSUMPTION, launchStatus, releaseOutcome, rowStatus, verdict } from './status.js';
 import { holdWait } from './wait.js';
-import { boundMember, inventory, liveness, matches } from './membership.js';
+import { actorOf, boundMember, inventory, liveness, matches } from '../hold-membership.js';
 import { createLaunches } from './launches.js';
 
 /** @typedef {import('../../types.js').HoldEntry} Hold */
 /** @typedef {import('../../types.js').AddressedActor} Actor */
-/** @typedef {import('./verifier.js').Request} Request */
-/** @typedef {{host:string, verify:import('./verifier.js').Verify, readRegistry:(timing:import('../../types.js').Deadline)=>Promise<import('../../types.js').Snapshot|null>}} QuietHostOptions */
-/** @typedef {{store:Pick<Awaited<ReturnType<typeof import('../../interaction/store.js').loadStore>>['store'],'get'|'activeHolds'|'blockingHolds'|'openLaunches'>,
- * serial:<T>(fn:(now:number)=>T|Promise<T>)=>Promise<T>,
- * current:(id:string,now:number,visible:(entry:import('../../types.js').Entry|null)=>boolean)=>Promise<import('../../types.js').Entry|null>,
- * commit:(result:import('../../types.js').Result)=>Promise<{entry:import('../../types.js').Entry,error:import('../../types.js').Refusal|null}>,
- * subscribe:(fn:(event:import('../../types.js').InboxEvent)=>void)=>()=>void,
- * processOps:Pick<import('../../types.js').ProcessOps,'probe'>, clock:()=>number}} InboxBoundary */
-
-export { holdVerifier } from './verifier.js';
+/** @typedef {import('../hold-verifier.js').Request} Request */
+/** @typedef {import('../hold-membership.js').HoldHost} HoldHost */
+/** @typedef {import('../hold-membership.js').InboxBoundary} InboxBoundary */
 
 const fail = (/** @type {string} */ code, /** @type {string} */ message) => { throw relayError(code, message); };
-/** @param {unknown} actor @returns {Actor} */
-function actorOf(actor) { return isDeepStrictEqual(actor, LOCAL_ISSUER) ? LOCAL_ISSUER : holdMember(actor); }
 /** @param {unknown} id @returns {string} */
 function requestId(id) {
   if (typeof id !== 'string' || !isUuid(id)) throw relayError('INVALID_INPUT', 'quiet-host IDs must be UUIDs');
@@ -36,7 +27,7 @@ const opened = (hold) => ({ id: hold.id, revision: 1, expiresAt: hold.initialExp
 /** @param {Hold} hold */
 const closed = (hold) => ({ id: hold.id, close: hold.close });
 
-/** @param {InboxBoundary} inbox @param {QuietHostOptions} options */
+/** @param {InboxBoundary} inbox @param {HoldHost} options */
 export function createQuietHost({ store, serial, current, commit, subscribe, processOps, clock }, { host, verify, readRegistry }) {
   const read = async () => {
     try { return await readRegistry({ deadline: performance.now() + 1000 }); }

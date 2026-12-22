@@ -6,6 +6,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { validateMember } from '../identity/addressed.js';
 import { relayError } from '../protocol.js';
 import { checkAddressedNotice, validateMessage } from './message.js';
+import { holdFields } from './shape.js';
 import { annotate, keep, move, refuse } from './transition.js';
 
 /** @typedef {import('../types.js').AddressedNoticeEntry} Entry */
@@ -21,9 +22,6 @@ const ROUTE_BYTES = 256;
 /** @type {Record<string, string>} */
 const CLOSED = { received: 'RECEIVED', withdrawn: 'WITHDRAWN', expired: 'EXPIRED' };
 
-/** @param {unknown} value @param {string} names @returns {value is Record<string, any>} */
-const fields = (value, names) => value !== null && typeof value === 'object' && !Array.isArray(value)
-  && isDeepStrictEqual(Object.keys(value).sort(), names.split(' ').sort());
 /** @param {unknown} value @returns {value is string} */
 const routeName = (value) => typeof value === 'string' && value !== '' && !/\p{Cc}/u.test(value) && Buffer.byteLength(value) <= ROUTE_BYTES;
 
@@ -51,7 +49,7 @@ const closed = (clock) => ({ ...clock, error: { code: CLOSED[clock.entry.state] 
 /** @param {unknown} slot @param {unknown} binding @returns {{boundary: string, route: string}} */
 function reservation(slot, binding) {
   if (slot !== 'push' && slot !== 'fallback') throw relayError('INVALID_INPUT', 'a notice slot is push or fallback');
-  if (!fields(binding, 'boundary route') || binding.boundary !== NOTICE_SLOTS[slot] || !routeName(binding.route)) {
+  if (!holdFields(binding, 'boundary route') || binding.boundary !== NOTICE_SLOTS[slot] || !routeName(binding.route)) {
     throw relayError('INVALID_INPUT', `the ${slot} slot takes the ${NOTICE_SLOTS[slot]} boundary and a route name`);
   }
   return { boundary: binding.boundary, route: binding.route };
@@ -144,22 +142,22 @@ function validateLog(v) {
   if (state !== v.state) fail('notice state does not match its log');
   for (const slot of /** @type {Slot[]} */ (['push', 'fallback'])) {
     const row = slots[slot], saved = v.route[slot];
-    if (row === null ? saved !== null : !fields(saved, 'boundary route at') || saved.boundary !== NOTICE_SLOTS[slot]
+    if (row === null ? saved !== null : !holdFields(saved, 'boundary route at') || saved.boundary !== NOTICE_SLOTS[slot]
       || !routeName(saved.route) || saved.at !== row.at) fail(`the ${slot} slot lacks evidence`);
   }
   if (v.route.receivedAt !== receipt) fail('notice receipt lacks evidence');
-  if (lost === null ? v.route.senderLost !== null : !fields(v.route.senderLost, 'status at')
+  if (lost === null ? v.route.senderLost !== null : !holdFields(v.route.senderLost, 'status at')
     || v.route.senderLost.status !== lost.cause.slice('sender:'.length) || v.route.senderLost.at !== lost.at) fail('sender-lost mark lacks evidence');
-  if (withdrawal === null ? v.withdrawal !== null : !fields(v.withdrawal, 'reason') || v.withdrawal.reason !== withdrawal) fail('notice withdrawal lacks evidence');
+  if (withdrawal === null ? v.withdrawal !== null : !holdFields(v.withdrawal, 'reason') || v.withdrawal.reason !== withdrawal) fail('notice withdrawal lacks evidence');
 }
 
 /** Validate a framed entry (lifecycle's validateEntry checks the frame first). @param {Record<string, any>} v */
 export function validateAddressedNotice(v) {
   try {
-    if (!fields(v, 'schema id kind notice state route withdrawal seq updatedAt log') || v.kind !== 'addressed-notice'
+    if (!holdFields(v, 'schema id kind notice state route withdrawal seq updatedAt log') || v.kind !== 'addressed-notice'
       || !NOTICE_STATES.some((state) => state === v.state) || !Array.isArray(v.log) || v.log.length === 0) fail('invalid addressed notice entry');
     if (!isDeepStrictEqual(validateMessage(v.notice), v.notice) || v.notice.id !== v.id) fail('invalid addressed notice message');
-    if (!fields(v.route, 'sender recipient push fallback receivedAt senderLost')
+    if (!holdFields(v.route, 'sender recipient push fallback receivedAt senderLost')
       || !isDeepStrictEqual(validateMember(v.route.sender), v.route.sender)
       || !isDeepStrictEqual(validateMember(v.route.recipient), v.route.recipient)) fail('invalid addressed notice binding');
     checkAddressedNotice(v.notice, v.route.sender.agentId, v.route.recipient.agentId);

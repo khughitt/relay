@@ -6,7 +6,6 @@ import { paths } from '../bus/paths.js';
 import { readSnapshot } from '../bus/transaction.js';
 import { parsePayload, readNativeInput } from '../adapters/payload.js';
 import { randomUUID } from 'node:crypto';
-import { connectSocket } from '../serve/client.js';
 import { toQuestion, allowReply, denyReply, observedAnswers } from './claude-code.js';
 
 const DELAYS = [250, 500, 1000, 2000, 5000];
@@ -19,9 +18,12 @@ const WITHDRAWN = 'question withdrawn by the user; do not wait for an answer';
 const EXPIRED = 'question expired before an answer arrived; do not wait for an answer';
 const UNDELIVERABLE = 'saved answer could not be delivered before the question expired; do not wait for an answer';
 
+/** Opens the service's socket. The caller supplies it, so a route never imports the service that imports routes.
+ * @typedef {(socketPath: string) => Promise<import('../types.js').Connection>} Connect */
+
 // Failures leave the native question available; a saved handoff is acknowledged before stdout.
-/** @param {{nativeEvent: string, handback?: boolean, stdin: import("node:stream").Readable, socketPath: string, env?: NodeJS.ProcessEnv, connect?: typeof connectSocket, processOps?: import("../types.js").ProcessOps, clock?: () => number, sleep?: (ms: number) => Promise<void>, newId?: () => string}} options @returns {Promise<import("../types.js").Output>} */
-export async function runAsk({ nativeEvent, handback = false, stdin, socketPath, env = process.env, connect = connectSocket, processOps,
+/** @param {{nativeEvent: string, handback?: boolean, stdin: import("node:stream").Readable, socketPath: string, env?: NodeJS.ProcessEnv, connect: Connect, processOps?: import("../types.js").ProcessOps, clock?: () => number, sleep?: (ms: number) => Promise<void>, newId?: () => string}} options @returns {Promise<import("../types.js").Output>} */
+export async function runAsk({ nativeEvent, handback = false, stdin, socketPath, env = process.env, connect, processOps,
   clock = Date.now, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), newId = randomUUID } = /** @type {NonNullable<Parameters<typeof runAsk>[0]>} */ ({})) {
   try {
     if (!['PreToolUse', 'PostToolUse'].includes(nativeEvent)) throw relayError('INVALID_INPUT', 'unsupported ask hook event');
@@ -87,7 +89,7 @@ function attend(conn, { question, waiter, handback, payload }) {
   });
 }
 
-/** @param {{payload: Record<string, any>, socketPath: string, connect: typeof connectSocket}} options */
+/** @param {{payload: Record<string, any>, socketPath: string, connect: Connect}} options */
 async function confirm({ payload, socketPath, connect }) {
   if (payload.tool_name !== 'AskUserQuestion' || typeof payload.tool_use_id !== 'string' || !payload.tool_use_id.trim()) {
     throw relayError('INVALID_INPUT', 'PostToolUse is not an AskUserQuestion call');

@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { tempState } from '../../fixtures/relay-state.js';
 import { addressedRegistry, HANDLE, OTHER_HANDLE, NOW } from '../../fixtures/interaction.js';
 import { loadStore } from '../../../src/interaction/store.js';
-import { closeBroadcast } from '../../../src/interaction/hold.js';
+import { closeBroadcast } from '../../../src/interaction/broadcast.js';
 import { broadcast, writerRow } from '../../fixtures/writer-hold/entry.js';
 import { openInbox } from '../../../src/serve/inbox.js';
 

@@ -2,14 +2,15 @@
 // The service invokes one trusted executable, with a bound on time, pipes and children.
 import { spawn } from 'node:child_process';
 import { isDeepStrictEqual } from 'node:util';
-import { holdText, isStrongPurpose, validBroadcastObservation, validStrongCoverage, validCoverage, validObservation } from '../../interaction/hold.js';
-import { holdFields } from '../../interaction/shape.js';
+import { validBroadcastObservation, validStrongCoverage } from '../interaction/broadcast.js';
+import { holdText, isStrongPurpose, validCoverage, validObservation } from '../interaction/hold.js';
+import { holdFields } from '../interaction/shape.js';
 
 const TIME_MS = 1000;
 const IO_BYTES = 64 * 1024;
 const MAX_CHILDREN = 4;
 
-/** @typedef {Record<string, any> & {schema:1,call:'authorize'|'coverage'|'observe',id:string,revision:number,host:string,purpose:'quiet-host'|import('../../types.js').StrongHoldPurpose}} Request */
+/** @typedef {Record<string, any> & {schema:1,call:'authorize'|'coverage'|'observe',id:string,revision:number,host:string,purpose:'quiet-host'|import('../types.js').StrongHoldPurpose}} Request */
 /** @typedef {(request:Request) => Promise<Record<string,any>|null>} Verify */
 
 /** @param {Request} request @param {unknown} reply */
