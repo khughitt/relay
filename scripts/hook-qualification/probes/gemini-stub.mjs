@@ -10,6 +10,7 @@
 // Timeline: with a `timeline` path, each served request appends one JSON line `{ source: 'model', n, main, at }`
 // once the body is read, before the reply and any hold, as a single append write. The capture shim appends to the
 // same file, so line order is event order. `at` is the receipt time in epoch milliseconds.
+// A request whose body cannot be read is recorded as a main request with no log file, which the verdicts refuse.
 import { appendFileSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { join } from 'node:path';
@@ -51,12 +52,18 @@ export async function startGeminiStub({ dir, script, timeline, maxBodyBytes = 16
     if (req.method !== 'POST' || !match) { req.resume(); res.writeHead(404).end('not found'); return; }
     const model = decodeURIComponent(match[1]);
     const n = ++count, at = Date.now();
+    let recorded = false;
+    /** One timeline line per request, with its receipt time. @param {boolean} main */
+    const record = (main) => {
+      recorded = true;
+      if (timeline) appendFileSync(timeline, `${JSON.stringify({ source: 'model', n, main, at })}\n`);
+    };
     try {
       const chunks = []; let size = 0;
       for await (const piece of req) { size += piece.length; if (size > maxBodyBytes) throw new Error('request body over limit'); chunks.push(piece); }
       const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
       const main = declaresTools(body);
-      if (timeline) appendFileSync(timeline, `${JSON.stringify({ source: 'model', n, main, at })}\n`);
+      record(main);
       const route = /** @type {string} */ (req.url);
       writeFileSync(join(dir, `model-${n}.json`), JSON.stringify({ route, model, main, body }));
       const reply = await script({ n, route, model, main, body });
@@ -67,6 +74,8 @@ export async function startGeminiStub({ dir, script, timeline, maxBodyBytes = 16
       for (const event of events) res.write(event);
       res.end();
     } catch (error) {
+      // A request that could not be read counts as an unlogged main request, which the verdicts refuse.
+      if (!recorded) record(true);
       failure ??= error instanceof Error ? error : new Error(String(error));
       if (!res.headersSent) res.writeHead(500);
       res.end('stub-error');

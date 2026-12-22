@@ -126,13 +126,31 @@ test('writes the timeline line on receipt, before a held response is released', 
   } finally { await stub.stop(); rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('a request it cannot read is on the timeline as a main request with no log, once, and stop() reports it', async () => {
+  // Break caught: a truncated or non-JSON request leaving no evidence, so a verdict reads the run as if agy never sent it.
+  const dir = scratch();
+  const timeline = join(dir, 'timeline.jsonl');
+  const stub = await startGeminiStub({ dir, timeline, script: () => ({ text: 'ok' }) });
+  try {
+    const res = await fetch(`${stub.url}${route(MAIN)}`, { method: 'POST', body: '{"contents": [' });
+    assert.equal(res.status, 500);
+    await res.text();
+    await (await post(stub, route(MAIN))).text();
+    assert.deepEqual(lines(timeline).map(({ source, n, main }) => ({ source, n, main })), [{ source: 'model', n: 1, main: true }, { source: 'model', n: 2, main: true }]);
+    assert.equal(existsSync(join(dir, 'model-1.json')), false);
+    await assert.rejects(stub.stop(), /JSON/);
+  } finally { await stub.stop().catch(() => {}); rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('fails explicitly on an invalid script reply', async () => {
   const dir = scratch();
-  const stub = await startGeminiStub({ dir, script: () => ({ nonsense: true }) });
+  const timeline = join(dir, 'timeline.jsonl');
+  const stub = await startGeminiStub({ dir, timeline, script: () => ({ nonsense: true }) });
   const res = await post(stub, route(MAIN));
   assert.equal(res.status, 500);
   await res.text();
   await assert.rejects(stub.stop(), /script/);
+  assert.equal(lines(timeline).length, 1);
   rmSync(dir, { recursive: true, force: true });
 });
 

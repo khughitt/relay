@@ -1077,7 +1077,8 @@ async function agyStopRun(t, probe) {
 /**
  * Two stop-retry turns; `turns[i]` overrides turn i: its denial `id`, what the following main request carries
  * (`own`, `old` for only the earlier marker, `none` for no following request, `later` for one request without the
- * marker before the one with it), `refire`, `third`, `captureDenial`, `nativeDenied` (the native recorder ran on the
+ * marker before the one with it, `lost` and `auxiliary` for a marker in the conversation's history whose own request is
+ * absent or counted auxiliary), `refire`, `third`, `captureDenial`, `nativeDenied` (the native recorder ran on the
  * denied Stop) and `nativeRefire`.
  */
 async function stopRetryRun(t, turns = []) {
@@ -1090,8 +1091,8 @@ async function stopRetryRun(t, turns = []) {
     b.model([...history]);
     b.stop({ executionNum: 0, guard: { policy: 'first', decision: 'deny', id: o.id, reason: addressed(o.id) }, stdout: continueReply(addressed(o.id)), stderr: `${addressed(o.id)}\n`, capture: o.captureDenial, native: o.nativeDenied });
     if (o.following === 'later') b.model([...history]);
-    if (o.following === 'own' || o.following === 'later') history.push(addressed(o.id));
-    if (o.following !== 'none') b.model([...history]);
+    if (!['old', 'none'].includes(o.following)) history.push(addressed(o.id));
+    if (!['none', 'lost'].includes(o.following)) b.model([...history], o.following !== 'auxiliary');
     if (o.refire) b.stop({ executionNum: 1, guard: { policy: 'first', decision: 'allow' }, native: o.nativeRefire });
     if (o.third) b.stop({ executionNum: 2, guard: { policy: 'first', decision: 'allow' } });
     b.wait(10000);
@@ -1137,6 +1138,17 @@ test('stop-retry fails a marker that reaches a later main request but not the im
   const verdict = judgeRun(loadRun((await stopRetryRun(t, [{ following: 'later' }])).finish()));
   assert.equal(retryCheck(verdict)[0].status, 'failed');
   assert.match(verdict.findings.stopRetry[0].problems.join(' '), /immediately following/);
+});
+
+test('stop-retry fails a turn whose continuation is absent or auxiliary, though the next turn\'s request carries its marker as history', async (t) => {
+  // Break caught: a search past the end of the turn credits the first turn's denial to the second turn's prompt.
+  const { loadRun, judgeRun } = await load('verdict.mjs');
+  for (const following of ['lost', 'auxiliary']) {
+    const verdict = judgeRun(loadRun((await stopRetryRun(t, [{ following }])).finish()));
+    assert.equal(retryCheck(verdict)[0].status, 'failed', following);
+    assert.match(verdict.findings.stopRetry[0].problems.join(' '), /no main request followed the denial/, following);
+    assert.deepEqual(verdict.findings.stopRetry[1].problems, [], following);
+  }
 });
 
 test('stop-retry fails a missing capture record for a denial, a missing re-fire, a third Stop and a re-fire the native recorder missed', async (t) => {

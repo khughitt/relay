@@ -268,7 +268,7 @@ function stopView(run) {
  * One denied Stop and its re-fire within timeline lines [from, to): exactly two Stops at executionNum 0 then 1, the
  * guard denying the first and allowing the second, relay's `continue` with the reason captured for the first and the
  * allow reply for the second, and the reason absent from every main request before the denial and present in the
- * immediately following one. `policy` first also requires a fresh 16-hex ID in `relay addressed get <ID>`;
+ * immediately following one, inside the same turn (a later turn's requests carry the reason as history). `policy` first also requires a fresh 16-hex ID in `relay addressed get <ID>`;
  * `reason` set requires that exact reason.
  * @param {ReturnType<typeof stopView>} view @param {number} from @param {number} to @param {{policy: string, reason?: string}} expected
  */
@@ -303,7 +303,7 @@ function deniedStop(view, from, to, expected) {
     const held = earlier.filter((line) => view.text(line)?.includes(reason)).map((line) => line.n);
     if (unread.length) problems.push(`main requests ${unread.join(', ')} before the denial were not logged, so the reason's absence is unproven`);
     if (held.length) problems.push(`the reason was already in main requests ${held.join(', ')} before the denial`);
-    const next = lines.slice(first.end + 1).find(isMain);
+    const next = lines.slice(first.end + 1, to).find(isMain);
     following = next?.n ?? null;
     if (!next) problems.push('no main request followed the denial');
     else if (!view.text(next)?.includes(reason)) problems.push(`the main request immediately following the denial (${next.n}) does not carry the reason`);
