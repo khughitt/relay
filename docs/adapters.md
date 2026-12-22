@@ -514,7 +514,7 @@ other harnesses report `unsupported`. The remaining gaps and their owners:
 | Codex turn-end fallback | relay-d79534 |
 | Serve-initiated busy routes for sessions blocked in a tool call or native wait (the blocked-wait incident, not solved here) | relay-a8d664 |
 | pi extension route | relay-c7067b |
-| agy Stop continuation and `PreInvocation` presenter decision | relay-1dc401 |
+| agy Stop and `PreInvocation` presenters | relay-c22dc9 |
 | Live store backup, admission flip and subscriber install | hq-4a5665 |
 
 ### Budget
