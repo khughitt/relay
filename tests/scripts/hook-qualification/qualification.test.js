@@ -25,10 +25,12 @@ test('the qualification workload is the frozen table, and the pilot bounds are u
     supervisorAlone: { samples: 50, bounds: { combinedP99Ms: 150, combinedMaxMs: 250 } },
     noSubscriber: { warmups: 20, samples: 200 },
   });
-  assert.deepEqual(Object.keys(q.schedules).sort(), ['claude-code', 'codex']);
+  assert.deepEqual(Object.keys(q.schedules).sort(), ['agy', 'claude-code', 'codex']);
   assert.deepEqual(q.schedules['claude-code'], { kind: 'parallel', evidence: 'https://code.claude.com/docs/en/hooks#hook-handler-fields' });
   assert.equal(q.schedules.codex.kind, 'parallel');
   assert.match(q.schedules.codex.evidence, /relay-ab1911.*Codex 0\.172\.0/);
+  assert.equal(q.schedules.agy.kind, 'serial');
+  assert.match(q.schedules.agy.evidence, /relay-54099a.*agy 1\.6\.2/);
 });
 
 // One complete, passing result for one host and runtime; each test perturbs a copy.
@@ -141,7 +143,7 @@ test('the judge refuses incomplete, mismatched or unsound evidence', () => {
     ['supervisor alone tail', /supervisor-alone/, (s) => { s[0].conditions.supervisorAlone[0].combinedMs = 251; }],
     ['pilot results', /pilot/, (s) => { s[0].mode = 'pilot'; }],
     ['speculative start unobserved', /speculative/, (s) => { Object.assign(s[0].conditions.noSubscriber, { speculative: range(200, () => 95) }); s[0].conditions.noSubscriber.starts.speculative = false; }],
-    ['unscheduled harness', /scheduling evidence/, (s) => { for (const r of s) { r.route.harness = 'agy'; r.manifest.harness = 'agy'; } }],
+    ['unscheduled harness', /scheduling evidence/, (s) => { for (const r of s) { r.route.harness = 'opencode'; r.manifest.harness = 'opencode'; } }],
     ['no harness ancestor check', /harness ancestor/, (s) => { delete s[0].harnessAncestor; }],
     ['hooks borrowed another session', /harness ancestor/, (s) => { s[3].harnessAncestor.resolved = 1; }],
   ];
@@ -438,19 +440,22 @@ test('agy Stop expects the fail-open reply under the failure conditions and a co
 });
 
 test('an agy result whose failure condition continued the turn is judged unhealthy', () => {
-  const agyWorkload = structuredClone(workload);
-  agyWorkload.qualification.schedules.agy = { kind: 'parallel', evidence: 'test-only schedule' };
-  const agyResults = () => oneHost().map((r) => {
-    Object.assign(r.route, { harness: 'agy', event: 'Stop' }); Object.assign(r.manifest, { harness: 'agy', event: 'Stop' });
+  // agy runs one event's hooks in order, so its baseline branches never overlap.
+  const inOrder = (s) => { let at = 0; for (const b of s.branches) { b.startedMs = at; at += b.elapsedMs; } };
+  const agyResults = (kind = 'serial') => oneHost().map((r) => {
+    Object.assign(r.route, { harness: 'agy', event: 'Stop' });
+    Object.assign(r.manifest, { harness: 'agy', event: 'Stop', schedule: { kind, evidence: 'agy schedule probe' } });
+    for (const name of ['warm', 'cold', 'concurrent']) for (const s of r.conditions[name].baseline) inOrder(s);
     for (const s of r.conditions.missing) Object.assign(s, { expected: 'fail-open', observed: 'fail-open' });
     for (const s of r.conditions.timeout) Object.assign(s, { expected: 'fail-open', observed: 'fail-open' });
     return r;
   });
-  assert.deepEqual(judge(agyResults(), agyWorkload).failures, []);
+  assert.deepEqual(judge(agyResults(), workload).failures, []);
+  assert.match(judge(agyResults('parallel'), workload).failures.join('\n'), /the baseline is scheduled parallel; agy runs matching hooks serial/);
   const continued = agyResults(); continued[0].conditions.missing[0].observed = 'refusal';
-  assert.match(judge(continued, agyWorkload).failures.join('\n'), /missing first command did not fail as its role requires/);
+  assert.match(judge(continued, workload).failures.join('\n'), /missing first command did not fail as its role requires/);
   const timedOut = agyResults(); Object.assign(timedOut[1].conditions.timeout[0], { observed: 'refusal', ok: false });
-  assert.equal(judge(timedOut, agyWorkload).passed, false);
+  assert.equal(judge(timedOut, workload).passed, false);
 });
 
 test('an agy timed input runs in the fixture working directory, and other harnesses\' inputs are unchanged', async () => {

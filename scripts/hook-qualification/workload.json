@@ -19,7 +19,8 @@
     "runtimes": {"floorMajor": 22, "development": "any other major"},
     "schedules": {
       "claude-code": {"kind": "parallel", "evidence": "https://code.claude.com/docs/en/hooks#hook-handler-fields"},
-      "codex": {"kind": "parallel", "evidence": "relay-ab1911 live schedule probe, Codex 0.172.0 interactive on linux at relay b66a180 (attachment codex-0.172.0-probe-verdicts-b66a180.json, sha256 1647bb7d0dd5d0446625554495a84973a639a29634240458d59ddbc086ed0aa5): two 2 s hooks per event started together and overlapped 1917-2015 ms on all 11 dispatches across SessionStart, UserPromptSubmit, PreToolUse, PermissionRequest, Stop, SubagentStart and SubagentStop; Codex 0.165.0 source runs matching handlers through FuturesUnordered (hooks/src/engine/dispatcher.rs)"}
+      "codex": {"kind": "parallel", "evidence": "relay-ab1911 live schedule probe, Codex 0.172.0 interactive on linux at relay b66a180 (attachment codex-0.172.0-probe-verdicts-b66a180.json, sha256 1647bb7d0dd5d0446625554495a84973a639a29634240458d59ddbc086ed0aa5): two 2 s hooks per event started together and overlapped 1917-2015 ms on all 11 dispatches across SessionStart, UserPromptSubmit, PreToolUse, PermissionRequest, Stop, SubagentStart and SubagentStop; Codex 0.165.0 source runs matching handlers through FuturesUnordered (hooks/src/engine/dispatcher.rs)"},
+      "agy": {"kind": "serial", "evidence": "relay-54099a live schedule probe, agy 1.6.2 interactive on linux at relay 16f714c (attachment agy-1.6.2-verdicts.json, sha256 c5fc0bec1680bcfed2aaec79078d74f820e7ef048544a1891c742478dddea956, pilots.schedule-1): of two 2 s hooks per event the second started only after the first had ended, 2060 ms after it on SessionStart and 2057 ms after it on Stop, one dispatch each"}
     },
     "conditions": {
       "warm": {"warmups": 20, "samples": 200, "bounds": {"p95DeltaMs": 100, "p99DeltaMs": 150, "maxDeltaMs": 250, "absoluteMaxMs": 1000}},
