@@ -27,11 +27,14 @@ const conversation = () => {
 };
 let base = conversation();
 
-/** Runs one event's entries in order and returns their parsed replies; a `continue` reply skips the entries after it, as agy 1.6.2 does. */
+/**
+ * Runs one event's entries in order and returns their parsed replies; a `continue` reply skips the entries after it, as agy 1.6.2 does.
+ * `exec` makes the command the process a timeout signals on every host: some dash builds (Ubuntu 24.04's) fork even a lone command.
+ */
 function fire(event, extra) {
   const replies = [];
   for (const entry of group[event] ?? []) {
-    const result = spawnSync('/bin/sh', ['-c', entry.command], { input: JSON.stringify({ ...base, hookEventName: event, ...extra }), env: process.env,
+    const result = spawnSync('/bin/sh', ['-c', `exec ${entry.command}`], { input: JSON.stringify({ ...base, hookEventName: event, ...extra }), env: process.env,
       encoding: 'utf8', timeout: (entry.timeout ?? 30) * 1000 });
     let reply = null;
     try { reply = JSON.parse(result.stdout); } catch { /* an empty reply allows */ }

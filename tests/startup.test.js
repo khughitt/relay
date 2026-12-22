@@ -40,7 +40,9 @@ test('a configured mid-turn presenter adds only the service client to the dispat
     nativeEvents: ['PreToolUse'], argv: ['relay', 'addressed', 'context'], privateFields: [], timeoutMs: 750 };
   await writeFile(join(config, 'subscribers.json'), JSON.stringify({ schema: 3, searchPath: ['/usr/bin'], subscribers: [presenter] }), { mode: 0o600 });
   const env = { PATH: process.env.PATH, HOME: root, RELAY_STATE_DIR: join(root, 'state'), RELAY_MODULE_LOG: log };
-  const r = spawnSync(process.execPath, ['--import', recorder, cli, 'hook', '--harness', 'claude-code', '--subscribers', join(config, 'subscribers.json'), 'PreToolUse'],
+  // The service is asked only for a session relay can place, so the hook runs under a process named for the harness.
+  const harness = "process.title = 'claude'; process.exit(require('node:child_process').spawnSync(process.execPath, process.argv.slice(1), { stdio: 'inherit' }).status ?? 70);";
+  const r = spawnSync(process.execPath, ['-e', harness, '--', '--import', recorder, cli, 'hook', '--harness', 'claude-code', '--subscribers', join(config, 'subscribers.json'), 'PreToolUse'],
     { encoding: 'utf8', env, input: JSON.stringify({ session_id: 's', cwd: root, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'true' } }) });
   assert.ok([0, 1].includes(r.status), r.stderr);
   const loaded = (await readFile(log, 'utf8')).split('\n').filter((url) => url.includes('/src/'));
