@@ -11,6 +11,16 @@ const selection = join(root, 'scripts/hook-qualification/selection.mjs');
 const scratch = (t) => { const dir = mkdtempSync(join(tmpdir(), 'relay-live-')); t.after(() => rmSync(dir, { recursive: true, force: true })); return dir; };
 const childEnv = (home) => ({ PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: home, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' });
 
+test('versionIn takes the first dotted number of --version output, the one parser for every harness', async () => {
+  // Break caught (review M1): a version parser of a probe's own that disagrees with the contract pin's.
+  const { versionIn } = await import(pathToFileURL(join(root, 'scripts/hook-qualification/live.mjs')).href);
+  assert.equal(versionIn('2.1.336 (Claude Code)\n'), '2.1.336');
+  assert.equal(versionIn('codex-cli 0.177.3\n'), '0.177.3');
+  assert.equal(versionIn('agy 1.6.1-rc.1\n'), '1.6.1');
+  assert.equal(versionIn('agy 1.7\n'), '1.7');
+  assert.equal(versionIn('agy\n'), undefined);
+});
+
 test('the shared local stub serves scripted replies and captures requests without credentials', async (t) => {
   // Break caught: a live probe that skips the stub server or drops request evidence cannot be repeated safely.
   const runDir = scratch(t);

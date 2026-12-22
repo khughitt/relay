@@ -20,7 +20,8 @@ import { prepareSelection } from '../../../scripts/hook-qualification/selection.
 import { fireHooks } from '../../fixtures/hook-harness.mjs';
 import { fixtureHost } from '../../fixtures/contract-host.js';
 import { createProcessOps } from '../../../src/bus/proc.js';
-import { detectHarnesses, harnessErrorHolds, HARNESS_ERROR } from '../../../scripts/hook-qualification/contract/host.mjs';
+import { detectHarnesses, harnessErrorHolds, HARNESS_ERROR, readVersion } from '../../../scripts/hook-qualification/contract/host.mjs';
+import { ownedProcesses, versionIn } from '../../../scripts/hook-qualification/live.mjs';
 import { relayHook } from '../../fixtures/six-routes.mjs';
 
 const root = dirname(dirname(dirname(dirname(fileURLToPath(import.meta.url)))));
@@ -795,9 +796,9 @@ const sha = (file) => createHash('sha256').update(readFileSync(file)).digest('he
 /** Runs a fake binary through marker-binary.mjs, with an environment built key by key. */
 const runFake = (binary, args) => spawnSync(process.execPath, [MARKER_BINARY, binary, ...args], { encoding: 'utf8',
   env: { PATH: '/usr/bin:/bin', HOME: dirname(binary), LANG: 'C.UTF-8', GEMINI_API_KEY: 'fake-test-key' } });
-/** readVersion for a fake binary: it runs the binary, so its marker records the read. */
+/** readVersion for a fake binary, with its parser: it runs the binary, so its marker records the read. */
 const fakeVersion = (binary) => {
-  const result = runFake(binary, ['--version']), version = /(\d+(?:\.\d+)+)/.exec(result.stdout ?? '')?.[1];
+  const result = runFake(binary, ['--version']), version = versionIn(result.stdout ?? '');
   return result.status === 0 && version ? { version } : { error: `${result.stdout}${result.stderr}` };
 };
 const runs = (marker) => (existsSync(marker) ? readFileSync(marker, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line)) : []);
@@ -971,6 +972,46 @@ test('an agy drift alarm names the live file, is listed by alarms, and recovered
   assert.equal(existsSync(marker), false, 'the launcher on PATH never ran');
 });
 
+test('an agy alarm reads a declared file with no hooks key and no enabled group as wiring nothing, so recovered clears; a malformed agy group still cannot be read', async (t) => {
+  // Break caught (review M2): every hooks-less file sent through agyGroup, so an empty Codex hooks file or a Claude Code
+  // settings file without hooks reads as `wired: null` and the agy alarm never clears.
+  const dir = scratch(t), live = writeJson(join(dir, 'live-agy-hooks.json'), hqAgyFile());
+  const empty = writeJson(join(dir, 'codex-hooks.json'), {});
+  const settings = writeJson(join(dir, 'claude-settings.json'), { permissions: { allow: [] }, model: 'x' });
+  const malformed = writeJson(join(dir, 'malformed-agy-hooks.json'), { g: { enabled: false } });
+  assert.deepEqual(wiringOf('agy', 'Stop', [empty, settings, live]).map((entry) => entry.wired), [false, false, true]);
+  const refused = wiringOf('agy', 'Stop', [malformed])[0];
+  assert.equal(refused.wired, null, 'an agy-shaped group agyGroup refuses may wire the route');
+  assert.match(refused.error, /group g is not enabled/);
+  for (const harness of ['claude-code', 'codex']) {
+    assert.deepEqual(wiringOf(harness, 'Stop', [empty, settings, malformed, live]).map((entry) => entry.wired), [false, false, false, false], `${harness} reads as before`);
+  }
+  assert.equal(selectHarnessSettings('agy', [empty, settings, live]), live, 'a hooks-less file is never the live agy hooks file');
+  assert.equal(selectHarnessSettings('agy', [empty, settings]), null);
+
+  const blockFile = writeJson(join(dir, 'block.json'), agyBlock({ stopGuard: 'failed' }));
+  const fixture = fixtureHost({ root: dir, behaviour: { args: ['block', blockFile] }, settings: [live, empty, settings] });
+  const result = await runAttempt(fixture.host, { harness: 'agy', version: AGY_VERSION, mode: 'interactive', binary: '/usr/bin/true', by: 'manual: fixture', preflight: { ok: true } });
+  assert.equal(result.outcome, 'completed');
+  const alarm = fixture.notices.find((entry) => entry.kind === 'drift' && entry.check === 'liveDelivery');
+  assert.deepEqual(alarm.files, [live], 'only the live agy file is named');
+  const env = { PATH: '/usr/bin:/bin', HOME: dir, RELAY_STATE_DIR: join(dir, 'state'), LANG: 'C.UTF-8', GEMINI_API_KEY: 'fake-test-key' };
+  const recovered = (...files) => spawnSync(process.execPath, [CONTRACT, 'recovered', '--alarm', alarm.id, ...files.flatMap((file) => ['--settings', file])],
+    { encoding: 'utf8', env, timeout: 30000 });
+  const held = recovered(live, empty, settings);
+  assert.equal(held.status, 1, held.stderr);
+  assert.match(held.stdout, /refused: .*live-agy-hooks\.json still wires Stop; /);
+  assert.doesNotMatch(held.stdout, /cannot be read/);
+  writeJson(live, unwiredStop());
+  const blocked = recovered(live, malformed);
+  assert.equal(blocked.status, 1, blocked.stderr);
+  assert.match(blocked.stdout, /refused: .*malformed-agy-hooks\.json cannot be read \(agy hooks file: group g is not enabled\)/);
+  rmSync(malformed); // the refusal named it, and a named file stays named: removed, it wires nothing
+  const cleared = recovered(live, empty, settings);
+  assert.equal(cleared.status, 0, cleared.stdout + cleared.stderr);
+  assert.match(cleared.stdout, /cleared: .*no relay hook for Stop remains/);
+});
+
 /**
  * probeRun's agy seams: a selection run that runs the fake binary and records its identity (then `after`), and live
  * probes that run it and record `record(name, binary)` in probe.json.
@@ -1074,4 +1115,53 @@ test('a run that recorded an inner version other than the pin is refused, and an
     assert.deepEqual(seams.calls.probes, launched, `${label}: nothing launched after the mismatch`);
   }
   assert.ok(new IdentityMismatch('x', { path: '/a', sha256: 'a', version: '1' }, null) instanceof Error);
+});
+
+/**
+ * The binary identity probes/agy.mjs prepare records (as the agy selection run and every live agy probe call it) for
+ * a fake binary run through marker-binary.mjs. The Gemini stand-in it starts is stopped before this returns.
+ */
+async function preparedIdentity(binary, dir) {
+  const run = mkdtempSync(join(dir, 'prepare-'));
+  const dirs = Object.fromEntries(['requests', 'work', 'state'].map((name) => [name, join(run, name)]));
+  for (const path of Object.values(dirs)) mkdirSync(path, { recursive: true });
+  const owner = ownedProcesses({ timeoutMs: 30000 });
+  try {
+    const session = await agy.prepare({ root: run, dirs, harnessBin: binary, hostEnv: { HOME: join(dir, 'host-home') }, harnessExec: (path) => [process.execPath, MARKER_BINARY, path],
+      settings: '{}\n', owner, definition: { script: () => () => ({ text: 'unused' }) }, timeline: join(run, 'timeline.jsonl') });
+    await session.stop();
+    return session.record.binary;
+  } finally {
+    owner.close();
+  }
+}
+
+test('an agy --version with a pre-release suffix pins the version agy\'s prepare records, so the run writes its block rather than an IdentityMismatch', async (t) => {
+  // Break caught (review M1): the contract pin (host.mjs readVersion) and agy's prepare reading --version with different
+  // parsers, so a suffixed version reserves an attempt, launches the binary and then refuses as IdentityMismatch.
+  const suffixed = '1.6.1-rc.1';
+  const { fixture, options } = agyProbeOptions(t);
+  fakeBinary(fixture.binary, { marker: fixture.marker, version: suffixed });
+  const script = join(fixture.dir, 'agy-suffixed');
+  writeFileSync(script, `#!/bin/sh\necho "agy ${suffixed}"\n`, { mode: 0o755 });
+  const pinned = readVersion(script, '/usr/bin:/bin');
+  assert.deepEqual(pinned, { version: '1.6.1' }, 'the contract run pins the dotted version');
+  const recorded = await preparedIdentity(fixture.binary, fixture.dir);
+  const seams = agyProbeSeams({ selectionVersion: recorded.version, record: () => recorded });
+  const outcome = await probeOutcome({ ...options, version: pinned.version, expectSha256: sha(fixture.binary), ...seams });
+  assert.equal(outcome.failure?.cause, undefined, 'no failure');
+  assert.equal(outcome.code, 0);
+  assert.equal(outcome.block, true);
+  assert.deepEqual(recorded, identityOf(fixture.binary, pinned.version), 'prepare records the pinned version');
+});
+
+test('readVersion and agy\'s prepare read the same version from the same --version output', async (t) => {
+  // Break caught (review M1): either side keeping a parser of its own.
+  const dir = scratch(t), marker = join(dir, 'agy.marker');
+  for (const [printed, version] of [['1.6.1-rc.1', '1.6.1'], ['1.6.1+build.7', '1.6.1'], ['1.7', '1.7'], ['1.6.2', '1.6.2']]) {
+    const binary = fakeBinary(join(dir, `agy-${printed}`), { marker, version: printed }), script = join(dir, `agy-${printed}.sh`);
+    writeFileSync(script, `#!/bin/sh\necho "agy ${printed}"\n`, { mode: 0o755 });
+    assert.deepEqual(readVersion(script, '/usr/bin:/bin'), { version }, `readVersion of agy ${printed}`);
+    assert.equal((await preparedIdentity(binary, dir)).version, version, `prepare of agy ${printed}`);
+  }
 });

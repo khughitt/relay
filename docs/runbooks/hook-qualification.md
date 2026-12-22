@@ -194,7 +194,7 @@ bwrap --dev-bind / / --unshare-net --die-with-parent \
 
 - `--selection-input` or `--expect-binary-sha256` is missing, or the digest is not 64 lowercase hex digits (both options are refused with any other harness, and with any command but `run` and the reserved run's own `probe`);
 - `--mode` is not `interactive`, or `--reason` is missing;
-- no `--settings` file reads as an agy hooks file (a file with a `hooks` key is read as a Claude Code or Codex file);
+- no `--settings` file reads as an agy hooks file (a file with a `hooks` key is read as a Claude Code or Codex file, and one with no value carrying `enabled` is not an agy hooks file);
 - the selection input does not read as an agy hooks file with one group, or is one of the `--settings` files by real path;
 - an interface other than loopback is visible;
 - the binary cannot be resolved or is not an ELF executable;
@@ -211,7 +211,7 @@ The block has exactly SessionStart (notice, observer) and Stop (guard, observer)
 
 The run pins the binary: it hashes it before the first `--version`, again before the selection launch, before each live probe's launch and before the closing `--version`, and requires the identity each completed selection run and live probe recorded (`binary` in its `probe.json`: path, sha256 and version) to equal the pin. A mismatch ends the attempt with `failure.json` naming `pinned` and `found`, and writes no block. Its cause is not established, so another attempt at that version needs `--reset-attempts --authority`, which is a fresh grant.
 
-Alarms work as for the other harnesses, with these differences. A drift alarm names each declared `--settings` file or cutover target whose agy group wires the route through a relay `hook --harness agy` line; a relay command passed to hq's bridge as a `--delegate` does not count, and the alarm text names the group's event list instead of `hooks.<event>`. `alarms` lists agy alarms. `recovered --alarm ID --settings LIVE_AGY_HOOKS` reads the installed agy version through the same binary resolution, never `PATH`, and runs no sha256 check. `watch` neither raises agy alarms again nor clears them. Read for agy, a declared file without a `hooks` key that is not an agy hooks file counts as unreadable, which keeps an agy alarm active, so leave such files out of `--settings` for agy commands.
+Alarms work as for the other harnesses, with these differences. A drift alarm names each declared `--settings` file or cutover target whose agy group wires the route through a relay `hook --harness agy` line; a relay command passed to hq's bridge as a `--delegate` does not count, and the alarm text names the group's event list instead of `hooks.<event>`. `alarms` lists agy alarms. `recovered --alarm ID --settings LIVE_AGY_HOOKS` reads the installed agy version through the same binary resolution, never `PATH`, and runs no sha256 check. `watch` neither raises agy alarms again nor clears them. Read for agy, a declared file without a `hooks` key is an agy hooks file when one of its values is an object carrying `enabled`, as an agy group does. A file with no such value (an empty `{}` Codex hooks file, a Claude Code settings file without hooks) wires nothing and does not hold an agy alarm. A file that looks like an agy group but that agy-hooks.mjs refuses (a disabled group, or several groups) counts as unreadable and keeps an agy alarm active.
 
 ### Timer units
 
@@ -457,7 +457,7 @@ node scripts/hook-qualification/decode.mjs --candidate "$RELAY_CHECKOUT" --workl
 - That `/new` starts a new conversation whose first prompt fires SessionStart.
 - The `PreInvocation` reply shape, `injectSteps[].systemMessage.systemMessage`, recorded on agy 1.5.13.
 - The payloads in `agy-route-templates.json`, which are agy 1.4.12's recorded fields, including `workspacePaths[0]` as the working directory.
-- That agy's `--version` output gives the contract run and the probe the same dotted version.
+- That agy's `--version` output names the version as its first dotted number. The contract run's pin and the probe's recorded version both take that number with one parser (live.mjs `versionIn`), so a pre-release suffix such as `1.6.1-rc.1` records as `1.6.1`.
 
 ### Manual probes
 

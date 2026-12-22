@@ -16,7 +16,8 @@ import { commandWords, routeOf } from '../hook-settings.mjs';
  *   lastNotified?: string, cleared: {at: string, reason: string}|null, attempt: string, event?: string, role?: string, check?: string, evidence?: string[],
  *   files?: string[], outcome?: string, cause?: string|null, retry?: string, text: string}} Alarm
  * @typedef {{kind: Alarm['kind']|'summary', text: string}} Notice
- * @typedef {'settings'|'agy'} TableFormat the `hooks` table of a Claude Code or Codex settings file, or an agy hooks file's one group
+ * @typedef {'settings'|'agy'|'none'} TableFormat the `hooks` table of a Claude Code or Codex settings file, an agy hooks file's one
+ *   group, or, read for agy, the empty table of a hooks-less file that is no agy hooks file
  */
 
 const slug = (/** @type {string} */ value) => value.replace(/[^A-Za-z0-9._-]+/g, '_');
@@ -29,16 +30,23 @@ function words(command) {
   try { return commandWords(command); } catch { return command.trim().split(/\s+/).map((word) => word.replace(/^['"]|['"]$/g, '')); }
 }
 
+/** Whether a value is a JSON object (not null, not a list). @param {unknown} value @returns {value is Record<string, unknown>} */
+const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+
 /**
  * The hook table one settings file's text holds, read for a harness. A file with a `hooks` key (a Claude Code
  * settings file or a Codex hooks.json) is read by that key, whatever the harness. Read for agy, a file without
- * one is hq's agy hooks file and goes through agy-hooks.mjs: agyGroup's one enabled group, whose event lists
- * hold bare command entries. Throws when the text is not JSON or agyGroup refuses the file.
+ * one is hq's agy hooks file when any of its values is an object carrying `enabled` (an agy group always does):
+ * it goes through agy-hooks.mjs, agyGroup's one enabled group, whose event lists hold bare command entries. A
+ * hooks-less object with no such value (an empty Codex hooks file, a Claude Code settings file without hooks) is
+ * no agy hooks file and reads as an empty `none` table, wiring nothing. Throws when the text is not JSON or
+ * agyGroup refuses the file (a disabled or malformed agy group, or a value that is not an object).
  * @param {string} text @param {string} harness @returns {{format: TableFormat, hooks: any}}
  */
 export function hookTable(text, harness) {
   const value = JSON.parse(text);
-  if (harness !== 'agy' || (value !== null && typeof value === 'object' && Object.hasOwn(value, 'hooks'))) return { format: 'settings', hooks: value.hooks };
+  if (harness !== 'agy' || (isObject(value) && Object.hasOwn(value, 'hooks'))) return { format: 'settings', hooks: value.hooks };
+  if (isObject(value) && !Object.values(value).some((group) => isObject(group) && Object.hasOwn(group, 'enabled'))) return { format: 'none', hooks: {} };
   return { format: 'agy', hooks: agyGroup(text).table };
 }
 

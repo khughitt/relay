@@ -10,6 +10,13 @@ import { fileURLToPath } from 'node:url';
 export const STUB = join(fileURLToPath(new URL('.', import.meta.url)), 'stub-model.mjs');
 export const delay = (/** @type {number} */ ms) => new Promise((done) => setTimeout(done, ms));
 export const shellQuote = (/** @type {unknown} */ value) => `'${String(value).replaceAll("'", "'\\''")}'`;
+/**
+ * The version a harness's `--version` output names: its first dotted number (`2.1.336 (Claude Code)`, `codex-cli
+ * 0.177.3`, `agy 1.6.1-rc.1` gives 1.6.1), or undefined. The one parser for the contract run's pin and every
+ * identity a probe records, which must agree.
+ * @param {string} text @returns {string|undefined}
+ */
+export const versionIn = (text) => /(\d+(?:\.\d+)+)/.exec(text)?.[1];
 function requireThat(/** @type {unknown} */ ok, /** @type {string} */ message) { if (!ok) throw new Error(message); }
 
 /** @param {{home: string, port: number, path?: string, terminal?: boolean}} options */

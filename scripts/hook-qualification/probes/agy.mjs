@@ -20,7 +20,7 @@
 import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, openSync, readFileSync, readSync, closeSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { delay, shellQuote } from '../live.mjs';
+import { delay, shellQuote, versionIn } from '../live.mjs';
 import { agyHooksFile } from '../agy-hooks.mjs';
 import { requestText, startGeminiStub } from './gemini-stub.mjs';
 
@@ -306,7 +306,8 @@ export const PROBES = {
 };
 
 /**
- * Starts the stand-in, writes the scratch home and records the binary's identity. `harnessExec` gives the argv
+ * Starts the stand-in, writes the scratch home and records the binary's identity, its version read by live.mjs
+ * versionIn, the parser the contract run's pin uses, so the two agree. `harnessExec` gives the argv
  * that runs the binary (the binary itself; tests run a fake agy through it). `hostEnv` is read only to find the
  * binary. The session's `record` goes into probe.json.
  * @param {any} ctx
@@ -326,7 +327,7 @@ export async function prepare(ctx) {
     const [executable, ...leading] = harnessExec(binary);
     const reported = await owner.run(executable, [...leading, '--version'], { cwd: dirs.work, env, timeout: 10000 });
     if (reported.code !== 0) throw new Error(`agy --version failed: ${reported.stderr}`);
-    const version = /\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?/.exec(reported.stdout)?.[0];
+    const version = versionIn(reported.stdout);
     if (!version) throw new Error(`agy --version printed no version: ${reported.stdout.trim()}`);
     const command = ['env', '-i', ...Object.entries(env).map(([key, value]) => `${key}=${value}`), executable, ...leading].map(shellQuote).join(' ');
     return { version, command, executable: binary, env, stop: () => stub.stop(),

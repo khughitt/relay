@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, isAbsolute, join } from 'node:path';
 import { validateQualification } from '../../../src/install/qualification.js';
 import { checkoutIdentity } from '../probes/cli.mjs';
+import { versionIn } from '../live.mjs';
 import { resolveBinary } from '../probes/agy.mjs';
 
 /** The harnesses the probe runs, the command each is on PATH as, and the session modes it automates. */
@@ -41,8 +42,8 @@ export function which(name, path) {
 }
 
 /**
- * A harness binary's version from `--version`, run with a scratch HOME and an environment built key by
- * key. A failure keeps the harness's own output verbatim.
+ * A harness binary's version from `--version` (live.mjs versionIn), run with a scratch HOME and an environment
+ * built key by key. A failure keeps the harness's own output verbatim.
  * @param {string} binary @param {string|undefined} path @returns {{version: string}|{error: string}}
  */
 export function readVersion(binary, path) {
@@ -50,7 +51,7 @@ export function readVersion(binary, path) {
   try {
     const result = spawnSync(binary, ['--version'], { encoding: 'utf8', timeout: 15000,
       env: { PATH: path ?? '/usr/bin:/bin', HOME: home, LANG: 'C.UTF-8', DISABLE_AUTOUPDATER: '1', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' } });
-    const version = /(\d+(?:\.\d+)+)/.exec(result.stdout ?? '')?.[1];
+    const version = versionIn(result.stdout ?? '');
     if (result.status === 0 && version) return { version };
     return { error: `${binary} --version exited ${result.status ?? result.signal}${result.error ? ` (${result.error.message})` : ''}: ${`${result.stdout ?? ''}${result.stderr ?? ''}`.trim() || 'no output'}` };
   } finally {

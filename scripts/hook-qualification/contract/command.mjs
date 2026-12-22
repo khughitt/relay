@@ -71,7 +71,8 @@ export function selectHarnessSettings(harness, settings, { read = (file) => read
 function agyFile(file, read) {
   try {
     const table = hookTable(read(file), 'agy');
-    if (table.format !== 'agy') return `${file} is a Claude Code or Codex settings file (it has a hooks key), not an agy hooks file`;
+    if (table.format === 'settings') return `${file} is a Claude Code or Codex settings file (it has a hooks key), not an agy hooks file`;
+    if (table.format === 'none') return `${file} has no hooks key and no enabled group, so it is not an agy hooks file`;
     return wiresHarness(table.hooks, 'agy', table.format) ? 'wired' : 'unwired';
   } catch (error) { return `${file} is not a readable agy hooks file: ${error instanceof Error ? error.message : String(error)}`; }
 }
