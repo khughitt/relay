@@ -5,7 +5,8 @@
 // executionNum 1 when a Stop entry replies `continue`), adds SessionStart and PreInvocation `injectSteps` to the
 // conversation, and talks to the Gemini stand-in at $GOOGLE_GEMINI_BASE_URL: main requests for each answer and one
 // auxiliary title request per turn. A run_command function call prints an approval prompt, runs on the next input
-// line (Enter) and returns its output to the model. `/quit` exits.
+// line (Enter) and returns its output to the model. `/new` starts a new conversation (a fresh conversationId, whose
+// first prompt fires SessionStart again). `/quit` exits.
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -19,9 +20,12 @@ process.title = 'agy';
 const home = /** @type {string} */ (process.env.HOME);
 const file = JSON.parse(readFileSync(join(home, '.gemini/config/hooks.json'), 'utf8'));
 const [group] = Object.values(file);
-const conversationId = randomUUID();
-const brain = join(home, '.gemini/antigravity-cli/brain', conversationId);
-const base = { artifactDirectoryPath: brain, conversationId, modelName: mainModel, transcriptPath: join(brain, '.system_generated/logs/transcript_full.jsonl'), workspacePaths: [process.cwd()] };
+/** The payload fields every hook of one conversation carries. */
+const conversation = () => {
+  const conversationId = randomUUID(), brain = join(home, '.gemini/antigravity-cli/brain', conversationId);
+  return { artifactDirectoryPath: brain, conversationId, modelName: mainModel, transcriptPath: join(brain, '.system_generated/logs/transcript_full.jsonl'), workspacePaths: [process.cwd()] };
+};
+let base = conversation();
 
 /** Runs every entry of one event in order and returns their parsed replies. */
 function fire(event, extra) {
@@ -41,7 +45,7 @@ async function ask(model, contents) {
 }
 
 /** @type {any[]} */
-const contents = [];
+let contents = [];
 /** Adds a hook reply's injectSteps to the conversation. */
 const inject = (replies) => { for (const reply of replies) for (const step of reply?.injectSteps ?? []) contents.push({ role: 'user', parts: [{ text: step.systemMessage.systemMessage }] }); };
 let started = false;
@@ -52,6 +56,7 @@ session: for (let line; (line = await nextLine()) !== null;) {
   const prompt = line.trim();
   if (prompt === '/quit') break;
   if (!prompt) continue;
+  if (prompt === '/new') { base = conversation(); contents = []; started = false; process.stdout.write('new conversation\n> '); continue; }
   if (!started) {
     started = true;
     inject(fire('SessionStart', { lastUserInput: prompt }));

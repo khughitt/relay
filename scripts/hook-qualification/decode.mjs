@@ -10,6 +10,10 @@
 // binding must be shown in it, and each of its payloads,
 // decoded by the same checkout, may carry no decoded field and no shape of decoded entry the timed input
 // lacks. --route limits the report to the named routes.
+//
+// agy: the manifest set is scripts/hook-qualification/agy-route-templates.json and each --live run an agy
+// selection run (selection.mjs run --harness agy). Its version is the binary identity's (recordedVersion), its
+// payloads from both conversations are compared, and SessionStart and Stop each have the one case `all`.
 import { readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -88,6 +92,9 @@ function livePayloads(runDir, event) {
 }
 
 /**
+ * Compare one selection run's live payloads for the manifest's route with its decoded timed input, per matcher case of
+ * the route's binding. The harness is the manifest's (else the run's); for agy the version is the recorded binary's and
+ * every payload of the route's event, from each conversation, falls in case `all`.
  * @param {{runDir: string, manifest: any, timed: any, version: string, mode: string, normalizeHookEvent: Function}} options
  */
 export function compareLive({ runDir, manifest, timed, version, mode, normalizeHookEvent }) {

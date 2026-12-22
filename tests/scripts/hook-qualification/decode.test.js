@@ -182,3 +182,87 @@ test('the coverage walk compares decoded list entries by shape, not by length or
   assert.deepEqual(cover({ status: 'valid', value: [] }, { status: 'valid', value: [] }, 'tasks').problems, []);
   assert.deepEqual(cover({ status: 'valid', value: '/abs' }, { status: 'invalid' }, 'dir').notes, ['dir: valid live, invalid in the timed input']);
 });
+
+// agy: the route templates the contract run passes as its --manifest-set, and decode --live over an agy selection run.
+const templates = join(root, 'scripts/hook-qualification/agy-route-templates.json');
+const { driveAgyRun, hqAgyFile } = await import('../../fixtures/agy-selection.mjs');
+
+/** Every leaf fact of a decoded field group, with its path. @param {any} node @param {string} path @returns {[string, string][]} */
+function factsOf(node, path) {
+  if (node === null || typeof node !== 'object') return [];
+  if (['valid', 'missing', 'invalid'].includes(node.status)) {
+    const inner = node.status === 'valid' && node.value !== null && typeof node.value === 'object' ? factsOf(node.value, path) : [];
+    return [[path, node.status], ...inner];
+  }
+  return Object.entries(node).flatMap(([key, value]) => factsOf(value, `${path}.${key}`));
+}
+
+test('the agy route templates time SessionStart and Stop at the workload size, with every decoded field valid and no digest', async (t) => {
+  // Break caught: a template the decoder rejects (a relative transcriptPath), a missing binding, or a digest the step-3 freezer owns.
+  const dir = scratch(t);
+  const set = JSON.parse(readFileSync(templates, 'utf8'));
+  const { AGY_BINDINGS } = await import(pathToFileURL(join(root, 'scripts/hook-qualification/hook-settings.mjs')).href);
+  assert.deepEqual(set.manifests.map((manifest) => manifest.event), AGY_BINDINGS.map((binding) => binding.event));
+  for (const manifest of set.manifests) {
+    assert.deepEqual(Object.keys(manifest).sort(), ['event', 'fixture', 'harness', 'mode', 'note', 'padField', 'payload', 'schema'], manifest.event);
+    assert.deepEqual([manifest.harness, manifest.mode], ['agy', 'interactive']);
+  }
+  assert.equal(/digest|sha256/i.test(JSON.stringify(set.manifests.map(({ note, ...rest }) => rest))), false);
+  const run = spawnSync(process.execPath, [decoder, '--candidate', root, '--workload', workload, templates], { encoding: 'utf8', env: childEnv(dir) });
+  assert.equal(run.status, 0, run.stderr);
+  const payloadBytes = JSON.parse(readFileSync(workload, 'utf8')).qualification.payloadBytes;
+  for (const result of JSON.parse(run.stdout).results) {
+    assert.equal(result.bytes, payloadBytes, result.event);
+    assert.ok(result.paddedBytes > 0, result.event);
+    const decoded = factsOf({ identity: result.decoded.identity, facts: result.decoded.facts, private: result.decoded.private }, result.event);
+    assert.ok(decoded.length > 0);
+    assert.deepEqual(decoded.filter(([, status]) => status !== 'valid'), [], `${result.event}: every decoded field is valid`);
+  }
+  const { validateManifest } = await import(pathToFileURL(join(root, 'scripts/hook-qualification/baseline.mjs')).href);
+  for (const manifest of set.manifests) assert.throws(() => validateManifest(manifest, { harness: manifest.harness, event: manifest.event }), manifest.event);
+});
+
+/** A prepared and driven agy selection run. @param {string} dir */
+async function agyLiveRun(dir) {
+  const { prepareSelection } = await import(pathToFileURL(selection).href);
+  const { planHooks } = await import(pathToFileURL(join(root, 'src/install/hooks.js')).href);
+  const source = join(dir, 'agy-hooks.json'), runDir = join(dir, 'agy-run');
+  writeFileSync(source, JSON.stringify(hqAgyFile()));
+  prepareSelection({ settings: source, output: runDir, side: 'candidate', harness: 'agy', planHooks, relayBin: join(root, 'bin/relay.js') });
+  return driveAgyRun(runDir);
+}
+
+test('decode.mjs --live compares an agy selection run with the agy route templates', async (t) => {
+  // Break caught: decode judged on another session than selection, or an agy run whose version cannot be read.
+  const dir = scratch(t), run = await agyLiveRun(dir);
+  const live = (version = '1.6.1') => spawnSync(process.execPath, [decoder, '--candidate', root, '--workload', workload, '--live', run,
+    '--version', version, '--mode', 'interactive', templates], { encoding: 'utf8', env: childEnv(dir) });
+  const result = live();
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const report = JSON.parse(result.stdout);
+  assert.deepEqual(report.results.map((item) => item.event), ['SessionStart', 'Stop']);
+  for (const item of report.results) {
+    assert.equal(item.live.length, 1);
+    const [compared] = item.live;
+    assert.deepEqual([compared.version, compared.mode, compared.versionOk, compared.modeOk, compared.ok], ['1.6.1', 'interactive', true, true, true]);
+    assert.deepEqual(compared.cases.map((entry) => [entry.case, entry.timed, entry.payloads, entry.problems]), [['all', true, 2, []]], item.event);
+  }
+  const other = live('1.6.2');
+  assert.equal(other.status, 1);
+  assert.equal(JSON.parse(other.stdout).results[0].live[0].versionOk, false);
+});
+
+test('decode.mjs --live fails an agy payload carrying a decoded field the template lacks', async (t) => {
+  // Break caught: a live Stop whose decoded facts the timed template does not carry passing decode.
+  const dir = scratch(t), run = await agyLiveRun(dir);
+  const set = JSON.parse(readFileSync(templates, 'utf8'));
+  const stop = set.manifests.find((manifest) => manifest.event === 'Stop');
+  delete stop.payload.fullyIdle;
+  const reduced = join(dir, 'reduced.json');
+  writeFileSync(reduced, JSON.stringify(set));
+  const result = spawnSync(process.execPath, [decoder, '--candidate', root, '--workload', workload, '--route', 'Stop', '--live', run,
+    '--version', '1.6.1', '--mode', 'interactive', reduced], { encoding: 'utf8', env: childEnv(dir) });
+  assert.equal(result.status, 1, result.stderr || result.stdout);
+  const [compared] = JSON.parse(result.stdout).results[0].live;
+  assert.ok(compared.cases[0].problems.some((problem) => /decoded\.facts\.fullyIdle: decoded valid live, missing from the timed input/.test(problem)), JSON.stringify(compared.cases));
+});
