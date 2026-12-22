@@ -873,9 +873,8 @@ test('a fake agy selection run drives conversation A, then /new and conversation
   const binary = join(path, 'agy-bin', 'agy');
   mkdirSync(dirname(binary), { recursive: true });
   writeFileSync(binary, Buffer.concat([Buffer.from([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1]), Buffer.from(' fake agy, never executed\n')]), { mode: 0o755 });
-  const { MAIN_MODEL } = await import(pathToFileURL(join(root, 'scripts/hook-qualification/probes/agy.mjs')).href);
   await runSelection({ harness: 'agy', settings: source, output, side: 'candidate', mode: 'interactive', harnessBin: binary, hostEnv: { HOME: join(path, 'host-home') },
-    harnessExec: () => [process.execPath, FAKE_AGY, MAIN_MODEL], network: () => ['lo'], turnTiming: { quietMs: 1000, limitMs: 30000 } });
+    harnessExec: () => [process.execPath, FAKE_AGY, 'gemini-fake-main'], network: () => ['lo'], turnTiming: { quietMs: 1000, limitMs: 30000 } });
   assert.deepEqual(recordedBinary(output), { path: binary, sha256: sha(readFileSync(binary)), version: '1.6.1' });
   const conversations = readJson(join(output, 'conversations.json')).conversations;
   assert.deepEqual(conversations.map((item) => [item.label, item.completed, typeof item.conversationId]), [['A', true, 'string'], ['B', true, 'string']]);

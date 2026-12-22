@@ -3,7 +3,7 @@
 // dependencies resolve. Usage and behaviour are described in that entry's header.
 import { readFileSync, realpathSync } from 'node:fs';
 import { hostname } from 'node:os';
-import { dirname, isAbsolute, join } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { readStore, storePath } from '../../../src/qualification/index.js';
@@ -207,12 +207,17 @@ function realHost(env, { wrapped, declared, manifestSets, workload, promoteTo = 
     command: ({ harness, mode, version, binary, runDir }) => {
       const bwrap = wrapped ? which('bwrap', env.PATH) ?? usage('bwrap is not on PATH') : null;
       const agy = harness === 'agy', selected = selectHarnessSettings(harness, agy ? declared.agy : declared.settings);
+      // The probe runs in its run directory, so every path it gets is resolved against this process's directory here.
+      const setPaths = (/** @type {string} */ set) => {
+        const at = set.indexOf('=');
+        return at < 0 ? resolve(set) : `${resolve(set.slice(0, at))}=${resolve(set.slice(at + 1))}`;
+      };
       return [...(bwrap ? [bwrap, '--dev-bind', '/', '/', '--unshare-net', '--die-with-parent'] : []), process.execPath, SELF, 'probe',
-        '--harness', harness, '--mode', mode, '--version', version, '--run-dir', runDir, '--harness-bin', binary, '--workload', workload,
-        ...(selected !== null ? ['--settings', agy ? `agy=${selected}` : selected] : []),
-        ...(selectionInput !== null ? ['--selection-input', selectionInput] : []),
+        '--harness', harness, '--mode', mode, '--version', version, '--run-dir', runDir, '--harness-bin', resolve(binary), '--workload', resolve(workload),
+        ...(selected !== null ? ['--settings', agy ? `agy=${resolve(selected)}` : resolve(selected)] : []),
+        ...(selectionInput !== null ? ['--selection-input', resolve(selectionInput)] : []),
         ...(expectSha256 !== null ? ['--expect-binary-sha256', expectSha256] : []),
-        ...manifestSets.flatMap((set) => ['--manifest-set', set])];
+        ...manifestSets.flatMap((set) => ['--manifest-set', setPaths(set)])];
     },
     childEnv: (runDir) => ({ PATH: env.PATH ?? '/usr/bin:/bin', HOME: join(runDir, 'home'), LANG: 'C.UTF-8', RELAY_STATE_DIR: join(runDir, 'relay-state') }),
     notify: desktopNotifier(env),

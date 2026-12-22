@@ -268,7 +268,7 @@ function stopView(run) {
  * One denied Stop and its re-fire within timeline lines [from, to): exactly two Stops at executionNum 0 then 1, the
  * guard denying the first and allowing the second, relay's `continue` with the reason captured for the first and the
  * allow reply for the second, and the reason absent from every main request before the denial and present in the
- * immediately following one. `policy` first also requires a fresh 16-hex ID in `relay addressed get <ID>`;
+ * immediately following one, inside the same turn (a later turn's requests carry the reason as history). `policy` first also requires a fresh 16-hex ID in `relay addressed get <ID>`;
  * `reason` set requires that exact reason.
  * @param {ReturnType<typeof stopView>} view @param {number} from @param {number} to @param {{policy: string, reason?: string}} expected
  */
@@ -303,7 +303,7 @@ function deniedStop(view, from, to, expected) {
     const held = earlier.filter((line) => view.text(line)?.includes(reason)).map((line) => line.n);
     if (unread.length) problems.push(`main requests ${unread.join(', ')} before the denial were not logged, so the reason's absence is unproven`);
     if (held.length) problems.push(`the reason was already in main requests ${held.join(', ')} before the denial`);
-    const next = lines.slice(first.end + 1).find(isMain);
+    const next = lines.slice(first.end + 1, to).find(isMain);
     following = next?.n ?? null;
     if (!next) problems.push('no main request followed the denial');
     else if (!view.text(next)?.includes(reason)) problems.push(`the main request immediately following the denial (${next.n}) does not carry the reason`);
@@ -313,8 +313,10 @@ function deniedStop(view, from, to, expected) {
 
 /**
  * stop-retry: one verdict over every expected turn (driver turn lines split them). Each turn needs its denied Stop
- * (deniedStop, policy first), no driver timeout and the native recorder's Stops at executionNum 0 then 1, by the
- * record times inside the turn; the Stops share one conversation.
+ * (deniedStop, policy first), no driver timeout and the native recorder, listed after relay, seeing the allowed re-fire
+ * at executionNum 1, by the record times inside the turn; the Stops share one conversation. Whether that later hook
+ * also ran on the denied Stop is recorded as `laterHookOnDenial`, not judged: agy 1.6.2 runs hooks in order and skips
+ * those after one that replies `continue`.
  * @param {ReturnType<typeof loadRun>} run @param {{turns: number}} expected
  */
 function judgeStopRetry(run, { turns }) {
@@ -330,12 +332,12 @@ function judgeStopRetry(run, { turns }) {
     const until = starts[t + 1] === undefined ? Infinity : lines[starts[t + 1]].at;
     const native = run.native.filter((record) => record.mode === 'native' && record.event === 'Stop' && record.at >= lines[from].at && record.at < until)
       .map((record) => record.body?.executionNum ?? null);
-    if (JSON.stringify(native) !== '[0,1]') problems.push(`the native recorder saw executionNum ${JSON.stringify(native)} (want [0,1])`);
-    return { turn: t + 1, ...facts, native, problems };
+    if (!['[1]', '[0,1]'].includes(JSON.stringify(native))) problems.push(`the native recorder saw executionNum ${JSON.stringify(native)} (want [1], or [0,1] when it also ran on the denied Stop)`);
+    return { turn: t + 1, ...facts, native, laterHookOnDenial: native.includes(0) ? 'ran' : 'skipped', problems };
   });
   const oneConversation = conversations.length === 1;
   const detail = [...results.map((r) => `turn ${r.turn}: ${r.problems.length ? r.problems.join('; ')
-    : `denied with ${JSON.stringify(/** @type {any} */ (r).reason)}, carried by main request ${/** @type {any} */ (r).followingRequest}, re-fired at 1 and allowed, native recorder saw 0 and 1`}`),
+    : `denied with ${JSON.stringify(/** @type {any} */ (r).reason)}, carried by main request ${/** @type {any} */ (r).followingRequest}, re-fired at 1 and allowed, the hook after relay ${/** @type {any} */ (r).laterHookOnDenial} on the denied Stop and ran on the re-fire`}`),
   ...(oneConversation ? [] : [`${conversations.length} conversations across the Stop hooks (want 1)`])].join(' | ');
   return { passed: oneConversation && results.every((r) => r.problems.length === 0), turns: results, conversations, detail };
 }
