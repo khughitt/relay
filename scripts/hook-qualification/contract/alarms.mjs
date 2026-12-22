@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { CONTRACT_CHECKS, mergeQualification } from '../../../src/install/qualification.js';
+import { agyGroup, relayLines } from '../agy-hooks.mjs';
 import { commandWords, routeOf } from '../hook-settings.mjs';
 
 /**
@@ -15,6 +16,7 @@ import { commandWords, routeOf } from '../hook-settings.mjs';
  *   lastNotified?: string, cleared: {at: string, reason: string}|null, attempt: string, event?: string, role?: string, check?: string, evidence?: string[],
  *   files?: string[], outcome?: string, cause?: string|null, retry?: string, text: string}} Alarm
  * @typedef {{kind: Alarm['kind']|'summary', text: string}} Notice
+ * @typedef {'settings'|'agy'} TableFormat the `hooks` table of a Claude Code or Codex settings file, or an agy hooks file's one group
  */
 
 const slug = (/** @type {string} */ value) => value.replace(/[^A-Za-z0-9._-]+/g, '_');
@@ -28,27 +30,58 @@ function words(command) {
 }
 
 /**
+ * The hook table one settings file's text holds, read for a harness. A file with a `hooks` key (a Claude Code
+ * settings file or a Codex hooks.json) is read by that key, whatever the harness. Read for agy, a file without
+ * one is hq's agy hooks file and goes through agy-hooks.mjs: agyGroup's one enabled group, whose event lists
+ * hold bare command entries. Throws when the text is not JSON or agyGroup refuses the file.
+ * @param {string} text @param {string} harness @returns {{format: TableFormat, hooks: any}}
+ */
+export function hookTable(text, harness) {
+  const value = JSON.parse(text);
+  if (harness !== 'agy' || (value !== null && typeof value === 'object' && Object.hasOwn(value, 'hooks'))) return { format: 'settings', hooks: value.hooks };
+  return { format: 'agy', hooks: agyGroup(text).table };
+}
+
+/**
+ * Whether a settings file's text wires any relay `hook` command for this harness. Read for agy, a file
+ * agy-hooks.mjs cannot read as an agy hooks file wires none; any other failure throws.
+ * @param {string} text @param {string} harness
+ */
+export function fileWiresHarness(text, harness) {
+  let table;
+  try { table = hookTable(text, harness); } catch (error) { if (harness === 'agy') return false; throw error; }
+  return wiresHarness(table.hooks, harness, table.format);
+}
+
+/**
  * Whether a hooks table holds a relay `hook` command for this harness carrying this route key, under the
  * route's native event. A declared settings list may mix harnesses' files, so the command's `--harness`
  * must name the alarm's.
- * @param {any} hooks @param {string} routeKey @param {string} harness
+ * @param {any} hooks @param {string} routeKey @param {string} harness @param {TableFormat} [format]
  */
-export function wiresRoute(hooks, routeKey, harness) {
+export function wiresRoute(hooks, routeKey, harness, format = 'settings') {
   const { event } = routeOf(routeKey);
-  return relayHooks(hooks, event).some((hook) => hook.routeKey === routeKey && hook.harness === harness);
+  return relayHooks(hooks, event, format).some((hook) => hook.routeKey === routeKey && hook.harness === harness);
 }
 
 /**
  * Whether a hooks table holds any relay `hook` command for this harness, on any route.
- * @param {any} hooks @param {string} harness
+ * @param {any} hooks @param {string} harness @param {TableFormat} [format]
  */
-export const wiresHarness = (hooks, harness) => Object.keys(hooks ?? {}).some((event) => relayHooks(hooks, event).some((hook) => hook.harness === harness));
+export const wiresHarness = (hooks, harness, format = 'settings') => Object.keys(hooks ?? {}).some((event) => relayHooks(hooks, event, format).some((hook) => hook.harness === harness));
 
 /**
  * The relay `hook` commands under one native event of a hooks table, as their `--harness` value and route key.
- * @param {any} hooks @param {string} event @returns {{harness: string|null, routeKey: string|undefined}[]}
+ * An agy table's relay lines are agy-hooks.mjs's relayLines (bare or behind a capture program's `--`).
+ * @param {any} hooks @param {string} event @param {TableFormat} [format] @returns {{harness: string|null, routeKey: string|undefined}[]}
  */
-function relayHooks(hooks, event) {
+function relayHooks(hooks, event, format = 'settings') {
+  if (format === 'agy') {
+    return relayLines(hooks, event).map((line) => {
+      const argv = commandWords(line.command), flag = argv.lastIndexOf('--harness');
+      return { harness: flag >= 0 ? argv[flag + 1] ?? null : null, routeKey: line.event };
+    });
+  }
   const groups = hooks?.[event];
   if (groups === undefined) return [];
   if (!Array.isArray(groups)) throw new Error(`hooks.${event} is not a list`);
@@ -62,15 +95,19 @@ function relayHooks(hooks, event) {
 }
 
 /**
- * Reads each settings file's hook table afresh. A missing file wires nothing; a file that cannot be read or
- * parsed is reported with `wired: null`, which never counts as unwired.
+ * Reads each settings file's hook table afresh (hookTable: an agy alarm reads hq's agy hooks file through
+ * agy-hooks.mjs). A missing file wires nothing; a file that cannot be read or parsed is reported with
+ * `wired: null`, which never counts as unwired.
  * @param {string} harness @param {string} routeKey @param {string[]} files @param {(file: string) => string} [read]
  * @returns {Wiring[]}
  */
 export function wiringOf(harness, routeKey, files, read = (file) => readFileSync(file, 'utf8')) {
   return [...new Set(files)].map((file) => {
     if (!existsSync(file)) return { file, wired: false };
-    try { return { file, wired: wiresRoute(JSON.parse(read(file)).hooks, routeKey, harness) }; }
+    try {
+      const table = hookTable(read(file), harness);
+      return { file, wired: wiresRoute(table.hooks, routeKey, harness, table.format) };
+    }
     catch (error) { return { file, wired: null, error: error instanceof Error ? error.message : String(error) }; }
   });
 }
@@ -107,7 +144,7 @@ export function driftText(alarm, wiring, cutovers) {
     const cutover = cutoverFor(cutovers, entry.file);
     lines.push(cutover
       ? `${where}: roll back cutover ${cutover.artifact} (${cutover.at}) with: ${cutover.recoveryCommand} (restores ${cutover.restores.join(', ')}; a file edited since the cutover refuses as TARGET_DRIFT and needs the hand edit)`
-      : `${where}: no cutover is recorded for it; edit the relay hook command ending in ${event} out of hooks.${native} by hand, or plan a new cutover from the current file`);
+      : `${where}: no cutover is recorded for it; edit the relay hook command ending in ${event} out of ${harness === 'agy' ? `the ${native} list of its agy hooks group` : `hooks.${native}`} by hand, or plan a new cutover from the current file`);
   }
   if (role === 'observer') lines.push('An observer route cannot block the harness; leaving it wired is the operator\'s choice.');
   lines.push(`Clears when no relay hook for ${event} remains in the declared settings files, the cutover targets and the files this alarm named`

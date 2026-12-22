@@ -770,3 +770,308 @@ test('a watch pass probes Codex in interactive and print mode, and the preflight
   const print = real({ harness: 'codex', mode: 'print', binary: '/nonexistent/codex', path: missing, checkout: root, wrapped: false, cause: null });
   assert.equal(print.cause, 'the codex binary /nonexistent/codex is not executable', 'print mode goes past the tmux check');
 });
+
+// agy in the manual contract run (Task 7): a run-only harness whose binary identity is pinned. Fake binaries are
+// ELF-headed files the kernel cannot execute; tests "run" one only through tests/fixtures/marker-binary.mjs, which
+// appends to that binary's marker file, so an absent marker file shows the binary never ran.
+const { createHash } = await import('node:crypto');
+const { realpathSync } = await import('node:fs');
+const { pathToFileURL } = await import('node:url');
+const agy = await import('../../../scripts/hook-qualification/probes/agy.mjs');
+const { AGY_BINDINGS } = await import('../../../scripts/hook-qualification/hook-settings.mjs');
+const { main } = await import('../../../scripts/hook-qualification/contract/command.mjs');
+const { IdentityMismatch, probeMain, probeRun } = await import('../../../scripts/hook-qualification/contract/probe.mjs');
+const { wiringOf } = await import('../../../scripts/hook-qualification/contract/alarms.mjs');
+const { parseQualification } = await import('../../../src/install/qualification.js');
+const { fakeBinary } = await import('../../fixtures/marker-binary.mjs');
+const { driveAgyRun, hqAgyFile } = await import('../../fixtures/agy-selection.mjs');
+const { planHooks } = await import(pathToFileURL(join(root, 'src/install/hooks.js')).href);
+
+const AGY_VERSION = '1.6.1';
+const MARKER_BINARY = join(root, 'tests/fixtures/marker-binary.mjs');
+const TEMPLATES = join(root, 'scripts/hook-qualification/agy-route-templates.json');
+const WORKLOAD = join(root, 'scripts/hook-qualification/workload.json');
+const sha = (file) => createHash('sha256').update(readFileSync(file)).digest('hex');
+/** Runs a fake binary through marker-binary.mjs, with an environment built key by key. */
+const runFake = (binary, args) => spawnSync(process.execPath, [MARKER_BINARY, binary, ...args], { encoding: 'utf8',
+  env: { PATH: '/usr/bin:/bin', HOME: dirname(binary), LANG: 'C.UTF-8', GEMINI_API_KEY: 'fake-test-key' } });
+/** readVersion for a fake binary: it runs the binary, so its marker records the read. */
+const fakeVersion = (binary) => {
+  const result = runFake(binary, ['--version']), version = /(\d+(?:\.\d+)+)/.exec(result.stdout ?? '')?.[1];
+  return result.status === 0 && version ? { version } : { error: `${result.stdout}${result.stderr}` };
+};
+const runs = (marker) => (existsSync(marker) ? readFileSync(marker, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line)) : []);
+const identityOf = (binary, version = AGY_VERSION) => ({ path: realpathSync(binary), sha256: sha(binary), version });
+const writeJson = (file, value) => { writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`); return file; };
+/** hq's launcher shape: `agy` on PATH, a shell script that would exec the real binary. Its runs append to `marker`. */
+function launcher(dir, marker) {
+  const bin = join(dir, 'launcher-bin');
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, 'agy'), `#!/bin/sh\necho "$@" >> '${marker}'\nexec "\${AGY_BIN:-$HOME/.local/share/agy/agy}" "$@"\n`, { mode: 0o755 });
+  return bin;
+}
+/** An agy hooks file with hq's Stop relay line removed (the route cut over to the bridge). */
+const unwiredStop = () => { const file = hqAgyFile(); file.hq.Stop = file.hq.Stop.filter((entry) => !entry.command.includes('relay.js')); return file; };
+
+/** Probe verdicts of one agy run; `stopGuard` is the stop-retry check's status. */
+function agyProbes({ stopGuard = 'passed' } = {}) {
+  const outer = { passed: true, findings: { outerFailure: outerFindings({ SessionStart: {}, Stop: {} }) }, checks: [...ok] };
+  return {
+    delivery: { passed: true, findings: { SessionStartContext: { size: 10000, outcome: 'intact' }, observed: { seen: Object.values(agy.KINDS), missing: [] } },
+      checks: [...ok, check('context SessionStart', 'passed'), check('observers', 'passed'), check('stop allowed', 'passed')] },
+    'stop-retry': { passed: stopGuard === 'passed', findings: {}, checks: [...ok, check('retry Stop', stopGuard)] },
+    'outer-timeout': outer, 'outer-kill': outer,
+  };
+}
+/** The contract block one agy run writes from those verdicts. */
+const agyBlock = ({ stopGuard = 'passed', at = '2026-12-21T10:05:00.000Z' } = {}) => contractBlock({ harness: 'agy', version: AGY_VERSION, mode: 'interactive',
+  platform: process.platform, relayCommit: 'c'.repeat(40), at, note: 'agy fixture run', routes: routesFor('agy', agy, AGY_BINDINGS), label: 'agy fixture',
+  probes: agyProbes({ stopGuard }), selection: (event) => ({ finding: { status: 'passed', evidence: [`${event} PASS`] }, cases: ['all'] }),
+  decode: (event) => ({ status: 'passed', evidence: [`${event} decoded`] }), notApplicable: (event) => absentIn('agy', 'interactive', event) });
+
+test('an agy block has exactly SessionStart (notice, observer) and Stop (guard, observer), its retryFlag cells not-applicable, and validates', () => {
+  // Break caught: agy routes taken from anything but its contract bindings and the delivery probe's roles, or a
+  // retryFlag cell agy has no retry flag for.
+  assert.deepEqual(routesFor('agy', agy, AGY_BINDINGS).map(({ event, role }) => `${event}/${role}`), ['SessionStart/notice', 'SessionStart/observer', 'Stop/guard', 'Stop/observer']);
+  const block = agyBlock();
+  for (const route of block.routes) assert.equal(route.retryFlag.status, 'not-applicable', `${route.event}/${route.role}`);
+  assert.equal(cell(block, 'Stop', 'guard', 'liveDelivery').status, 'passed', 'stop-retry fills the Stop guard');
+  const record = parseQualification(JSON.stringify({ schema: 2, harness: 'agy', build: [], contract: [block] }));
+  assert.equal(record.contract.length, 1);
+});
+
+test('wiring reads an agy hooks file through agy-hooks.mjs, and only for agy', (t) => {
+  const dir = scratch(t), live = writeJson(join(dir, 'agy-hooks.json'), hqAgyFile());
+  const claude = writeJson(join(dir, 'claude.json'), { hooks: { Stop: [{ hooks: [{ type: 'command', command: relayHook('Stop') }] }] } });
+  assert.deepEqual(wiringOf('agy', 'Stop', [live, claude]).map((entry) => entry.wired), [true, false]);
+  assert.deepEqual(wiringOf('claude-code', 'Stop', [live, claude]).map((entry) => entry.wired), [false, true], 'Claude Code reads an agy file as wiring nothing, as before');
+  const broken = writeJson(join(dir, 'broken.json'), { a: { enabled: true }, b: { enabled: true } });
+  assert.equal(wiringOf('agy', 'Stop', [broken])[0].wired, null, 'a file agyGroup refuses may wire the route');
+  assert.equal(selectHarnessSettings('agy', [claude, live]), live);
+  assert.equal(selectHarnessSettings('codex', [claude, live]), null, 'an agy file is never the Codex hooks table');
+});
+
+/** A fake agy binary, the live and saved agy files, and the documented argv of a manual agy run. */
+function agyRunFixture(t) {
+  const dir = scratch(t), marker = join(dir, 'agy.marker');
+  const binary = fakeBinary(join(dir, 'agy-1.6.1'), { marker });
+  const live = writeJson(join(dir, 'live-agy-hooks.json'), hqAgyFile()), saved = writeJson(join(dir, 'saved-agy-hooks.json'), hqAgyFile());
+  const env = { PATH: '/usr/bin:/bin', HOME: dir, RELAY_STATE_DIR: join(dir, 'state'), GEMINI_API_KEY: 'fake-test-key' };
+  const argv = (overrides = {}) => {
+    const options = { harness: 'agy', mode: 'interactive', reason: 'agy pilot under the host-use grant', 'selection-input': saved, settings: live,
+      'manifest-set': TEMPLATES, 'expect-binary-sha256': sha(binary), 'harness-bin': binary, ...overrides };
+    return ['run', ...Object.entries(options).filter(([, value]) => value !== undefined).flatMap(([key, value]) => [`--${key}`, value])];
+  };
+  return { dir, marker, binary, live, saved, env, argv, network: () => ['lo'] };
+}
+
+test('the documented agy run argv parses against a fake host up to version detection; without --reason it is refused', async (t) => {
+  const { binary, env, argv, network } = agyRunFixture(t), seen = [];
+  const versionOf = (bin) => { seen.push(bin); return { error: 'stopped at version detection' }; };
+  await assert.rejects(main(argv(), { env, network, versionOf }), /cannot read the agy version: stopped at version detection/);
+  assert.deepEqual(seen, [realpathSync(binary)], 'version detection ran once, on the resolved binary');
+  await assert.rejects(main(argv({ reason: undefined }), { env, network, versionOf }), /run needs --harness, --mode and --reason/);
+  await assert.rejects(main(argv({ mode: 'print' }), { env, network, versionOf }), /agy is probed in interactive mode, not print/);
+  assert.equal(seen.length, 1);
+});
+
+test('agy needs --selection-input and --expect-binary-sha256; other harnesses and commands refuse them', async (t) => {
+  // Break caught: a run of agy planning over the live file, or --selection-input accepted where it means nothing.
+  const { dir, env, argv, network, saved, live } = agyRunFixture(t);
+  const versionOf = () => assert.fail('nothing reaches version detection');
+  await assert.rejects(main(argv({ 'selection-input': undefined }), { env, network, versionOf }), /run --harness agy needs --selection-input FILE/);
+  await assert.rejects(main(argv({ 'expect-binary-sha256': undefined }), { env, network, versionOf }), /run --harness agy needs --expect-binary-sha256 SHA/);
+  await assert.rejects(main(argv({ 'expect-binary-sha256': 'ABC' }), { env, network, versionOf }), /64 lowercase hex digits/);
+  await assert.rejects(main(argv({ 'selection-input': live }), { env, network, versionOf }), /is the declared live settings file/);
+  const codexHooks = writeJson(join(dir, 'codex-hooks.json'), { hooks: {} });
+  await assert.rejects(main(['run', '--harness', 'codex', '--mode', 'interactive', '--reason', 'x', '--settings', codexHooks, '--selection-input', saved], { env, network, versionOf }),
+    /go with --harness agy only, not codex/);
+  await assert.rejects(main(['recovered', '--alarm', 'x', '--settings', live, '--selection-input', saved], { env, network, versionOf }), /never a wiring path/);
+  await assert.rejects(main(['probe', '--harness', 'agy', '--mode', 'interactive', '--version', AGY_VERSION, '--run-dir', dir, '--harness-bin', saved, '--expect-binary-sha256', 'a'.repeat(64)],
+    { env, probe: () => assert.fail('the probe does not start') }), /probe --harness agy needs --selection-input FILE/);
+  await assert.rejects(main(['probe', '--harness', 'codex', '--mode', 'interactive', '--version', '0.177.3', '--run-dir', dir, '--harness-bin', '/usr/bin/true', '--selection-input', saved],
+    { env, probe: () => assert.fail('the probe does not start') }), /go with --harness agy only, not codex/);
+});
+
+test('a launcher binary is refused for agy, from --harness-bin, $AGY_BIN or PATH, and never runs', async (t) => {
+  const { dir, env, argv, network } = agyRunFixture(t), marker = join(dir, 'launcher.marker'), bin = launcher(dir, marker);
+  const versionOf = () => assert.fail('nothing reaches version detection');
+  await assert.rejects(main(argv({ 'harness-bin': join(bin, 'agy') }), { env, network, versionOf }), /refusing to run agy: .*is not an ELF executable/);
+  await assert.rejects(main(argv({ 'harness-bin': undefined }), { env: { ...env, PATH: `${bin}:/usr/bin:/bin` }, network, versionOf }), /refusing to run agy: no agy binary at .*\.local\/share\/agy\/agy/);
+  await assert.rejects(main(argv({ 'harness-bin': undefined }), { env: { ...env, AGY_BIN: join(bin, 'agy') }, network, versionOf }), /is not an ELF executable/);
+  assert.equal(existsSync(marker), false, 'the launcher never ran');
+});
+
+test('a starting sha256 other than --expect-binary-sha256 is refused before anything runs the binary, reserving no attempt', async (t) => {
+  // Break caught (Review Focus 11): an unauthorized binary executed, or an attempt used up, before the identity check.
+  const { env, argv, network, marker } = agyRunFixture(t);
+  await assert.rejects(main(argv({ 'expect-binary-sha256': 'e'.repeat(64) }), { env, network, versionOf: fakeVersion }),
+    new RegExp(`has sha256 [0-9a-f]{64}, not the granted --expect-binary-sha256 ${'e'.repeat(64)}; nothing was run and no attempt was reserved`));
+  assert.equal(existsSync(marker), false, 'the binary never ran');
+  assert.equal(existsSync(storePath('agy', env)), false, 'the attempt store is unchanged');
+  assert.equal(existsSync(join(env.RELAY_STATE_DIR, 'contract-runs')), false, 'no run directory');
+});
+
+test('run hands the probe --selection-input and --expect-binary-sha256 beside the live --settings; the saved copy never enters the wiring scan', async (t) => {
+  // Break caught (Review Focus 5): the saved selection copy reaching the probe as wiring, or changing the live wiring verdict.
+  const { dir, env, argv, network, binary, live, saved } = agyRunFixture(t);
+  let captured = null;
+  const attempt = async (host, run) => {
+    captured = { host, run, argv: host.command({ harness: run.harness, mode: run.mode, version: run.version, binary: run.binary, runDir: join(dir, 'run') }) };
+    return { launched: true, attempt: 'fixture', outcome: 'failed-to-run', reason: 'fixture' };
+  };
+  assert.equal(await main(argv(), { env, network, versionOf: fakeVersion, attempt }), 1);
+  assert.deepEqual([captured.run.harness, captured.run.version, captured.run.binary], ['agy', AGY_VERSION, realpathSync(binary)]);
+  const after = (flag) => captured.argv[captured.argv.indexOf(flag) + 1];
+  assert.deepEqual([after('--settings'), after('--selection-input'), after('--expect-binary-sha256'), after('--harness-bin')], [live, saved, sha(binary), realpathSync(binary)]);
+  let options = null;
+  assert.equal(await main(captured.argv.slice(captured.argv.indexOf('probe')), { env, probe: async (given) => { options = given; return 0; } }), 0);
+  assert.deepEqual([options.harness, options.settings, options.selectionInput, options.expectSha256, options.manifestSets], ['agy', live, saved, sha(binary), [TEMPLATES]]);
+
+  const files = captured.host.settingsFiles({ cutovers: [] });
+  assert.deepEqual(files, [live], 'only the live file is a wiring path');
+  const verdict = () => JSON.stringify(wiringOf('agy', 'Stop', files, captured.host.readSettings));
+  const before = verdict();
+  writeJson(saved, unwiredStop());
+  assert.equal(verdict(), before, 'a changed saved copy leaves the wiring verdict');
+  rmSync(saved);
+  assert.equal(verdict(), before, 'a removed saved copy leaves the wiring verdict');
+});
+
+test('an agy drift alarm names the live file, is listed by alarms, and recovered clears it once the live file no longer wires the route, never running PATH\'s agy', async (t) => {
+  // Break caught: recovered resolving agy's installed version through PATH (hq's launcher), or a saved copy deciding recovery.
+  const dir = scratch(t), live = writeJson(join(dir, 'live-agy-hooks.json'), hqAgyFile()), saved = writeJson(join(dir, 'saved-agy-hooks.json'), hqAgyFile());
+  const blockFile = writeJson(join(dir, 'block.json'), agyBlock({ stopGuard: 'failed' }));
+  const fixture = fixtureHost({ root: dir, behaviour: { args: ['block', blockFile] }, settings: [live] });
+  const result = await runAttempt(fixture.host, { harness: 'agy', version: AGY_VERSION, mode: 'interactive', binary: '/usr/bin/true', by: 'manual: fixture', preflight: { ok: true } });
+  assert.equal(result.outcome, 'completed');
+  const drift = fixture.notices.filter((alarm) => alarm.kind === 'drift');
+  assert.deepEqual(drift.map((alarm) => `${alarm.harness} ${alarm.event} ${alarm.role} ${alarm.check}`).sort(), ['agy Stop guard liveDelivery', 'agy Stop guard nativeReply']);
+  const alarm = drift.find((entry) => entry.check === 'liveDelivery');
+  assert.deepEqual(alarm.files, [live]);
+  assert.ok(alarm.text.includes(`${live} wires Stop: no cutover is recorded for it; edit the relay hook command ending in Stop out of the Stop list of its agy hooks group by hand`), alarm.text);
+
+  const marker = join(dir, 'launcher.marker'), bin = launcher(dir, marker);
+  const env = { PATH: bin, HOME: dir, RELAY_STATE_DIR: join(dir, 'state'), LANG: 'C.UTF-8', GEMINI_API_KEY: 'fake-test-key' };
+  const cli = (...args) => spawnSync(process.execPath, [CONTRACT, ...args], { encoding: 'utf8', env, timeout: 30000 });
+  const listed = cli('alarms');
+  assert.equal(listed.status, 0, listed.stderr);
+  assert.ok(listed.stdout.includes(alarm.id), 'alarms lists the agy alarm');
+  const held = cli('recovered', '--alarm', alarm.id, '--settings', live);
+  assert.equal(held.status, 1, held.stderr);
+  assert.match(held.stdout, /refused: .*live-agy-hooks\.json still wires Stop; the installed agy version is unknown has no liveDelivery observation/);
+  writeJson(saved, unwiredStop());
+  rmSync(saved);
+  assert.equal(cli('recovered', '--alarm', alarm.id, '--settings', live).status, 1, 'changing or removing the saved copy recovers nothing');
+  writeJson(live, unwiredStop());
+  const cleared = cli('recovered', '--alarm', alarm.id, '--settings', live);
+  assert.equal(cleared.status, 0, cleared.stdout + cleared.stderr);
+  assert.match(cleared.stdout, /cleared: .*no relay hook for Stop remains/);
+  assert.equal((await readStore(storePath('agy', fixture.env), 'agy')).alarms.find((entry) => entry.id === alarm.id).cleared.reason, 'no relay hook for Stop remains in ' + live);
+  assert.equal(existsSync(marker), false, 'the launcher on PATH never ran');
+});
+
+/**
+ * probeRun's agy seams: a selection run that runs the fake binary and records its identity (then `after`), and live
+ * probes that run it and record `record(name, binary)` in probe.json.
+ */
+function agyProbeSeams({ selectionVersion = AGY_VERSION, after = () => {}, record = (probe, binary) => identityOf(binary) } = {}) {
+  const calls = { selection: [], probes: [] };
+  return {
+    calls,
+    selectionRun: async (options) => {
+      calls.selection.push(options);
+      runFake(options.harnessBin, ['selection']);
+      prepareSelection({ settings: options.settings, output: options.output, side: options.side, harness: 'agy', planHooks, relayBin: join(root, 'bin/relay.js') });
+      driveAgyRun(options.output, { binary: identityOf(options.harnessBin, selectionVersion) });
+      after();
+      return { runDir: options.output };
+    },
+    liveProbe: async ({ probe, output, harnessBin }) => {
+      calls.probes.push(probe);
+      mkdirSync(output, { recursive: true });
+      runFake(harnessBin, [probe]);
+      writeJson(join(output, 'probe.json'), { harness: 'agy', probe, binary: record(probe, harnessBin) });
+      return agyProbes()[probe];
+    },
+  };
+}
+
+/** probeRun's options for an agy run over the fake binary. */
+function agyProbeOptions(t, overrides = {}) {
+  const fixture = agyRunFixture(t), runDir = join(fixture.dir, 'run');
+  mkdirSync(runDir);
+  return { fixture, options: { harness: 'agy', mode: 'interactive', version: AGY_VERSION, runDir, binary: fixture.binary, settings: fixture.live, selectionInput: fixture.saved,
+    expectSha256: sha(fixture.binary), manifestSets: [TEMPLATES], workload: WORKLOAD, checkout: root, network: fixture.network, now: () => new Date('2026-12-21T10:05:00Z'),
+    versionOf: fakeVersion, identityOf: () => ({ commit: 'c'.repeat(40), dirty: false }), ...overrides } };
+}
+
+test('an agy probe plans selection over --selection-input with agy\'s own bindings and writes a block parseQualification accepts', async (t) => {
+  const { fixture, options } = agyProbeOptions(t);
+  const seams = agyProbeSeams();
+  const block = await probeRun({ ...options, selectionRun: seams.selectionRun, liveProbe: seams.liveProbe });
+  assert.deepEqual(seams.calls.selection.map((call) => [call.settings, call.harnessBin, call.program]), [[fixture.saved, fixture.binary, null]], 'one selection run, over the saved copy');
+  assert.deepEqual(seams.calls.probes, ['delivery', 'stop-retry', 'outer-timeout', 'outer-kill']);
+  assert.deepEqual(block.routes.map(({ event, role }) => `${event}/${role}`), ['SessionStart/notice', 'SessionStart/observer', 'Stop/guard', 'Stop/observer']);
+  for (const route of block.routes) {
+    assert.equal(route.selection.status, 'passed', `${route.event}/${route.role}: ${route.selection.evidence.join('; ')}`);
+    assert.equal(route.decode.status, 'passed', `${route.event}/${route.role}: the selection run's payloads against agy-route-templates.json`);
+    assert.deepEqual(route.cases, ['all']);
+    assert.equal(route.retryFlag.status, 'not-applicable');
+  }
+  parseQualification(JSON.stringify({ schema: 2, harness: 'agy', build: [], contract: [block] }));
+  assert.deepEqual(runs(fixture.marker).map((args) => args[0]), ['--version', 'selection', 'delivery', 'stop-retry', 'outer-timeout', 'outer-kill', '--version']);
+});
+
+/** Runs probeMain and returns what it left: its exit code, failure.json and whether block.json exists. */
+async function probeOutcome(options) {
+  const code = await probeMain(options);
+  const failure = join(options.runDir, 'failure.json');
+  return { code, failure: existsSync(failure) ? JSON.parse(readFileSync(failure, 'utf8')) : null, block: existsSync(join(options.runDir, 'block.json')) };
+}
+
+test('an agy probe refuses a binary whose sha256 is not the granted one before its first --version', async (t) => {
+  const { fixture, options } = agyProbeOptions(t, { expectSha256: 'f'.repeat(64) });
+  const seams = agyProbeSeams();
+  const outcome = await probeOutcome({ ...options, ...seams });
+  assert.equal(outcome.code, 1);
+  assert.equal(outcome.block, false);
+  assert.match(outcome.failure.cause, new RegExp(`binary identity mismatch before the first --version: pinned .* sha256 ${'f'.repeat(64)} .*; found .* sha256 ${sha(fixture.binary)}`));
+  assert.equal(existsSync(fixture.marker), false, 'the binary never ran');
+});
+
+test('a binary replaced by another of the same version between selection and a live probe is refused before the replacement runs', async (t) => {
+  // Break caught (Review Focus 7 and 11): the live probe launching a replaced binary, its evidence entering the block.
+  const { fixture, options } = agyProbeOptions(t);
+  const replacement = join(fixture.dir, 'replacement.marker'), pinned = sha(fixture.binary);
+  const seams = agyProbeSeams({ after: () => fakeBinary(fixture.binary, { marker: replacement, version: AGY_VERSION }) });
+  const outcome = await probeOutcome({ ...options, ...seams });
+  assert.equal(existsSync(replacement), false, 'the replacement never ran');
+  assert.deepEqual(seams.calls.probes, [], 'no live probe launched');
+  assert.equal(outcome.code, 1);
+  assert.equal(outcome.block, false, 'no block');
+  assert.match(outcome.failure.cause, /binary identity mismatch before the delivery probe's launch/);
+  assert.equal(outcome.failure.pinned.sha256, pinned);
+  assert.equal(outcome.failure.found.sha256, sha(fixture.binary));
+  assert.notEqual(outcome.failure.found.sha256, pinned);
+  assert.equal(outcome.failure.established, false);
+});
+
+test('a run that recorded an inner version other than the pin is refused, and an IdentityMismatch never becomes an unknown cell', async (t) => {
+  // Break caught: the per-probe catch swallowing the mismatch into an unknown cell, so the rest of the block is written.
+  const innerAt = (name) => (probe, binary) => ({ ...identityOf(binary), ...(probe === name ? { version: '1.6.2' } : {}) });
+  for (const [label, seamOptions, when, launched] of [
+    ['selection', { selectionVersion: '1.6.2' }, /after the selection run: .*found .* version 1\.6\.2/, []],
+    ['delivery', { record: innerAt('delivery') }, /after the delivery probe: .*found .* version 1\.6\.2/, ['delivery']],
+    ['outer-kill', { record: innerAt('outer-kill') }, /after the outer-kill probe/, ['delivery', 'stop-retry', 'outer-timeout', 'outer-kill']],
+  ]) {
+    const { options } = agyProbeOptions(t);
+    const seams = agyProbeSeams(seamOptions);
+    const outcome = await probeOutcome({ ...options, ...seams });
+    assert.equal(outcome.block, false, `${label}: no block`);
+    assert.match(outcome.failure?.cause ?? '', when, label);
+    assert.equal(outcome.failure.found.version, '1.6.2', label);
+    assert.deepEqual(seams.calls.probes, launched, `${label}: nothing launched after the mismatch`);
+  }
+  assert.ok(new IdentityMismatch('x', { path: '/a', sha256: 'a', version: '1' }, null) instanceof Error);
+});

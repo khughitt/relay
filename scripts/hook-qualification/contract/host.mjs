@@ -1,19 +1,35 @@
 // @ts-check
-// What the contract probe reads from the host: each probed harness's binary and version on PATH, the
-// preflight that names a missing prerequisite (an established cause), and this checkout's committed route
-// record. Nothing here changes the host.
+// What the contract probe reads from the host: each probed harness's binary and version on PATH, each run-only
+// harness's binary from its own resolution, a binary's sha256, the preflight that names a missing prerequisite
+// (an established cause), and this checkout's committed route record. Nothing here changes the host.
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { accessSync, constants, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, isAbsolute, join } from 'node:path';
 import { validateQualification } from '../../../src/install/qualification.js';
 import { checkoutIdentity } from '../probes/cli.mjs';
+import { resolveBinary } from '../probes/agy.mjs';
 
 /** The harnesses the probe runs, the command each is on PATH as, and the session modes it automates. */
 export const PROBED = Object.freeze({
   'claude-code': Object.freeze({ command: 'claude', modes: Object.freeze(['interactive', 'print']) }),
   codex: Object.freeze({ command: 'codex', modes: Object.freeze(['interactive', 'print']) }),
 });
+
+/**
+ * The harnesses only a manual `run` takes (never `watch` or the timers), each with its session modes and how its
+ * binary resolves. agy's binary is --harness-bin, else $AGY_BIN, else ~/.local/share/agy/agy, and must be an ELF
+ * executable (probes/agy.mjs resolveBinary): PATH is never searched, since `agy` there is hq's launcher script.
+ * `binary` returns the real path or throws.
+ * @type {Readonly<Record<string, Readonly<{modes: readonly string[], binary: (options: {harnessBin?: string, env: Record<string, string|undefined>}) => string}>>>}
+ */
+export const RUNNABLE = Object.freeze({
+  agy: Object.freeze({ modes: Object.freeze(['interactive']), binary: ({ harnessBin, env }) => resolveBinary({ harnessBin, env }) }),
+});
+
+/** The sha256 of a file's bytes (a symlink is followed), as lowercase hex. @param {string} file */
+export const sha256Of = (file) => createHash('sha256').update(readFileSync(file)).digest('hex');
 
 /** The executable a name resolves to on this PATH, or null. @param {string} name @param {string|undefined} path */
 export function which(name, path) {
@@ -64,6 +80,21 @@ export function detectHarnesses(env) {
   return Object.entries(PROBED).map(([harness, { command }]) => {
     const binary = which(command, env.PATH);
     if (binary === null) return { harness, binary, version: null, error: `${command} is not on PATH (${env.PATH ?? ''})` };
+    const read = readVersion(binary, env.PATH);
+    return { harness, binary, ...('version' in read ? { version: read.version } : { version: null, error: read.error }) };
+  });
+}
+
+/**
+ * Each run-only harness with its binary from RUNNABLE's own resolution (never PATH) and its version (or the
+ * verbatim error). A binary that does not resolve is listed with a null binary and the resolution's error.
+ * @param {NodeJS.ProcessEnv} env @returns {{harness: string, binary: string|null, version: string|null, error?: string}[]}
+ */
+export function detectRunnable(env) {
+  return Object.entries(RUNNABLE).map(([harness, runnable]) => {
+    let binary;
+    try { binary = runnable.binary({ env }); }
+    catch (error) { return { harness, binary: null, version: null, error: error instanceof Error ? error.message : String(error) }; }
     const read = readVersion(binary, env.PATH);
     return { harness, binary, ...('version' in read ? { version: read.version } : { version: null, error: read.error }) };
   });

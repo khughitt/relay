@@ -7,6 +7,9 @@
 //   node contract.mjs run --harness claude-code|codex --mode interactive|print --reason TEXT --settings FILE...
 //       [--reset-attempts --authority "WHO, WHEN, WHERE"] [--manifest-set SET[=FIXTURE]]... [--workload FILE] [--harness-bin PATH]
 //       [--promote-to HARNESS=FILE]...
+//   node contract.mjs run --harness agy --mode interactive --reason TEXT --selection-input FILE --settings LIVE_AGY_FILE...
+//       --manifest-set scripts/hook-qualification/agy-route-templates.json --expect-binary-sha256 SHA [--harness-bin PATH]
+//       [--reset-attempts --authority "WHO, WHEN, WHERE"] [--workload FILE]
 //   node contract.mjs watch --settings FILE... [--manifest-set SET[=FIXTURE]]... [--workload FILE] [--promote-to HARNESS=FILE]...
 //   node contract.mjs promote --harness claude-code|codex --to FILE
 //   node contract.mjs alarms [--all]
@@ -27,6 +30,12 @@
 // `--promote-to HARNESS=FILE` (repeatable) names the shared observations file a harness's store is promoted
 // into after each completed attempt and on every pass; `promote` does it once. Promotion refuses unless the
 // `probing-hosts.json` beside FILE declares this host, and a failure raises an alarm that stays active until a promotion succeeds.
+// agy is a run-only harness (contract/host.mjs RUNNABLE): `run`, `alarms` and `recovered` take it; `watch`, the
+// timers and promotion do not. Its binary is --harness-bin, else $AGY_BIN, else ~/.local/share/agy/agy, never
+// PATH (where `agy` is hq's launcher), and must be an ELF executable whose sha256 is --expect-binary-sha256 (the
+// host-use grant's) before anything runs it; the probe pins it and refuses a binary replaced mid-run.
+// --selection-input names a saved copy of hq's agy hooks file, which the selection run plans over; it is never a
+// wiring path, so no alarm records it and no recovery reads it. --settings names the live agy file drift alarms scan.
 // The `probe` subcommand is the reserved run's own process and is not run by hand.
 //
 // This entry imports Node built-ins only, so that a checkout missing its runtime dependencies (no
