@@ -1077,17 +1077,18 @@ async function agyStopRun(t, probe) {
 /**
  * Two stop-retry turns; `turns[i]` overrides turn i: its denial `id`, what the following main request carries
  * (`own`, `old` for only the earlier marker, `none` for no following request, `later` for one request without the
- * marker before the one with it), `refire`, `third`, `captureDenial` and `nativeRefire`.
+ * marker before the one with it), `refire`, `third`, `captureDenial`, `nativeDenied` (the native recorder ran on the
+ * denied Stop) and `nativeRefire`.
  */
 async function stopRetryRun(t, turns = []) {
   const b = await agyStopRun(t, 'stop-retry');
   const history = [];
   for (const [i, defaultId] of IDS.entries()) {
-    const o = { id: defaultId, following: 'own', refire: true, third: false, captureDenial: true, nativeRefire: true, ...turns[i] };
+    const o = { id: defaultId, following: 'own', refire: true, third: false, captureDenial: true, nativeDenied: false, nativeRefire: true, ...turns[i] };
     b.turn(i + 1);
     history.push(`probe stop retry ${i + 1}`);
     b.model([...history]);
-    b.stop({ executionNum: 0, guard: { policy: 'first', decision: 'deny', id: o.id, reason: addressed(o.id) }, stdout: continueReply(addressed(o.id)), stderr: `${addressed(o.id)}\n`, capture: o.captureDenial });
+    b.stop({ executionNum: 0, guard: { policy: 'first', decision: 'deny', id: o.id, reason: addressed(o.id) }, stdout: continueReply(addressed(o.id)), stderr: `${addressed(o.id)}\n`, capture: o.captureDenial, native: o.nativeDenied });
     if (o.following === 'later') b.model([...history]);
     if (o.following === 'own' || o.following === 'later') history.push(addressed(o.id));
     if (o.following !== 'none') b.model([...history]);
@@ -1108,6 +1109,15 @@ test('stop-retry passes on two clean turns, with exactly one retry Stop check ca
   assert.equal(retryCheck(verdict).length, 1);
   assert.match(retryCheck(verdict)[0].detail, /turn 1: .*turn 2: /);
   assert.deepEqual(verdict.findings.stopRetry.map((turn) => [turn.turn, turn.id, turn.problems.length]), [[1, IDS[0], 0], [2, IDS[1], 0]]);
+});
+
+test('stop-retry records whether the native hook after relay ran on the denied Stop, and passes either way', async (t) => {
+  // Break caught: agy 1.6.2 skips the hooks after one that replies continue, which is agy's order and not relay's delivery.
+  const { loadRun, judgeRun } = await load('verdict.mjs');
+  const verdict = judgeRun(loadRun((await stopRetryRun(t, [{ nativeDenied: false }, { nativeDenied: true }])).finish()));
+  assert.equal(retryCheck(verdict)[0].status, 'passed', retryCheck(verdict)[0].detail);
+  assert.deepEqual(verdict.findings.stopRetry.map((turn) => [turn.native, turn.laterHookOnDenial]), [[[1], 'skipped'], [[0, 1], 'ran']]);
+  assert.match(retryCheck(verdict)[0].detail, /turn 1: .*skipped.*turn 2: .*ran/);
 });
 
 test('stop-retry fails a continuation that shows only the earlier marker, or a denial that reuses an earlier ID', async (t) => {
@@ -1357,6 +1367,7 @@ test('a fake agy stop-retry run through cli.mjs denies each turn with a fresh ma
     harnessExec: () => [process.execPath, FAKE_AGY, MAIN_MODEL], network: () => ['lo'], turnTiming: { quietMs: 1000, limitMs: 30000 } });
   assert.equal(verdict.passed, true, JSON.stringify(verdict.checks.filter((c) => c.status !== 'passed')));
   assert.equal(retryCheck(verdict).length, 1);
+  assert.deepEqual(verdict.findings.stopRetry.map((turn) => turn.laterHookOnDenial), ['skipped', 'skipped']);
   const ids = verdict.findings.stopRetry.map((turn) => turn.id);
   assert.equal(new Set(ids).size, 2);
   const kinds = timelineOf(join(output, 'timeline.jsonl')).filter((line) => line.source === 'driver').map((line) => line.kind);

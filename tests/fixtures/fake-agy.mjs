@@ -27,13 +27,18 @@ const conversation = () => {
 };
 let base = conversation();
 
-/** Runs every entry of one event in order and returns their parsed replies. */
+/** Runs one event's entries in order and returns their parsed replies; a `continue` reply skips the entries after it, as agy 1.6.2 does. */
 function fire(event, extra) {
-  return (group[event] ?? []).map((entry) => {
+  const replies = [];
+  for (const entry of group[event] ?? []) {
     const result = spawnSync('/bin/sh', ['-c', entry.command], { input: JSON.stringify({ ...base, hookEventName: event, ...extra }), env: process.env,
       encoding: 'utf8', timeout: (entry.timeout ?? 30) * 1000 });
-    try { return JSON.parse(result.stdout); } catch { return null; }
-  });
+    let reply = null;
+    try { reply = JSON.parse(result.stdout); } catch { /* an empty reply allows */ }
+    replies.push(reply);
+    if (reply?.decision === 'continue') break;
+  }
+  return replies;
 }
 
 /** The model's reply parts. */
