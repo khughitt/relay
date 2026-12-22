@@ -3,8 +3,8 @@
 import { isDeepStrictEqual } from 'node:util';
 import { relayError } from '../../protocol.js';
 import { monotonicMs } from '../../identity/addressed.js';
-import { isUuid } from '../../interaction/message.js';
-import { applyHoldClock, broadcastDigest, broadcastRowIndex, closeBroadcast, holdExemption, holdFields, holdMember,
+import { holdFields, isUuid } from '../../interaction/shape.js';
+import { applyHoldClock, broadcastDigest, broadcastRowIndex, closeBroadcast, holdExemption, holdMember,
   HOLD_LIMITS, LOCAL_ISSUER, holdTerminal, holdText, holdTime, isBroadcastPurpose, receiveBroadcast, requireBroadcastAcquisition,
   STRONG_HOLD_LIMITS, updateBroadcast, validStrongCoverage } from '../../interaction/hold.js';
 import { applyObservation, fresh, replayCheck } from './evidence.js';

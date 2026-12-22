@@ -2,7 +2,8 @@
 // The service invokes one trusted executable, with a bound on time, pipes and children.
 import { spawn } from 'node:child_process';
 import { isDeepStrictEqual } from 'node:util';
-import { holdFields, holdText, isStrongPurpose, validBroadcastObservation, validStrongCoverage, validCoverage, validObservation } from '../../interaction/hold.js';
+import { holdText, isStrongPurpose, validBroadcastObservation, validStrongCoverage, validCoverage, validObservation } from '../../interaction/hold.js';
+import { holdFields } from '../../interaction/shape.js';
 
 const TIME_MS = 1000;
 const IO_BYTES = 64 * 1024;

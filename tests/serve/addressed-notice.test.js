@@ -388,14 +388,14 @@ test('the fallback is used once, then the notice is for manual read only; a rece
   await inbox.addressed.receive(recipient, read.id, null);
   state.now = NOW + 10;
   assert.deepEqual(ids((await attempt(TURN_END)).notices), [once.id]);
-  for (const fields of [TURN_END, TURN_END, MID_TURN]) {
-    assert.deepEqual(ids((await attempt(fields)).notices), fields === MID_TURN ? [once.id] : []);
-  }
+  // A Stop pointer is the last one: the recipient's own next tool call, often the read itself, never repeats it.
+  for (const fields of [TURN_END, TURN_END, MID_TURN]) assert.deepEqual(ids((await attempt(fields)).notices), []);
   // With nothing eligible the index answers alone: no registry read or binding probe.
   const reads = state.reads;
   assert.deepEqual(ids((await attempt(MID_TURN)).notices), []);
   assert.equal(state.reads, reads);
   assert.equal((await inbox.addressed.get(recipient, once.id)).entry.state, 'pending');
+  assert.equal(inbox.addressed.pendingNotices(recipient, 'mid-turn'), false);
   const settled = Object.fromEntries(inbox.retained().map((e) => [e.id, [e.state, e.route?.push ?? null, e.route?.fallback ?? null]]));
   assert.deepEqual(settled[read.id], ['received', null, null]);
   assert.deepEqual(settled[late.id], ['expired', null, null]);

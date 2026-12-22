@@ -7,7 +7,8 @@ import { isDeepStrictEqual } from 'node:util';
 import {validateOwner,parseAnswers,nativeAnswers as codexAnswers} from './codex-contract.js';
 import { keep, refuse, move, annotate } from './transition.js';
 import { applyNoticeClock, noticeDeadline, noticeTerminal, validateAddressedNotice } from './addressed-notice.js';
-import { checkAddressedQuestion, checkAnswer, isUuid, validateMessage, LOCAL_SURFACES, WITHDRAWAL_REASONS } from './message.js';
+import { checkAddressedQuestion, checkAnswer, validateMessage, LOCAL_SURFACES, WITHDRAWAL_REASONS } from './message.js';
+import { isUuid } from './shape.js';
 // The question lifecycle as pure functions (docs/questions.md, "Lifecycle"), built from ./transition.js results.
 export const CONFIRM_WINDOW_MS = 60000;
 export const QUESTION_STATES = Object.freeze(['pending', 'answered', 'handed', 'consumed', 'unconfirmed', 'undeliverable', 'released', 'withdrawn', 'expired']);

@@ -11,9 +11,9 @@ import { mkdir, writeFile, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createProcessOps } from '../src/bus/proc.js';
+import { readSnapshot } from '../src/bus/transaction.js';
 import { relayError } from '../src/protocol.js';
 import { monotonicMs } from "../src/identity/addressed.js";
-import { LOOKUP_MS } from '../src/delivery/index.js';
 import { TEST_SEARCH_PATH, tempPaths, writeSubscribers } from './fixtures/relay-state.js';
 import { CWD, guard, observer, strip, hook, payload, published } from './fixtures/dispatch.js';
 
@@ -163,7 +163,8 @@ test('addressed Stop uses one socket deadline and an earlier denial spends no at
     body: { expiresAt: Date.now() + 60_000, items: [{ id: 'msg', header: 'Question', prompt: 'PRIVATE_PROSE', type: 'text',
       options: [], allowOther: false, recommended: null, maxLength: null }] } });
   const { inbox } = await openInbox({ stateDir: p.stateDir, addressedAdmission: true,
-    readAgents: async () => addressedRegistry({ ...sender, process: HANDLE }, recipient),
+    // The service reads the registry the hook publishes; its binding check is the only one a presenter relies on.
+    readAgents: async (timing) => ({ ...addressedRegistry({ ...sender, process: HANDLE }), ...(await readSnapshot({ paths: p, ...timing }))?.agents }),
     processOps: { probe: () => ({ status: 'alive' }) } });
   const service = await serveSocket({ inbox, socketPath, processOps: ops, log: () => {} });
   t.after(() => service.close());
@@ -173,6 +174,7 @@ test('addressed Stop uses one socket deadline and an earlier denial spends no at
   await writeFile(p.agentsPath, JSON.stringify({ schema: 2, generation: randomUUID(), revision: 2, agents: rows }), { mode: 0o600 });
   const mismatched = await stop();
   assert.deepEqual([mismatched.exitCode, mismatched.stdout], [0, '']);
+  assert.match(mismatched.stderr, /ADDRESSED_DELIVERY_FAILED: addressed Stop UNCONFIRMED/);
   assert.equal((await inbox.addressed.status(sender, q.id)).entry.route.addressed.attemptedAt, null);
   rows[recipient.agentId].process = originalProcess;
   await writeFile(p.agentsPath, JSON.stringify({ schema: 2, generation: randomUUID(), revision: 3, agents: rows }), { mode: 0o600 });
@@ -473,41 +475,39 @@ async function midTurnConfig(p, mandatory) {
   const loaded = await loadSubscribers({ subscribersPath: p.subscribersPath });
   const config = { ...loaded, subscribers: loaded.subscribers.map((s) => s.purpose !== 'addressed-delivery' ? s
     : { ...s, kinds: ['before-tool'], nativeEvents: ['PreToolUse'], argv: ['relay', 'addressed', 'context'], privateFields: [] }) };
-  return { loadConfig: async () => config };
+  return { loadConfig: async () => config, presenter: config.subscribers.find((s) => s.purpose === 'addressed-delivery') };
 }
 
-test('an empty mid-turn lookup spawns no presenter; a positive one does; the mandatory guard is unaffected', async (t) => {
+test('dispatch presents mid-turn itself, after an allowing mandatory guard, and starts no command for it', async (t) => {
   const p = await tempPaths(t);
   await mkdir(p.stateDir, { recursive: true, mode: 0o700 });
-  await symlink(new URL('../bin/relay.js', import.meta.url).pathname, join(p.stateDir, 'relay'));
   for (const verdict of ['allow', 'deny']) {
     const mandatory = strip(guard('required', verdict, { kinds: ['before-tool'], harnesses: ['claude-code'] }));
     const config = await midTurnConfig(p, [mandatory]);
-    for (const outcome of ['pending', 'empty', 'unavailable', 'deadline']) {
-      const seen = [], lookups = [];
-      const result = await hook(p, { nativeEvent: 'PreToolUse', deps: { ...config, apply: async () => published,
-        lookupPending: async (request) => { lookups.push({ ...request, at: monotonicMs() }); return outcome; },
+    for (const [answer, stderr] of [[{ context: 'POINTER' }, ''], [{ skipped: 'empty' }, 'ADDRESSED_DELIVERY_SKIPPED: PreToolUse empty\n'],
+      [{ skipped: 'deadline' }, 'ADDRESSED_DELIVERY_SKIPPED: PreToolUse deadline\n'],
+      [{ failed: 'UNCONFIRMED' }, 'ADDRESSED_DELIVERY_FAILED: addressed PreToolUse UNCONFIRMED\n']]) {
+      const seen = [], asked = [];
+      const result = await hook(p, { nativeEvent: 'PreToolUse', deps: { loadConfig: config.loadConfig, apply: async () => published,
+        presentMidTurn: async (request) => { asked.push({ ...request, at: monotonicMs() }); return answer; },
         run: async (_argv, input) => {
-          const { subscriber } = JSON.parse(input);
-          seen.push(subscriber);
-          if (subscriber === 'required') return guardExit(verdict === 'deny' ? { decision: 'deny', reason: 'Required reason' } : { decision: 'allow' });
-          return guardExit({ decision: 'allow' });
+          seen.push(JSON.parse(input).subscriber);
+          return guardExit(verdict === 'deny' ? { decision: 'deny', reason: 'Required reason' } : { decision: 'allow' });
         } } });
-      const label = `${verdict}/${outcome}`;
+      const label = `${verdict}/${JSON.stringify(answer)}`;
+      assert.deepEqual(seen, ['required'], label);
       if (verdict === 'deny') {
-        // R5: after a mandatory denial no lookup runs and no presenter launches.
-        assert.deepEqual([seen, lookups.length], [['required'], 0], label);
+        // R5: after a mandatory denial nothing is looked up or reserved.
+        assert.equal(asked.length, 0, label);
         assert.match(result.stdout, /Required reason/, label);
         continue;
       }
-      assert.deepEqual(seen, outcome === 'pending' ? ['required', 'addressed'] : ['required'], label);
-      assert.equal(lookups.length, 1, label);
-      assert.deepEqual([lookups[0].actor.agentId, lookups[0].boundary], ['claude-code:sess', 'mid-turn'], label);
-      // The lookup is capped at the published warm delta, whatever slack the hook budget leaves.
-      assert.ok(lookups[0].deadline > lookups[0].at && lookups[0].deadline - lookups[0].at <= LOOKUP_MS, `${label} ${lookups[0].deadline - lookups[0].at}`);
-      assert.equal(result.exitCode, 0, label);
-      if (outcome === 'pending') assert.doesNotMatch(result.stderr, /ADDRESSED_DELIVERY_SKIPPED/, label);
-      else assert.match(result.stderr, new RegExp(`ADDRESSED_DELIVERY_SKIPPED: PreToolUse ${outcome}`), label);
+      assert.deepEqual([asked.length, asked[0].actor.agentId], [1, 'claude-code:sess'], label);
+      // The whole presentation fits the subscriber's own timeout.
+      const budget = asked[0].deadline - asked[0].at;
+      assert.ok(budget > 0 && budget <= config.presenter.timeoutMs, `${label} ${budget}`);
+      assert.deepEqual([result.exitCode, result.stdout.includes('POINTER')], [0, answer.context !== undefined], label);
+      assert.equal(result.stderr, stderr, label);
     }
   }
 });
@@ -561,12 +561,21 @@ for (const harness of ['claude-code', 'codex']) {
   });
 }
 
+test('a Claude Code subagent tool call spends no slot; the root session gets the pointer at its own next call', async (t) => {
+  const { inbox, n, tool } = await contextWorld(t, 'claude-code');
+  const subagent = await tool({ presentMidTurn: async () => assert.fail('a subagent call makes no lookup') },
+    payload({ agent_id: 'a1b2c3', agent_type: 'general-purpose' }));
+  assert.deepEqual([subagent.exitCode, subagent.stdout], [0, '']);
+  assert.equal(inbox.retained().find((e) => e.id === n.id).route.push, null);
+  const root = await tool();
+  assert.ok(root.stdout.includes(n.id), root.stderr);
+});
+
 test('mid-turn presenter never denies a tool call', async (t) => {
   const { tool } = await contextWorld(t, 'claude-code');
-  const pending = { lookupPending: async () => 'pending' };
-  const denied = await tool({ ...pending, run: async () => guardExit({ decision: 'deny', reason: 'presenter denial' }) });
-  assert.deepEqual([denied.exitCode, denied.stdout], [0, '']);
-  assert.match(denied.stderr, /ADDRESSED_DELIVERY_FAILED: addressed PreToolUse INVALID_REPLY/);
+  const failed = await tool({ presentMidTurn: async () => ({ failed: 'INVALID_REPLY' }) });
+  assert.deepEqual([failed.exitCode, failed.stdout], [0, '']);
+  assert.match(failed.stderr, /ADDRESSED_DELIVERY_FAILED: addressed PreToolUse INVALID_REPLY/);
   // With only the presenter configured, an oversized tool input keeps the guardless exemption.
   const big = await tool({ run: async () => assert.fail('nothing runs on oversized input') },
     payload({ tool_input: { command: 'z'.repeat(4500 * 1024) } }));
@@ -577,29 +586,28 @@ test('mid-turn presenter never denies a tool call', async (t) => {
 test('mid-turn presenter abstains after a mandatory outcome and its context never displaces the mandatory one', async (t) => {
   const mandatory = strip(guard('required', 'allow', { kinds: ['before-tool'], harnesses: ['claude-code'] }));
   const { inbox, n, tool } = await contextWorld(t, 'claude-code', [mandatory]);
-  const lookups = [];
-  const lookupPending = async (request) => { lookups.push(request); return 'pending'; };
+  const asked = [];
+  // Each context fits the native limit alone; together they do not.
+  const presentMidTurn = async (request) => { asked.push(request); return { context: 'x'.repeat(6000) }; };
   const seen = [];
   const run = (verdict) => async (_argv, input) => {
     const { subscriber } = JSON.parse(input);
     seen.push(subscriber);
-    if (subscriber === 'required') return verdict === 'deny' ? guardExit({ decision: 'deny', reason: 'Required reason' })
+    return verdict === 'deny' ? guardExit({ decision: 'deny', reason: 'Required reason' })
       : verdict === 'error' ? guardExit({}, { exitCode: 3 }) : guardExit({ decision: 'allow', context: `MANDATORY_CONTEXT ${'m'.repeat(6000)}` });
-    // Each context fits the native limit alone; together they do not.
-    return guardExit({ decision: 'allow', context: 'x'.repeat(6000) });
   };
   // An event without a valid identity never reaches a guard here (registry publication refuses first);
   // presenterRoute's own identity check is covered in tests/delivery/presenter.test.js.
   for (const verdict of ['deny', 'error']) {
     seen.length = 0;
-    const result = await tool({ lookupPending, run: run(verdict) });
-    assert.deepEqual([seen, lookups.length], [['required'], 0], verdict);
+    const result = await tool({ presentMidTurn, run: run(verdict) });
+    assert.deepEqual([seen, asked.length], [['required'], 0], verdict);
     assert.match(result.stdout, verdict === 'deny' ? /Required reason/ : /guard required exited 3/, verdict);
   }
   // A presenter whose context does not fit is dropped whole; the mandatory context stands.
   seen.length = 0;
-  const kept = await tool({ lookupPending, run: run('allow') });
-  assert.deepEqual(seen, ['required', 'addressed']);
+  const kept = await tool({ presentMidTurn, run: run('allow') });
+  assert.deepEqual([seen, asked.length], [['required'], 1]);
   assert.match(kept.stdout, /MANDATORY_CONTEXT/);
   assert.doesNotMatch(kept.stdout, /xxxx/);
   assert.match(kept.stderr, /ADDRESSED_CONTEXT_DROPPED: addressed PreToolUse/);

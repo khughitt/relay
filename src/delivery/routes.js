@@ -3,7 +3,7 @@
 // each row binds a harness and session mode to the native event, boundary, guard argv and reply encoder that present
 // a notice there. Subscriber validation, dispatch gating, slot route names and status disposition read it.
 // No row reports readiness here: "waiting for boundary" needs installation identity matched against a qualification
-// record, which relay-6ec765 owns (R6).
+// record, which relay-2ff752 owns (R6).
 
 /** @typedef {'mid-turn'|'turn-end'} NoticeBoundary */
 /** @typedef {{harness: string, mode: 'interactive', nativeEvent: string, boundary: NoticeBoundary, role: 'guard',

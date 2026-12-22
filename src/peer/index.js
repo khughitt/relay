@@ -3,7 +3,7 @@
 // inbox's notices. A run has no state of its own; every reader folds the same log in creation order.
 import { isDeepStrictEqual } from 'node:util';
 import { validateHandle } from '../handle.js';
-import { isUuid } from '../interaction/message.js';
+import { isUuid } from '../interaction/shape.js';
 
 export const RUN_MS = 7 * 24 * 3600 * 1000;
 export const TEXT_LIMIT = 2000;
