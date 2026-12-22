@@ -83,19 +83,20 @@ export async function startGeminiStub({ dir, script, timeline, maxBodyBytes = 16
 }
 
 /**
- * The text a request carried to the model: the text parts of `systemInstruction`, then of `contents`, one per line.
- * Tool declarations and function responses are not model-visible prompt text and are left out.
+ * The text a request carried to the model: the text parts of `systemInstruction`, then of `contents`, one per line,
+ * with each tool result's `output` in its place. agy appends a system message injected right after a tool call to that
+ * output rather than sending it as its own part. Tool declarations are left out.
  * @param {any} body @returns {string}
  */
 export function requestText(body) {
   return [
     ...(body?.systemInstruction?.parts ?? []),
     ...(body?.contents ?? []).flatMap((/** @type {any} */ content) => content?.parts ?? []),
-  ].flatMap((/** @type {any} */ part) => (typeof part?.text === 'string' ? [part.text] : [])).join('\n');
+  ].flatMap((/** @type {any} */ part) => [part?.text, part?.functionResponse?.response?.output].filter((text) => typeof text === 'string')).join('\n');
 }
 
 /**
- * The markers present in a request body, read from `systemInstruction` and `contents` (text parts only), in order
+ * The markers present in a request body, read from its requestText, in order
  * of first appearance and without repeats. `pattern` (global) names what a marker is: probe tokens by default, or a
  * probe's own frame such as the Stop probes' `relay addressed get <ID>` reasons.
  * @param {any} body @param {RegExp} [pattern] @returns {string[]}

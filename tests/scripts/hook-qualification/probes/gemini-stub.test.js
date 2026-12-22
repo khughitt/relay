@@ -150,14 +150,15 @@ test('markersIn reads systemInstruction and contents', () => {
   assert.deepEqual(markersIn({}), []);
 });
 
-test('markersIn takes the pattern to look for, and requestText is the text that reached the model', () => {
+test('markersIn takes the pattern to look for, and requestText is the text that reached the model, a tool result\'s output included', () => {
+  // Break caught: agy 1.6.2 appends a PreInvocation system message to the tool result's output, so a reader of text parts alone calls it missing.
   // Break caught: the Stop probes' `relay addressed get <ID>` reasons are not RELAY-PROBE-MARKER tokens.
   const body = {
     systemInstruction: { parts: [{ text: 'relay addressed get 0123456789abcdef' }] },
-    contents: [{ role: 'user', parts: [{ text: 'then relay addressed get fedcba9876543210' }, { functionResponse: { name: 'f', response: { text: 'relay addressed get 1111111111111111' } } }] }],
+    contents: [{ role: 'user', parts: [{ text: 'then relay addressed get fedcba9876543210' }, { functionResponse: { name: 'f', response: { output: 'ran\nrelay addressed get 1111111111111111' } } }, { functionResponse: { name: 'g', response: {} } }] }],
     tools: [{ functionDeclarations: [{ name: 'relay addressed get 2222222222222222' }] }],
   };
-  assert.deepEqual(markersIn(body, /relay addressed get [0-9a-f]{16}/g), ['relay addressed get 0123456789abcdef', 'relay addressed get fedcba9876543210']);
+  assert.deepEqual(markersIn(body, /relay addressed get [0-9a-f]{16}/g), ['relay addressed get 0123456789abcdef', 'relay addressed get fedcba9876543210', 'relay addressed get 1111111111111111']);
   assert.throws(() => markersIn(body, /relay addressed get [0-9a-f]{16}/), /global/);
-  assert.equal(requestText(body), 'relay addressed get 0123456789abcdef\nthen relay addressed get fedcba9876543210');
+  assert.equal(requestText(body), 'relay addressed get 0123456789abcdef\nthen relay addressed get fedcba9876543210\nran\nrelay addressed get 1111111111111111');
 });

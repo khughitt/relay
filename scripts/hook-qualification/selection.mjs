@@ -675,8 +675,8 @@ export async function runSelection({ settings, output, side, mode, harness = 'cl
 }
 
 /** The agy conversation program's prompts and turn timing: a turn is complete once a Stop recorder has ended and no
- * recorder line has followed for quietMs; the driver waits limitMs at most. Provisional until the 1.6.1 pilot: `/new`
- * starting conversation B. */
+ * recorder line has followed for quietMs; the driver waits limitMs at most. `/new`
+ * starts conversation B. */
 const AGY_PROGRAM = Object.freeze({ prompts: ['selection conversation A: reply DONE', 'selection conversation B: reply DONE'], newConversation: '/new',
   quietMs: 10000, limitMs: 60000, settleMs: 2000 });
 
