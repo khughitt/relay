@@ -20,18 +20,18 @@ band (private) · [familiar](https://github.com/khughitt/familiar "Agent pets an
 
 ## Install
 
-To install the CLI from [v0.15.0](https://github.com/khughitt/relay/releases/tag/v0.15.0), use Node.js 22 or newer, npm, and Git.
+To install the CLI from [v0.16.0](https://github.com/khughitt/relay/releases/tag/v0.16.0), use Node.js 22 or newer, npm, and Git.
 
 **Upgrading from v0.14.0 or earlier:** keep the previous release and its subscriber file
 together for rollback, so install each release under its own prefix, as below. Give the new
 release a new subscriber file without OpenCode selectors, and add `--subscribers FILE` to
-every `hook`, `reap` and `install` call. v0.15.0 refuses a file that still names OpenCode
-with `INVALID_CONFIG`, and a hook that can deny then denies. Read the
+every `hook`, `reap` and `install` call. Since v0.15.0 a file that still names OpenCode is
+refused with `INVALID_CONFIG`, and a hook that can deny then denies. Read the
 [migration notes](docs/api.md#subscriber-commands) for the hook reinstall and the pi change.
 
 ```sh
-RELAY_PREFIX="$HOME/.local/share/relay/v0.15.0"
-npm install --global --prefix "$RELAY_PREFIX" 'git+https://github.com/khughitt/relay.git#v0.15.0'
+RELAY_PREFIX="$HOME/.local/share/relay/v0.16.0"
+npm install --global --prefix "$RELAY_PREFIX" 'git+https://github.com/khughitt/relay.git#v0.16.0'
 "$RELAY_PREFIX/bin/relay" list --json
 ```
 
