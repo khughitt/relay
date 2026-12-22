@@ -7,13 +7,13 @@
 //   node contract.mjs run --harness claude-code|codex --mode interactive|print --reason TEXT --settings FILE...
 //       [--reset-attempts --authority "WHO, WHEN, WHERE"] [--manifest-set SET[=FIXTURE]]... [--workload FILE] [--harness-bin PATH]
 //       [--promote-to HARNESS=FILE]...
-//   node contract.mjs run --harness agy --mode interactive --reason TEXT --selection-input FILE --settings LIVE_AGY_FILE...
+//   node contract.mjs run --harness agy --mode interactive --reason TEXT --selection-input FILE --settings agy=LIVE_AGY_FILE [--settings FILE]...
 //       --manifest-set scripts/hook-qualification/agy-route-templates.json --expect-binary-sha256 SHA [--harness-bin PATH]
 //       [--reset-attempts --authority "WHO, WHEN, WHERE"] [--workload FILE]
 //   node contract.mjs watch --settings FILE... [--manifest-set SET[=FIXTURE]]... [--workload FILE] [--promote-to HARNESS=FILE]...
 //   node contract.mjs promote --harness claude-code|codex --to FILE
 //   node contract.mjs alarms [--all]
-//   node contract.mjs recovered --alarm ID --settings FILE...
+//   node contract.mjs recovered --alarm ID --settings [agy=]FILE...
 //
 // `run` refuses unless only the loopback interface is visible: start it under
 // `bwrap --dev-bind / / --unshare-net --die-with-parent`. `watch`, one detection pass for the user timer,
@@ -21,10 +21,15 @@
 // (at most 2 per harness version and mode), give each run 20 minutes in its own process group, keep raw
 // run directories under relay's state directory (contract-runs/, pruned after 14 days) and raise alarms.
 // `--settings FILE` (repeatable, at least one) declares every harness settings file on the host whose hook
-// table may wire a relay route: each harness home, including any rendered outside `relay install`. Drift
-// alarms scan exactly these plus the store's cutover targets (and, on recovery, the files the alarm named).
+// table may wire a relay route: each harness home, including any rendered outside `relay install`. An untyped
+// FILE is a Claude Code settings file or a Codex hooks file; `agy=FILE` declares an agy hooks file, which has no key
+// that tells it from another harness's file, so agy reads only files declared so (strictly, through agy-hooks.mjs
+// agyGroup) and Claude Code and Codex never read them. Any other `NAME=` prefix with no `/` before its `=` is a usage
+// error; write a relative path whose first `=` comes before any `/` as `./PATH`. Drift alarms scan exactly the
+// files declared for their harness plus, for Claude Code and Codex, the store's cutover targets (and, on
+// recovery, the files the alarm named).
 // An alarm naming a file outside this host's home (one other hosts read too) clears only on that scan.
-// The first is the Claude Code settings file whose hook table the installer's bindings are planned over for
+// The first untyped one is the Claude Code settings file whose hook table the installer's bindings are planned over for
 // the Claude Code selection run; Codex plans over the first declared Codex hooks file (or an empty hooks
 // table when `watch` has none). Each `--manifest-set` names the benchmark's timed inputs.
 // `--promote-to HARNESS=FILE` (repeatable) names the shared observations file a harness's store is promoted
@@ -35,7 +40,8 @@
 // PATH (where `agy` is hq's launcher), and must be an ELF executable whose sha256 is --expect-binary-sha256 (the
 // host-use grant's) before anything runs it; the probe pins it and refuses a binary replaced mid-run.
 // --selection-input names a saved copy of hq's agy hooks file, which the selection run plans over; it is never a
-// wiring path, so no alarm records it and no recovery reads it. --settings names the live agy file drift alarms scan.
+// wiring path, so no alarm records it and no recovery reads it. Exactly one --settings agy=FILE names the live agy
+// file drift alarms scan; an agy alarm names only agy= files, so `recovered` reads each it names as agy again.
 // The `probe` subcommand is the reserved run's own process and is not run by hand.
 //
 // This entry imports Node built-ins only, so that a checkout missing its runtime dependencies (no

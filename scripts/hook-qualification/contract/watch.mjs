@@ -24,14 +24,15 @@ import { PROBED, RUNNABLE } from './host.mjs';
 export const watchLockPath = (env) => join(paths(env).stateDir, 'qualification', 'watch.lock');
 
 /**
- * Re-checks a drift alarm against freshly read hook tables (the declared settings files, the cutover
- * targets and every file the alarm has named) and the installed version: clears it when the route has
+ * Re-checks a drift alarm against freshly read hook tables (the settings files declared for its harness, the
+ * cutover targets for Claude Code and Codex, and every file the alarm has named, which were declared for its
+ * harness too, so an agy alarm reads agy= files alone) and the installed version: clears it when the route has
  * recovered, else adds the files now found wired to those it names and refreshes its text. An alarm naming
  * a file outside this host's home clears only on the scan, in a pass and in `recovered` alike.
  * @param {Host} host @param {import("../../../src/types.js").ContractStore} store @param {import('./alarms.mjs').Alarm} alarm @param {string|null} installed @param {string} now
  */
 function recheck(host, store, alarm, installed, now) {
-  const files = [...host.settingsFiles(store), ...(alarm.files ?? [])];
+  const files = [...host.settingsFiles(store, alarm.harness), ...(alarm.files ?? [])];
   const wiring = wiringOf(alarm.harness, /** @type {string} */ (alarm.event), files, host.readSettings);
   const shared = namedFiles(alarm, wiring.filter((entry) => entry.wired !== false).map((entry) => entry.file)).filter((file) => host.outsideHome(file));
   const own = installed === null ? null : driftId({ harness: alarm.harness, version: installed, mode: alarm.mode, event: /** @type {string} */ (alarm.event),
@@ -118,7 +119,7 @@ async function versionAlarm(host, found) {
  * @param {Host} host @param {import("../../../src/types.js").ContractStore} store @param {string} harness
  */
 function inUse(host, store, harness) {
-  const wired = host.settingsFiles(store).filter((file) => {
+  const wired = host.settingsFiles(store, harness).filter((file) => {
     if (!existsSync(file)) return false;
     try { const table = hookTable(host.readSettings(file), harness); return wiresHarness(table.hooks, harness, table.format); } catch { return true; }
   });

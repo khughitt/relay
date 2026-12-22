@@ -780,7 +780,7 @@ const { realpathSync } = await import('node:fs');
 const { pathToFileURL } = await import('node:url');
 const agy = await import('../../../scripts/hook-qualification/probes/agy.mjs');
 const { AGY_BINDINGS } = await import('../../../scripts/hook-qualification/hook-settings.mjs');
-const { main } = await import('../../../scripts/hook-qualification/contract/command.mjs');
+const { declaredSettings, main } = await import('../../../scripts/hook-qualification/contract/command.mjs');
 const { IdentityMismatch, probeMain, probeRun } = await import('../../../scripts/hook-qualification/contract/probe.mjs');
 const { wiringOf } = await import('../../../scripts/hook-qualification/contract/alarms.mjs');
 const { parseQualification } = await import('../../../src/install/qualification.js');
@@ -844,12 +844,44 @@ test('an agy block has exactly SessionStart (notice, observer) and Stop (guard, 
 test('wiring reads an agy hooks file through agy-hooks.mjs, and only for agy', (t) => {
   const dir = scratch(t), live = writeJson(join(dir, 'agy-hooks.json'), hqAgyFile());
   const claude = writeJson(join(dir, 'claude.json'), { hooks: { Stop: [{ hooks: [{ type: 'command', command: relayHook('Stop') }] }] } });
-  assert.deepEqual(wiringOf('agy', 'Stop', [live, claude]).map((entry) => entry.wired), [true, false]);
+  // Read for agy, every file is an agy= file and goes through agyGroup: a Claude Code file declared agy= is refused, so
+  // it may wire the route; declared untyped, it never reaches an agy read (wiringFiles).
+  assert.deepEqual(wiringOf('agy', 'Stop', [live, claude]).map((entry) => entry.wired), [true, null]);
   assert.deepEqual(wiringOf('claude-code', 'Stop', [live, claude]).map((entry) => entry.wired), [false, true], 'Claude Code reads an agy file as wiring nothing, as before');
   const broken = writeJson(join(dir, 'broken.json'), { a: { enabled: true }, b: { enabled: true } });
   assert.equal(wiringOf('agy', 'Stop', [broken])[0].wired, null, 'a file agyGroup refuses may wire the route');
-  assert.equal(selectHarnessSettings('agy', [claude, live]), live);
+  // agy's run takes its live file from the files declared agy=FILE alone: exactly one, never chosen by content.
+  assert.equal(selectHarnessSettings('agy', [live]), live);
+  assert.equal(selectHarnessSettings('agy', [live, live]), live, 'one file declared twice is one file');
+  assert.equal(selectHarnessSettings('agy', []), null, 'no agy= file');
+  assert.equal(selectHarnessSettings('agy', [live, broken]), null, 'two agy= files: the run cannot tell which is live');
   assert.equal(selectHarnessSettings('codex', [claude, live]), null, 'an agy file is never the Codex hooks table');
+});
+
+test('--settings agy=FILE declares an agy hooks file; any other item is untyped, and another HARNESS= prefix is a usage error', (t) => {
+  // Break caught: an agy file inferred from its content, or a mistyped declaration read as an untyped path.
+  assert.deepEqual(declaredSettings(['/h/claude.json', 'agy=/h/agy.json', '/h/a=b/hooks.json', './c=d.json', 'agy=rel/agy.json']),
+    { settings: ['/h/claude.json', '/h/a=b/hooks.json', './c=d.json'], agy: ['/h/agy.json', 'rel/agy.json'] });
+  assert.deepEqual(declaredSettings([]), { settings: [], agy: [] });
+  for (const item of ['codex=/h/hooks.json', 'claude-code=/h/settings.json', 'gemini=/h/x.json', '=/h/x.json', 'c=d.json']) {
+    assert.throws(() => declaredSettings([item]), /--settings .*: only agy=FILE is a declaration/, item);
+  }
+  assert.throws(() => declaredSettings(['agy=']), /--settings agy=FILE names no file/);
+  const dir = scratch(t);
+  const env = { PATH: '/usr/bin:/bin', HOME: dir, RELAY_STATE_DIR: join(dir, 'state'), LANG: 'C.UTF-8', GEMINI_API_KEY: 'fake-test-key' };
+  const result = spawnSync(process.execPath, [CONTRACT, 'recovered', '--alarm', 'x', '--settings', `codex=${join(dir, 'hooks.json')}`], { encoding: 'utf8', env, timeout: 30000 });
+  assert.equal(result.status, 2, result.stdout + result.stderr);
+  assert.match(result.stderr, /--settings codex=.*: only agy=FILE is a declaration/);
+});
+
+test('a path holding = after a / stays an untyped Claude Code file for the Claude Code run', async (t) => {
+  // Break caught: every item with an = read as a declaration, which would change the meaning of an untyped path.
+  const dir = scratch(t);
+  mkdirSync(join(dir, 'a=b'));
+  const claudeFile = writeJson(join(dir, 'a=b', 'settings.json'), { hooks: { Stop: [{ hooks: [{ type: 'command', command: relayHook('Stop') }] }] } });
+  const env = { PATH: '/usr/bin:/bin', HOME: dir, RELAY_STATE_DIR: join(dir, 'state') };
+  await assert.rejects(main(['run', '--harness', 'claude-code', '--mode', 'print', '--reason', 'x', '--settings', claudeFile],
+    { env, network: () => ['lo', 'eth0'], versionOf: () => assert.fail('nothing reaches version detection') }), /refusing to run: interfaces lo, eth0 are visible/);
 });
 
 /** A fake agy binary, the live and saved agy files, and the documented argv of a manual agy run. */
@@ -859,7 +891,7 @@ function agyRunFixture(t) {
   const live = writeJson(join(dir, 'live-agy-hooks.json'), hqAgyFile()), saved = writeJson(join(dir, 'saved-agy-hooks.json'), hqAgyFile());
   const env = { PATH: '/usr/bin:/bin', HOME: dir, RELAY_STATE_DIR: join(dir, 'state'), GEMINI_API_KEY: 'fake-test-key' };
   const argv = (overrides = {}) => {
-    const options = { harness: 'agy', mode: 'interactive', reason: 'agy pilot under the host-use grant', 'selection-input': saved, settings: live,
+    const options = { harness: 'agy', mode: 'interactive', reason: 'agy pilot under the host-use grant', 'selection-input': saved, settings: `agy=${live}`,
       'manifest-set': TEMPLATES, 'expect-binary-sha256': sha(binary), 'harness-bin': binary, ...overrides };
     return ['run', ...Object.entries(options).filter(([, value]) => value !== undefined).flatMap(([key, value]) => [`--${key}`, value])];
   };
@@ -884,6 +916,11 @@ test('agy needs --selection-input and --expect-binary-sha256; other harnesses an
   await assert.rejects(main(argv({ 'expect-binary-sha256': undefined }), { env, network, versionOf }), /run --harness agy needs --expect-binary-sha256 SHA/);
   await assert.rejects(main(argv({ 'expect-binary-sha256': 'ABC' }), { env, network, versionOf }), /64 lowercase hex digits/);
   await assert.rejects(main(argv({ 'selection-input': live }), { env, network, versionOf }), /is the declared live settings file/);
+  const claudeFile = writeJson(join(dir, 'claude.json'), { permissions: {} });
+  await assert.rejects(main([...argv(), '--settings', claudeFile], { env, network, versionOf: () => ({ error: 'stopped at version detection' }) }),
+    /cannot read the agy version/, 'an untyped file beside the agy= file is allowed and never read as agy');
+  await assert.rejects(main(argv({ settings: claudeFile, 'selection-input': saved }).concat(['--settings', claudeFile]), { env, network, versionOf: () => ({ error: 'x' }) }),
+    /run --harness agy needs exactly one --settings agy=FILE/);
   const codexHooks = writeJson(join(dir, 'codex-hooks.json'), { hooks: {} });
   await assert.rejects(main(['run', '--harness', 'codex', '--mode', 'interactive', '--reason', 'x', '--settings', codexHooks, '--selection-input', saved], { env, network, versionOf }),
     /go with --harness agy only, not codex/);
@@ -892,6 +929,19 @@ test('agy needs --selection-input and --expect-binary-sha256; other harnesses an
     { env, probe: () => assert.fail('the probe does not start') }), /probe --harness agy needs --selection-input FILE/);
   await assert.rejects(main(['probe', '--harness', 'codex', '--mode', 'interactive', '--version', '0.177.3', '--run-dir', dir, '--harness-bin', '/usr/bin/true', '--selection-input', saved],
     { env, probe: () => assert.fail('the probe does not start') }), /go with --harness agy only, not codex/);
+});
+
+test('the agy run needs exactly one --settings agy=FILE: an untyped live file, none or two are refused before anything runs', async (t) => {
+  // Break caught: the agy run accepted with no agy= file, its live file inferred from an untyped one, or one of two picked.
+  const { dir, env, argv, network, live, marker } = agyRunFixture(t);
+  const versionOf = () => assert.fail('nothing reaches version detection');
+  await assert.rejects(main(argv({ settings: live }), { env, network, versionOf }), /run --harness agy needs exactly one --settings agy=FILE, the live agy hooks file \(none was declared/);
+  const other = writeJson(join(dir, 'other-agy-hooks.json'), hqAgyFile());
+  await assert.rejects(main([...argv(), '--settings', `agy=${other}`], { env, network, versionOf }), /needs exactly one --settings agy=FILE.*\(2 were declared/);
+  const unreadable = writeJson(join(dir, 'disabled-agy-hooks.json'), { hq: { enabled: false } });
+  await assert.rejects(main(argv({ settings: `agy=${unreadable}` }), { env, network, versionOf }), /--settings agy=.*disabled-agy-hooks\.json is not a readable agy hooks file: agy hooks file: group hq is not enabled/);
+  assert.equal(existsSync(marker), false, 'the binary never ran');
+  assert.equal(existsSync(storePath('agy', env)), false, 'no attempt was reserved');
 });
 
 test('a launcher binary is refused for agy, from --harness-bin, $AGY_BIN or PATH, and never runs', async (t) => {
@@ -924,13 +974,18 @@ test('run hands the probe --selection-input and --expect-binary-sha256 beside th
   assert.equal(await main(argv(), { env, network, versionOf: fakeVersion, attempt }), 1);
   assert.deepEqual([captured.run.harness, captured.run.version, captured.run.binary], ['agy', AGY_VERSION, realpathSync(binary)]);
   const after = (flag) => captured.argv[captured.argv.indexOf(flag) + 1];
-  assert.deepEqual([after('--settings'), after('--selection-input'), after('--expect-binary-sha256'), after('--harness-bin')], [live, saved, sha(binary), realpathSync(binary)]);
+  assert.deepEqual([after('--settings'), after('--selection-input'), after('--expect-binary-sha256'), after('--harness-bin')], [`agy=${live}`, saved, sha(binary), realpathSync(binary)]);
   let options = null;
-  assert.equal(await main(captured.argv.slice(captured.argv.indexOf('probe')), { env, probe: async (given) => { options = given; return 0; } }), 0);
+  const probeArgv = captured.argv.slice(captured.argv.indexOf('probe'));
+  assert.equal(await main(probeArgv, { env, probe: async (given) => { options = given; return 0; } }), 0);
   assert.deepEqual([options.harness, options.settings, options.selectionInput, options.expectSha256, options.manifestSets], ['agy', live, saved, sha(binary), [TEMPLATES]]);
+  const untypedProbe = probeArgv.map((word) => (word === `agy=${live}` ? live : word));
+  await assert.rejects(main(untypedProbe, { env, probe: () => assert.fail('the probe does not start') }), /probe --harness agy takes its --settings as agy=FILE/);
 
-  const files = captured.host.settingsFiles({ cutovers: [] });
+  const files = captured.host.settingsFiles({ cutovers: [] }, 'agy');
   assert.deepEqual(files, [live], 'only the live file is a wiring path');
+  assert.deepEqual(captured.host.settingsFiles({ cutovers: [{ target: '/h/claude.json' }] }, 'claude-code'), ['/h/claude.json'],
+    'an agy= file is never a Claude Code or Codex wiring path, and an agy alarm reads no cutover target');
   const verdict = () => JSON.stringify(wiringOf('agy', 'Stop', files, captured.host.readSettings));
   const before = verdict();
   writeJson(saved, unwiredStop());
@@ -943,7 +998,7 @@ test('an agy drift alarm names the live file, is listed by alarms, and recovered
   // Break caught: recovered resolving agy's installed version through PATH (hq's launcher), or a saved copy deciding recovery.
   const dir = scratch(t), live = writeJson(join(dir, 'live-agy-hooks.json'), hqAgyFile()), saved = writeJson(join(dir, 'saved-agy-hooks.json'), hqAgyFile());
   const blockFile = writeJson(join(dir, 'block.json'), agyBlock({ stopGuard: 'failed' }));
-  const fixture = fixtureHost({ root: dir, behaviour: { args: ['block', blockFile] }, settings: [live] });
+  const fixture = fixtureHost({ root: dir, behaviour: { args: ['block', blockFile] }, agySettings: [live] });
   const result = await runAttempt(fixture.host, { harness: 'agy', version: AGY_VERSION, mode: 'interactive', binary: '/usr/bin/true', by: 'manual: fixture', preflight: { ok: true } });
   assert.equal(result.outcome, 'completed');
   const drift = fixture.notices.filter((alarm) => alarm.kind === 'drift');
@@ -951,6 +1006,7 @@ test('an agy drift alarm names the live file, is listed by alarms, and recovered
   const alarm = drift.find((entry) => entry.check === 'liveDelivery');
   assert.deepEqual(alarm.files, [live]);
   assert.ok(alarm.text.includes(`${live} wires Stop: no cutover is recorded for it; edit the relay hook command ending in Stop out of the Stop list of its agy hooks group by hand`), alarm.text);
+  assert.ok(alarm.text.includes(`contract.mjs recovered --alarm ${alarm.id} --settings agy=FILE...`), alarm.text);
 
   const marker = join(dir, 'launcher.marker'), bin = launcher(dir, marker);
   const env = { PATH: bin, HOME: dir, RELAY_STATE_DIR: join(dir, 'state'), LANG: 'C.UTF-8', GEMINI_API_KEY: 'fake-test-key' };
@@ -958,56 +1014,87 @@ test('an agy drift alarm names the live file, is listed by alarms, and recovered
   const listed = cli('alarms');
   assert.equal(listed.status, 0, listed.stderr);
   assert.ok(listed.stdout.includes(alarm.id), 'alarms lists the agy alarm');
-  const held = cli('recovered', '--alarm', alarm.id, '--settings', live);
+  const held = cli('recovered', '--alarm', alarm.id, '--settings', `agy=${live}`);
   assert.equal(held.status, 1, held.stderr);
   assert.match(held.stdout, /refused: .*live-agy-hooks\.json still wires Stop; the installed agy version is unknown has no liveDelivery observation/);
   writeJson(saved, unwiredStop());
   rmSync(saved);
-  assert.equal(cli('recovered', '--alarm', alarm.id, '--settings', live).status, 1, 'changing or removing the saved copy recovers nothing');
+  assert.equal(cli('recovered', '--alarm', alarm.id, '--settings', `agy=${live}`).status, 1, 'changing or removing the saved copy recovers nothing');
   writeJson(live, unwiredStop());
-  const cleared = cli('recovered', '--alarm', alarm.id, '--settings', live);
+  const cleared = cli('recovered', '--alarm', alarm.id, '--settings', `agy=${live}`);
   assert.equal(cleared.status, 0, cleared.stdout + cleared.stderr);
   assert.match(cleared.stdout, /cleared: .*no relay hook for Stop remains/);
   assert.equal((await readStore(storePath('agy', fixture.env), 'agy')).alarms.find((entry) => entry.id === alarm.id).cleared.reason, 'no relay hook for Stop remains in ' + live);
   assert.equal(existsSync(marker), false, 'the launcher on PATH never ran');
 });
 
-test('an agy alarm reads a declared file with no hooks key and no enabled group as wiring nothing, so recovered clears; a malformed agy group still cannot be read', async (t) => {
-  // Break caught (review M2): every hooks-less file sent through agyGroup, so an empty Codex hooks file or a Claude Code
-  // settings file without hooks reads as `wired: null` and the agy alarm never clears.
-  const dir = scratch(t), live = writeJson(join(dir, 'live-agy-hooks.json'), hqAgyFile());
-  const empty = writeJson(join(dir, 'codex-hooks.json'), {});
-  const settings = writeJson(join(dir, 'claude-settings.json'), { permissions: { allow: [] }, model: 'x' });
-  const malformed = writeJson(join(dir, 'malformed-agy-hooks.json'), { g: { enabled: false } });
-  assert.deepEqual(wiringOf('agy', 'Stop', [empty, settings, live]).map((entry) => entry.wired), [false, false, true]);
-  const refused = wiringOf('agy', 'Stop', [malformed])[0];
-  assert.equal(refused.wired, null, 'an agy-shaped group agyGroup refuses may wire the route');
-  assert.match(refused.error, /group g is not enabled/);
-  for (const harness of ['claude-code', 'codex']) {
-    assert.deepEqual(wiringOf(harness, 'Stop', [empty, settings, malformed, live]).map((entry) => entry.wired), [false, false, false, false], `${harness} reads as before`);
-  }
-  assert.equal(selectHarnessSettings('agy', [empty, settings, live]), live, 'a hooks-less file is never the live agy hooks file');
-  assert.equal(selectHarnessSettings('agy', [empty, settings]), null);
-
+/** One agy drift alarm on Stop, raised by a fixture attempt whose host declares `agySettings` and untyped `settings`. */
+async function agyStopAlarm(dir, { agySettings, settings = [] }) {
   const blockFile = writeJson(join(dir, 'block.json'), agyBlock({ stopGuard: 'failed' }));
-  const fixture = fixtureHost({ root: dir, behaviour: { args: ['block', blockFile] }, settings: [live, empty, settings] });
+  const fixture = fixtureHost({ root: dir, behaviour: { args: ['block', blockFile] }, settings, agySettings });
   const result = await runAttempt(fixture.host, { harness: 'agy', version: AGY_VERSION, mode: 'interactive', binary: '/usr/bin/true', by: 'manual: fixture', preflight: { ok: true } });
   assert.equal(result.outcome, 'completed');
   const alarm = fixture.notices.find((entry) => entry.kind === 'drift' && entry.check === 'liveDelivery');
-  assert.deepEqual(alarm.files, [live], 'only the live agy file is named');
   const env = { PATH: '/usr/bin:/bin', HOME: dir, RELAY_STATE_DIR: join(dir, 'state'), LANG: 'C.UTF-8', GEMINI_API_KEY: 'fake-test-key' };
-  const recovered = (...files) => spawnSync(process.execPath, [CONTRACT, 'recovered', '--alarm', alarm.id, ...files.flatMap((file) => ['--settings', file])],
+  const recovered = (...items) => spawnSync(process.execPath, [CONTRACT, 'recovered', '--alarm', alarm.id, ...items.flatMap((item) => ['--settings', item])],
     { encoding: 'utf8', env, timeout: 30000 });
-  const held = recovered(live, empty, settings);
+  return { alarm, recovered };
+}
+
+test('an untyped file is never read as agy: hooks-less files, an enabled-carrying Claude Code value or hq\'s own agy file declared untyped hold no agy alarm', async (t) => {
+  // Break caught (reviews M2, N2): an untyped file read as agy, so an empty Codex hooks file, a Claude Code settings file
+  // without hooks or one with `sandbox.enabled` reads `wired: null` (or a stray agy file wires) and the agy alarm never clears.
+  const dir = scratch(t), live = writeJson(join(dir, 'live-agy-hooks.json'), hqAgyFile());
+  const empty = writeJson(join(dir, 'codex-hooks.json'), {});
+  const claudeFile = writeJson(join(dir, 'claude-settings.json'), { permissions: { allow: [] }, model: 'x' });
+  const sandbox = writeJson(join(dir, 'claude-sandbox.json'), { sandbox: { enabled: true }, permissions: {} });
+  const stray = writeJson(join(dir, 'stray-agy-hooks.json'), hqAgyFile());
+  const untyped = [empty, claudeFile, sandbox, stray];
+  const { alarm, recovered } = await agyStopAlarm(dir, { agySettings: [live], settings: untyped });
+  assert.deepEqual(alarm.files, [live], 'only the agy= file is named');
+  const held = recovered(`agy=${live}`, ...untyped);
   assert.equal(held.status, 1, held.stderr);
   assert.match(held.stdout, /refused: .*live-agy-hooks\.json still wires Stop; /);
-  assert.doesNotMatch(held.stdout, /cannot be read/);
+  assert.doesNotMatch(held.stdout, /cannot be read|stray-agy-hooks|claude-sandbox|codex-hooks|claude-settings/);
   writeJson(live, unwiredStop());
-  const blocked = recovered(live, malformed);
-  assert.equal(blocked.status, 1, blocked.stderr);
-  assert.match(blocked.stdout, /refused: .*malformed-agy-hooks\.json cannot be read \(agy hooks file: group g is not enabled\)/);
-  rmSync(malformed); // the refusal named it, and a named file stays named: removed, it wires nothing
-  const cleared = recovered(live, empty, settings);
+  const cleared = recovered(`agy=${live}`, ...untyped);
+  assert.equal(cleared.status, 0, cleared.stdout + cleared.stderr);
+  assert.match(cleared.stdout, new RegExp(`cleared: .*no relay hook for Stop remains in ${live}$`, 'm'));
+});
+
+test('an agy= file agyGroup refuses is wired: null and holds the agy alarm (a group without enabled, disabled, two groups, not JSON); recovered clears once it reads unwired', async (t) => {
+  // Break caught (review N1): an agy= file agyGroup refuses read as wiring nothing, so recovered clears an agy alarm
+  // while a relay line may remain.
+  const dir = scratch(t), live = writeJson(join(dir, 'live-agy-hooks.json'), hqAgyFile());
+  const group = hqAgyFile().hq, noEnabled = { ...group };
+  delete noEnabled.enabled;
+  const refused = {
+    'group g is not enabled': { g: noEnabled },
+    'group hq is not enabled': { hq: { ...group, enabled: false } },
+    'expected exactly one group, found 2': { a: { enabled: true }, b: group },
+    // A Claude Code settings file declared agy= is read as agy too, strictly: its `hooks` key is no enabled group.
+    'group hooks is not enabled': { hooks: { Stop: [{ hooks: [{ type: 'command', command: relayHook('Stop') }] }] } },
+  };
+  for (const [error, value] of Object.entries(refused)) {
+    const entry = wiringOf('agy', 'Stop', [writeJson(join(dir, 'probe.json'), value)])[0];
+    assert.equal(entry.wired, null, error);
+    assert.match(entry.error, new RegExp(error), error);
+  }
+  writeFileSync(join(dir, 'probe.json'), 'not json');
+  assert.equal(wiringOf('agy', 'Stop', [join(dir, 'probe.json')])[0].wired, null, 'not JSON');
+
+  const { alarm, recovered } = await agyStopAlarm(dir, { agySettings: [live] });
+  assert.deepEqual(alarm.files, [live]);
+  for (const [error, value] of Object.entries(refused)) {
+    writeJson(live, value);
+    const held = recovered(`agy=${live}`);
+    assert.equal(held.status, 1, held.stderr);
+    assert.match(held.stdout, new RegExp(`refused: .*live-agy-hooks\\.json cannot be read \\(agy hooks file: ${error}\\)`), error);
+  }
+  writeFileSync(live, '{ not json');
+  assert.equal(recovered(`agy=${live}`).status, 1, 'a malformed agy= file holds the alarm');
+  writeJson(live, unwiredStop());
+  const cleared = recovered(`agy=${live}`);
   assert.equal(cleared.status, 0, cleared.stdout + cleared.stderr);
   assert.match(cleared.stdout, /cleared: .*no relay hook for Stop remains/);
 });
