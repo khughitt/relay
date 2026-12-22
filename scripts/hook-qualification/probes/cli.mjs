@@ -19,11 +19,11 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
-import { delimiter, dirname, join, resolve } from 'node:path';
+import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { STUB, codexExecTurns, delay, ownedProcesses, printTurns, privateTmux } from '../live.mjs';
 import { bindingsOf } from '../hook-settings.mjs';
-import { loadRun, judgeRun } from './verdict.mjs';
+import { loadRun, judgeRun, programIndex } from './verdict.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SUB = join(HERE, 'subscriber.mjs');
@@ -210,13 +210,14 @@ export function scanProcesses(match, { proc = '/proc', self = process.pid, paren
  * @param {string[]} argv @param {{root: string, programs: string[]}} run
  */
 export function ownedByRun(argv, { root, programs }) {
-  const at = programs.includes(argv[0]) ? 0 : /(?:^|\/)(?:node|sh)$/.test(argv[0] ?? '') && programs.includes(argv[1]) ? 1 : -1;
+  const at = programIndex(argv, programs);
   return at >= 0 && argv.slice(at + 1).some((arg) => arg === root || arg.startsWith(`${root}/`));
 }
 
 /**
  * Watches the run's probe subscribers (lifetimes) and, when killAfterMs is set, sends SIGTERM to every
- * relay hook process of the run once it has lived that long. Both stop with stop().
+ * relay hook process of the run once it has lived that long, recording each kill's argv so the verdict credits
+ * only a kill whose command runs relay itself (never a capture shim around it). Both stop with stop().
  * @param {{subsDir: string, subscribersPath: string, relayBin: string, killAfterMs?: number|null}} options
  */
 function watchProcesses({ subsDir, subscribersPath, relayBin, killAfterMs = null }) {
@@ -224,7 +225,7 @@ function watchProcesses({ subsDir, subscribersPath, relayBin, killAfterMs = null
   const lifetimes = new Map();
   /** @type {Map<number, number>} */
   const hooks = new Map();
-  /** @type {{at: number, pid: number, event: string}[]} */
+  /** @type {{at: number, pid: number, event: string, argv: string[]}[]} */
   const kills = [];
   let running = true;
   const loop = (async () => {
@@ -238,7 +239,7 @@ function watchProcesses({ subsDir, subscribersPath, relayBin, killAfterMs = null
         for (const { pid, argv } of scanProcesses((argv) => argv.includes(relayBin) && argv.includes('hook') && argv.includes(subscribersPath))) {
           if (!hooks.has(pid)) hooks.set(pid, now);
           if (now - /** @type {number} */ (hooks.get(pid)) >= killAfterMs && !kills.some((kill) => kill.pid === pid)) {
-            try { process.kill(pid, 'SIGTERM'); kills.push({ at: now, pid, event: /** @type {string} */ (argv.at(-1)) }); } catch {}
+            try { process.kill(pid, 'SIGTERM'); kills.push({ at: now, pid, event: /** @type {string} */ (argv.at(-1)), argv }); } catch {}
           }
         }
       }
@@ -248,6 +249,40 @@ function watchProcesses({ subsDir, subscribersPath, relayBin, killAfterMs = null
   return {
     async stop() { running = false; await loop; return { lifetimes: [...lifetimes.values()], kills }; },
   };
+}
+
+/**
+ * The relay state directory the run's hooks used: RELAY_STATE_DIR in the environment the harness module built for
+ * the session. Reap, the registry snapshot and probe.json (and so the verdict's child-record scan) all read this
+ * one, never a fixed <run>/state.
+ * @param {{env?: Record<string, string>}} session @returns {string}
+ */
+export function hookStateDir(session) {
+  const dir = session.env?.RELAY_STATE_DIR;
+  if (typeof dir !== 'string' || !isAbsolute(dir)) fail(`the harness session set no absolute RELAY_STATE_DIR (got ${JSON.stringify(dir)})`);
+  return dir;
+}
+
+/**
+ * The registry as the run left it, copied from the hooks' state to <run>/registry.json before reap removes rows
+ * whose process has gone.
+ * @param {{stateDir: string, root: string, log: (message: string) => void}} options
+ */
+export function snapshotRegistry({ stateDir, root, log }) {
+  try { copyFileSync(join(stateDir, 'agents.json'), join(root, 'registry.json')); } catch (error) { log(`no registry snapshot: ${error instanceof Error ? error.message : error}`); }
+}
+
+/**
+ * Runs `relay reap` on the hooks' state with an empty cleanup file and records its status and output in
+ * <run>/reap.json.
+ * @param {{node: string, relayBin: string, root: string, cfgDir: string, stateDir: string}} options
+ */
+export function reapRelay({ node, relayBin, root, cfgDir, stateDir }) {
+  const cleanupFile = join(cfgDir, 'reap.json');
+  writeFileSync(cleanupFile, '{"schema":3,"searchPath":[],"subscribers":[]}\n', { mode: 0o600 });
+  const reap = spawnSync(node, [relayBin, 'reap', '--outer-ms', '10000', '--subscribers', cleanupFile], { encoding: 'utf8', timeout: 15000,
+    env: { PATH: [dirname(node), '/usr/bin', '/bin'].join(delimiter), HOME: join(root, 'home'), RELAY_STATE_DIR: stateDir } });
+  writeFileSync(join(root, 'reap.json'), `${JSON.stringify({ status: reap.status, stdout: reap.stdout, stderr: reap.stderr }, null, 2)}\n`, { mode: 0o600 });
 }
 
 /** @param {string} checkout */
@@ -319,10 +354,13 @@ export async function runProbe({ harness, probe, output, mode = 'interactive', r
   const watcher = watchProcesses({ subsDir: dirs.subs, subscribersPath, relayBin, killAfterMs: definition.killAfterMs ?? null });
   /** @type {any} */
   let session = null, terminal = null, failure = null;
+  /** @type {string|null} */
+  let stateDir = null;
   try {
     session = await module.prepare({ ...ctx, harnessBin, hostEnv, harnessExec, settings, owner, log, definition });
+    stateDir = hookStateDir(session);
     writeFileSync(join(root, 'probe.json'), `${JSON.stringify({ schema: 1, harness, probe, marker, version: session.version, ...(session.record ?? {}), sessionMode: mode,
-      platform: process.platform, relay: { checkout, ...identity }, tool, node: { path: node, version: spawnSync(node, ['--version'], { encoding: 'utf8' }).stdout.trim() },
+      platform: process.platform, relay: { checkout, bin: relayBin, ...identity }, stateDir, tool, node: { path: node, version: spawnSync(node, ['--version'], { encoding: 'utf8' }).stdout.trim() },
       network: 'loopback-only', started: new Date().toISOString(), expect: expected }, null, 2)}\n`, { mode: 0o600 });
     log(`probe ${harness} ${probe} ${mode} marker ${marker} version ${session.version} relay ${identity.commit}${identity.dirty ? ' (dirty)' : ''}`);
     if (print) {
@@ -346,18 +384,14 @@ export async function runProbe({ harness, probe, output, mode = 'interactive', r
     writeFileSync(join(root, 'lifetimes.json'), `${JSON.stringify(lifetimes, null, 2)}\n`, { mode: 0o600 });
     writeFileSync(join(root, 'kills.json'), `${JSON.stringify(kills, null, 2)}\n`, { mode: 0o600 });
     // The registry row as the run left it, before reap removes rows whose process has gone.
-    if (expected.registry) {
-      try { copyFileSync(join(dirs.state, 'agents.json'), join(root, 'registry.json')); } catch (error) { log(`no registry snapshot: ${error instanceof Error ? error.message : error}`); }
-    }
+    if (expected.registry && stateDir !== null) snapshotRegistry({ stateDir, root, log });
     const programs = runPrograms({ dirs, relayBin, capture });
     const survivors = scanProcesses((argv) => ownedByRun(argv, { root, programs })).map(({ pid, argv }) => ({ pid, argv: argv.slice(0, 6) }));
     writeFileSync(join(root, 'survivors.json'), `${JSON.stringify(survivors, null, 2)}\n`, { mode: 0o600 });
-    // Reap while any survivor still runs, so relay's own recovery reports it; only then end the run's leftovers.
-    const cleanupFile = join(dirs.cfg, 'reap.json');
-    writeFileSync(cleanupFile, '{"schema":3,"searchPath":[],"subscribers":[]}\n', { mode: 0o600 });
-    const reap = spawnSync(node, [relayBin, 'reap', '--outer-ms', '10000', '--subscribers', cleanupFile], { encoding: 'utf8', timeout: 15000,
-      env: { PATH: [dirname(node), '/usr/bin', '/bin'].join(delimiter), HOME: join(root, 'home'), RELAY_STATE_DIR: dirs.state } });
-    writeFileSync(join(root, 'reap.json'), `${JSON.stringify({ status: reap.status, stdout: reap.stdout, stderr: reap.stderr }, null, 2)}\n`, { mode: 0o600 });
+    // Reap while any survivor still runs, so relay's own recovery reports it; only then end the run's leftovers. With
+    // no session state directory no hook ran, so there is nothing to reap (the run has already failed).
+    if (stateDir !== null) reapRelay({ node, relayBin, root, cfgDir: dirs.cfg, stateDir });
+    else log('no harness session state directory: relay reap not run');
     // Rescan before signalling, and end only processes that still run the same argv: a recorded pid may
     // have exited and been reused while reap ran.
     const same = new Map(survivors.map(({ pid, argv }) => [pid, JSON.stringify(argv)]));

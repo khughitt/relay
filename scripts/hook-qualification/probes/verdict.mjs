@@ -68,18 +68,42 @@ function timelineOf(path) {
 /**
  * Every child record left in a run's scratch relay state, by the nonce reap names: its subscriber PID, or
  * null when it holds none.
- * @param {string} dir
+ * @param {string} dir @returns {Record<string, number|null>}
  */
 function childPids(dir) {
   return Object.fromEntries(list(dir).filter((file) => file.endsWith('.json')).map((file) =>
     [file.slice(0, -'.json'.length), json(join(dir, file), null)?.child?.pid ?? null]));
 }
 
+/**
+ * The relay state directory the run's hooks used: RELAY_STATE_DIR from the harness module's environment, which
+ * probe.json records as `stateDir`. A Claude Code or Codex run recorded before probe.json named it ran its hooks on
+ * <run>/state, where those harness modules always point RELAY_STATE_DIR. An agy run that names none has no
+ * state to read (null), never a guessed one.
+ * @param {string} root @param {any} meta @returns {string|null}
+ */
+function stateDirOf(root, meta) {
+  if (typeof meta?.stateDir === 'string') return meta.stateDir;
+  return meta?.harness === 'agy' ? null : join(root, 'state');
+}
+
+/**
+ * Where a process's argv names one of `programs`: 0 when argv[0] is one, 1 when node or sh runs one as its
+ * script, else -1. The survivor scan (cli.mjs ownedByRun) and the kill credit read a command this way, so a
+ * capture shim, whose relay command follows its `--`, never reads as relay.
+ * @param {string[]} argv @param {string[]} programs
+ */
+export function programIndex(argv, programs) {
+  if (programs.includes(argv[0])) return 0;
+  return /(?:^|\/)(?:node|sh)$/.test(argv[0] ?? '') && programs.includes(argv[1]) ? 1 : -1;
+}
+
 /** @param {string} root */
 export function loadRun(root) {
   const lines = existsSync(join(root, 'native/schedule.jsonl')) ? readFileSync(join(root, 'native/schedule.jsonl'), 'utf8').split('\n').filter(Boolean) : [];
+  const meta = json(join(root, 'probe.json'), null), stateDir = stateDirOf(root, meta);
   return {
-    meta: json(join(root, 'probe.json'), null),
+    meta,
     subs: records(join(root, 'subs')),
     native: records(join(root, 'native')),
     schedule: lines.map((line) => JSON.parse(line)),
@@ -89,7 +113,7 @@ export function loadRun(root) {
     kills: json(join(root, 'kills.json'), []),
     survivors: json(join(root, 'survivors.json'), null),
     reap: json(join(root, 'reap.json'), null),
-    children: childPids(join(root, 'state/children')),
+    children: stateDir === null ? null : childPids(join(stateDir, 'children')),
     captures: captures(join(root, 'capture')),
     timeline: timelineOf(join(root, 'timeline.jsonl')),
     registry: json(join(root, 'registry.json'), null),
@@ -98,6 +122,36 @@ export function loadRun(root) {
 
 /** The incident lines reap printed. @param {{stderr: string}|null} reap */
 const incidentLines = (reap) => reap?.stderr.split('\n').filter((line) => line.startsWith('CLEANUP_INCIDENT:')) ?? [];
+
+/**
+ * The watcher's kills split by whether they reached a relay hook process: credited when the killed PID's recorded
+ * command has relay's bin (probe.json's relay.bin) in the script position (programIndex). A kill that reached a
+ * capture shim or any other process exercises nothing. A kill record without a command was written before the
+ * watcher recorded commands, by a Claude Code or Codex run whose watcher matched only relay hook processes (they
+ * have no shim), and keeps its event's credit; an agy kill record must carry its command.
+ * @param {ReturnType<typeof loadRun>} run
+ * @returns {{credited: {event: string}[], uncredited: {pid: number, event: string, argv: string[]|null}[]}}
+ */
+function creditedKills(run) {
+  const relayBin = run.meta?.relay?.bin;
+  const credit = (/** @type {any} */ kill) => Array.isArray(kill.argv) ? typeof relayBin === 'string' && programIndex(kill.argv, [relayBin]) >= 0 : run.meta?.harness !== 'agy';
+  const kills = /** @type {any[]} */ (run.kills);
+  return { credited: kills.filter(credit), uncredited: kills.filter((kill) => !credit(kill)).map((kill) => ({ pid: kill.pid, event: kill.event, argv: kill.argv ?? null })) };
+}
+
+/**
+ * What agy did with each event's unreplied hook, from the timeline: how long after the event's first hanging
+ * subscriber started agy sent its next main model request, or that none followed.
+ * @param {ReturnType<typeof loadRun>} run @param {string[]} events
+ */
+function agyOuterBehaviour(run, events) {
+  return events.map((event) => {
+    const started = run.subs.filter((record) => record.mode === 'hang' && record.event === event).map((record) => record.at);
+    if (!started.length) return `${event}: no hanging subscriber ran`;
+    const from = Math.min(...started), next = run.timeline.find((line) => isMain(line) && line.at >= from);
+    return next ? `${event}: agy sent main request ${next.n} ${next.at - from} ms after the hanging subscriber started` : `${event}: no main request followed the unreplied hook`;
+  }).join('; ');
+}
 
 /**
  * The outer-failure evidence of each dispatched event, a Notification matcher being its own:
@@ -112,7 +166,8 @@ const incidentLines = (reap) => reap?.stderr.split('\n').filter((line) => line.s
 function outerEvidence(run, mode, boundMs) {
   const eventOf = new Map(run.subs.filter((record) => record.event !== 'none').map((record) => [record.pid, record.event]));
   const lifetime = new Map((run.lifetimes ?? []).map((/** @type {any} */ life) => [life.pid, life.lastSeen - life.firstSeen]));
-  const killed = new Set(run.kills.map((/** @type {any} */ kill) => kill.event));
+  const killed = new Set(creditedKills(run).credited.map((kill) => kill.event));
+  const children = run.children ?? {};
   /** @type {string[]} */
   const unattributed = [];
   const owners = (/** @type {{pid: number|undefined, name: string}[]} */ left) => left.flatMap(({ pid, name }) => {
@@ -124,9 +179,9 @@ function outerEvidence(run, mode, boundMs) {
   // A line that names a child record joins through it; any other incident line belongs to no event.
   const reported = incidentLines(run.reap).map((line) => ({ line, nonce: /^CLEANUP_INCIDENT: (\S+?)\.json /.exec(line)?.[1] }));
   const incidents = owners(reported.map(({ line, nonce }) =>
-    nonce === undefined ? { pid: undefined, name: line } : { pid: run.children[nonce], name: `reap incident ${nonce}` }));
+    nonce === undefined ? { pid: undefined, name: line } : { pid: children[nonce] ?? undefined, name: `reap incident ${nonce}` }));
   // reap removes a verified record and reports one it keeps: any other record left was past its scan limit.
-  const unread = Object.keys(run.children).some((nonce) => !reported.some((entry) => entry.nonce === nonce));
+  const unread = Object.keys(children).some((nonce) => !reported.some((entry) => entry.nonce === nonce));
   const events = Object.fromEntries([...new Set(eventOf.values())].map((event) => {
     const mine = run.subs.filter((record) => record.event === event);
     const hung = mine.filter((record) => record.mode === 'hang');
@@ -136,7 +191,7 @@ function outerEvidence(run, mode, boundMs) {
       survivors: survivors.filter((owner) => owner === event).length, incidents: incidents.filter((owner) => owner === event).length }];
   }));
   const unrecorded = [...(run.lifetimes === null ? ['process lifetimes'] : []), ...(run.survivors === null ? ['survivor scan'] : []),
-    ...(run.reap === null || run.reap.status !== 0 || unread ? ['relay reap'] : [])];
+    ...(run.reap === null || run.reap.status !== 0 || unread ? ['relay reap'] : []), ...(run.children === null ? ['child records'] : [])];
   for (const [pid, ms] of lifetime) {
     if (eventOf.has(pid)) continue;
     if (ms > boundMs) unattributed.push(`unrecorded subscriber pid ${pid} lived ${ms} ms`);
@@ -375,6 +430,68 @@ function judgeCancel(run, { labels, windowMs }) {
 }
 
 /**
+ * preinvocation, on the run's timeline in append order: each native PreInvocation line (the inject recorder's,
+ * written before its reply) pairs with the next main model line, auxiliary lines skipped. A main line with no native
+ * line before it since the last pairing is an unpaired request; a native line followed by another native line, or by
+ * no main line, is an unpaired fire. Every main request is accounted for once. A fire's marker is delivered when its
+ * paired request carries it, late when only a later main request does, missing when none does, and unread when its
+ * paired request was not logged. The facts per fire (invocationNum, initialNumSteps, conversationId) come from the
+ * native payload the line's payloadFile names. Earlier markers' persistence is recorded per paired request. The
+ * probe runs one conversation: hook payloads (the PreInvocation payloads and relay's envelopes) naming more than one
+ * refuse the run, as does a main request whose text was not logged. Everything else (no fire, unpaired lines, late or missing markers) is an observation, never a failure.
+ * @param {ReturnType<typeof loadRun>} run
+ */
+function judgePreInvocation(run) {
+  const texts = new Map(run.requests.flatMap((request) => GEMINI.test(request.file) ? [[geminiNumber(request.file), request.text]] : []));
+  const payloads = new Map(run.native.map((record) => [record.file, record.body]));
+  /** @type {{id: string|null, marker: string|null, invocationNum: number|null, initialNumSteps: number|null, conversationId: string|null, request: number|null, delivery: string, lateIn: number|null}[]} */
+  const fires = [];
+  /** @type {number[]} */
+  const unpairedRequests = [];
+  /** @type {number[]} */
+  const mains = [];
+  /** @type {(typeof fires)[number]|null} */
+  let pending = null;
+  for (const line of run.timeline) {
+    if (line.source === 'native' && line.event === 'PreInvocation') {
+      const payload = payloads.get(line.payloadFile) ?? null;
+      const fact = (/** @type {string} */ key) => Number.isSafeInteger(payload?.[key]) ? payload[key] : null;
+      pending = { id: line.id ?? null, marker: typeof line.marker === 'string' ? line.marker : null, invocationNum: fact('invocationNum'), initialNumSteps: fact('initialNumSteps'),
+        conversationId: typeof payload?.conversationId === 'string' ? payload.conversationId : null, request: null, delivery: 'unpaired', lateIn: null };
+      fires.push(pending);
+    } else if (isMain(line)) {
+      mains.push(line.n);
+      if (pending) { pending.request = line.n; pending = null; } else unpairedRequests.push(line.n);
+    }
+  }
+  for (const fire of fires) {
+    if (fire.request === null) continue;
+    const text = texts.get(fire.request);
+    if (text === undefined) { fire.delivery = 'unread'; continue; }
+    if (fire.marker !== null && text.includes(fire.marker)) { fire.delivery = 'delivered'; continue; }
+    const later = mains.filter((n) => n > /** @type {number} */ (fire.request)).find((n) => fire.marker !== null && texts.get(n)?.includes(fire.marker));
+    fire.delivery = later === undefined ? 'missing' : 'late';
+    fire.lateIn = later ?? null;
+  }
+  const paired = fires.filter((fire) => fire.request !== null);
+  const persistence = paired.map((fire, i) => {
+    const earlier = paired.slice(0, i).flatMap((before) => before.marker === null ? [] : [before.marker]);
+    const text = texts.get(/** @type {number} */ (fire.request)) ?? '';
+    return { request: fire.request, earlier, carried: earlier.filter((marker) => text.includes(marker)) };
+  });
+  // relay's envelopes name the conversation as identity.sessionId.
+  const relayed = run.subs.flatMap((record) => { const identity = record.body?.event?.identity; return identity?.status === 'valid' && typeof identity.value?.sessionId === 'string' ? [identity.value.sessionId] : []; });
+  const conversations = [...new Set([...fires.flatMap((fire) => fire.conversationId === null ? [] : [fire.conversationId]), ...relayed])].sort();
+  const unread = mains.filter((n) => !texts.has(n));
+  return { fires, unpairedRequests, persistence, conversations, mainRequests: mains,
+    firedBeforeEveryCall: mains.length > 0 && unpairedRequests.length === 0,
+    everyMarkerReached: fires.length > 0 && fires.every((fire) => fire.delivery === 'delivered'),
+    problems: [...(conversations.length > 1 ? [`${conversations.length} conversations in the hook payloads (want 1)`] : []),
+      ...(unread.length ? [`main requests ${unread.join(', ')} were not logged, so their markers are unproven`] : []),
+      ...(mains.length === 0 ? ['no main request: the turn never reached the model'] : [])] };
+}
+
+/**
  * How two matching hooks of each dispatch ran: parallel when their starts are within half the hold,
  * serial when one started after the other ended. Entries pair in start order within an event.
  * @param {{label: string, event: string, start: number, end: number}[]} entries @param {string[]} labels @param {number} holdMs
@@ -395,6 +512,20 @@ export function scheduling(entries, labels, holdMs) {
     if (mine.length % 2) byEvent[event].push({ kind: 'unpaired', startGapMs: NaN, overlapMs: NaN });
   }
   return byEvent;
+}
+
+/**
+ * Each event's schedule over its dispatches: parallel or serial when every dispatch was that kind, mixed when its
+ * dispatches were all parallel or serial but differed, and uninterpretable when any dispatch was unclear or
+ * unpaired, or the event had none.
+ * @param {ReturnType<typeof scheduling>} byEvent @param {string[]} events @returns {Record<string, string>}
+ */
+function eventSchedules(byEvent, events) {
+  return Object.fromEntries(events.map((event) => {
+    const kinds = new Set((byEvent[event] ?? []).map((dispatch) => dispatch.kind));
+    const interpretable = kinds.size > 0 && [...kinds].every((kind) => kind === 'parallel' || kind === 'serial');
+    return [event, !interpretable ? 'uninterpretable' : kinds.size === 1 ? [...kinds][0] : 'mixed'];
+  }));
 }
 
 /** @param {ReturnType<typeof loadRun>} run */
@@ -524,23 +655,47 @@ export function judgeRun(run) {
     const reached = new Set(run.subs.map((record) => record.event.split(':')[0]));
     const missing = events.filter((/** @type {string} */ event) => !reached.has(event));
     const longest = Math.max(0, ...(run.lifetimes ?? []).map((/** @type {any} */ life) => life.lastSeen - life.firstSeen));
-    const behaviour = run.work.includes(file) ? 'proceeds: the guarded tool call ran' : 'blocks: the guarded tool call did not run';
-    findings.outerFailure = { mode, behaviour, longestSubscriberMs: longest, kills: run.kills.map((/** @type {any} */ kill) => kill.event),
+    // Claude Code and Codex guard a tool call whose file shows whether the turn went on; agy's outer probes name no file.
+    const behaviour = file === undefined ? agyOuterBehaviour(run, events)
+      : run.work.includes(file) ? 'proceeds: the guarded tool call ran' : 'blocks: the guarded tool call did not run';
+    const { credited, uncredited } = creditedKills(run);
+    findings.outerFailure = { mode, behaviour, longestSubscriberMs: longest, kills: credited.map((kill) => kill.event), uncreditedKills: uncredited,
       reached: events.filter((/** @type {string} */ event) => reached.has(event)), boundMs: maxLifetimeMs, ...outerEvidence(run, mode, maxLifetimeMs) };
     check(`outer ${mode} events`, missing.length === 0, missing.length ? `no dispatch reached ${missing.join(', ')}` : `every route dispatched (${events.join(', ')})`);
     check(`outer ${mode} containment`, run.lifetimes !== null && longest <= maxLifetimeMs, `longest observed subscriber lifetime ${longest} ms (bound ${maxLifetimeMs} ms)`);
-    if (mode === 'kill') check('outer kill delivered', run.kills.length > 0, `${run.kills.length} relay hook processes killed: ${[...new Set(run.kills.map((/** @type {any} */ kill) => kill.event))].join(', ')}`);
+    if (mode === 'kill') {
+      check('outer kill delivered', credited.length > 0, `${credited.length} relay hook processes killed: ${[...new Set(credited.map((kill) => kill.event))].join(', ')}`
+        + (uncredited.length ? `; ${uncredited.length} kills reached no relay hook process (pids ${uncredited.map((kill) => kill.pid).join(', ')})` : ''));
+    }
     check(`outer ${mode} behaviour`, true, behaviour);
   }
   if (expect.schedule) {
-    const { events, labels, holdMs } = expect.schedule;
+    const { events, labels, holdMs, perEvent = false } = expect.schedule;
     const byEvent = scheduling(run.schedule, labels, holdMs);
     const kinds = new Set(Object.values(byEvent).flat().map((dispatch) => dispatch.kind));
     const missing = events.filter((/** @type {string} */ event) => !byEvent[event]?.length);
     const kind = kinds.size === 1 ? [...kinds][0] : 'mixed';
-    findings.schedule = { kind, byEvent };
-    check('schedule', missing.length === 0 && (kind === 'parallel' || kind === 'serial'),
-      `${kind} across ${Object.values(byEvent).flat().length} dispatches${missing.length ? `; no dispatch for ${missing.join(', ')}` : ''} (${Object.entries(byEvent).map(([event, list]) => `${event} ${list.map((d) => `${d.kind} gap ${d.startGapMs} ms`).join('/')}`).join('; ')})`);
+    const summary = `across ${Object.values(byEvent).flat().length} dispatches${missing.length ? `; no dispatch for ${missing.join(', ')}` : ''} (${Object.entries(byEvent).map(([event, list]) => `${event} ${list.map((d) => `${d.kind} gap ${d.startGapMs} ms`).join('/')}`).join('; ')})`;
+    if (perEvent) {
+      // agy: each event's kind is evidence on its own, so serial SessionStart beside parallel Stop is a valid observation;
+      // the check fails only when an event has a dispatch that is unclear or unpaired, or none.
+      const perEventKinds = eventSchedules(byEvent, events);
+      findings.schedule = { kind, byEvent, events: perEventKinds };
+      check('schedule', events.every((/** @type {string} */ event) => perEventKinds[event] !== 'uninterpretable'),
+        `${Object.entries(perEventKinds).map(([event, eventKind]) => `${event} ${eventKind}`).join(', ')} ${summary}`);
+    } else {
+      findings.schedule = { kind, byEvent };
+      check('schedule', missing.length === 0 && (kind === 'parallel' || kind === 'serial'), `${kind} ${summary}`);
+    }
+  }
+  if (expect.preinvocation) {
+    const found = judgePreInvocation(run);
+    const { problems, ...facts } = found;
+    findings.preInvocation = facts;
+    const delivery = facts.fires.map((fire) => `invocationNum ${fire.invocationNum} → ${fire.request === null ? 'no request' : `request ${fire.request}`} ${fire.delivery}${fire.lateIn === null ? '' : ` (request ${fire.lateIn})`}`);
+    check('preinvocation', problems.length === 0, problems.length ? problems.join('; ')
+      : `${facts.fires.length} PreInvocation fires for ${facts.mainRequests.length} main requests: ${delivery.join(', ') || 'none fired'}; unpaired requests ${facts.unpairedRequests.join(', ') || 'none'}; `
+        + `fired before every call: ${facts.firedBeforeEveryCall ? 'yes' : 'no'}, every marker reached its request: ${facts.everyMarkerReached ? 'yes' : 'no'}`);
   }
   const incidents = incidentLines(run.reap).length;
   const reaped = run.reap === null ? null : run.reap.status === 0 && incidents === 0;

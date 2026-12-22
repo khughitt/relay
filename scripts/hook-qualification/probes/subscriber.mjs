@@ -11,14 +11,20 @@
 //     decision is appended to TIMELINE as { source: 'guard', policy, decision, id, reason, executionNum,
 //     fullyIdle, conversationId, at } before the reply, and its record carries the decision as `stopguard`.
 //     The mode is one word, so verdict.mjs's records() parses the record name.
-//   native hook:       subscriber.mjs LOGDIR native LABEL | sleep LABEL SECONDS
+//   native hook:       subscriber.mjs LOGDIR native LABEL | sleep LABEL SECONDS | inject LABEL TIMELINE
 //     native records the harness's own payload; sleep also holds the hook SECONDS and logs its start and
 //     end (epoch milliseconds) to LOGDIR/schedule.jsonl, so two matching hooks show parallel or serial.
+//     inject is agy's PreInvocation recorder: each call draws a fresh 8-byte hex ID and the marker
+//     RELAY-PROBE-MARKER-LABEL-<ID>, records the payload with { inject: { label, id, marker } }, appends
+//     { source: 'native', event, id, marker, payloadFile, at } to TIMELINE, and only then replies with agy's
+//     injection shape, { injectSteps: [{ systemMessage: { systemMessage } }] } (as agy 1.5.13 took it, hq-d1dd06),
+//     carrying the marker. The append comes first, so timeline order says which model request followed it.
+//     The mode is one word, so verdict.mjs's records() parses the record name.
 //     The native event name is the payload's hook_event_name (Claude Code, Codex) or hookEventName (agy).
 // Every invocation records its input under LOGDIR as <ms>-<pid>-<mode>-<kind>-<event>.json.
 import { randomBytes } from 'node:crypto';
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 
 /** The agy Stop guard's policies: whether a Stop at this executionNum and fullyIdle is denied. */
 const STOP_POLICIES = Object.freeze({
@@ -54,7 +60,7 @@ process.stdin.on('end', () => {
   /** @type {any} */
   let parsed = {};
   try { parsed = JSON.parse(input); } catch {}
-  const native = mode === 'native' || mode === 'sleep';
+  const native = mode === 'native' || mode === 'sleep' || mode === 'inject';
   const kind = native ? args[0] : parsed.event?.kind ?? 'none';
   const event = native ? parsed.hook_event_name ?? parsed.hookEventName ?? 'none' : parsed.event?.nativeEvent ?? 'none';
   mkdirSync(logDir, { recursive: true, mode: 0o700 });
@@ -71,6 +77,20 @@ process.stdin.on('end', () => {
     writeFileSync(record, JSON.stringify({ ...parsed, stopguard: { policy: line.policy, decision: line.decision, id: line.id, reason: line.reason } }), { mode: 0o600 });
     appendFileSync(timeline, `${JSON.stringify({ ...line, at: Date.now() })}\n`, { mode: 0o600 });
     process.stdout.write(JSON.stringify(line.decision === 'deny' ? { decision: 'deny', reason: line.reason } : { decision: 'allow' }));
+    return;
+  }
+  if (mode === 'inject') {
+    const [label, timeline] = args;
+    if (!timeline) {
+      writeFileSync(record, input || '{}', { mode: 0o600 });
+      process.stderr.write('probe subscriber: inject needs a LABEL and a TIMELINE path\n');
+      process.exitCode = 2;
+      return;
+    }
+    const id = randomBytes(8).toString('hex'), marker = `RELAY-PROBE-MARKER-${label}-${id}`;
+    writeFileSync(record, JSON.stringify({ ...parsed, inject: { label, id, marker } }), { mode: 0o600 });
+    appendFileSync(timeline, `${JSON.stringify({ source: 'native', event, id, marker, payloadFile: basename(record), at: Date.now() })}\n`, { mode: 0o600 });
+    process.stdout.write(JSON.stringify({ injectSteps: [{ systemMessage: { systemMessage: `PreInvocation probe marker ${marker}` } }] }));
     return;
   }
   writeFileSync(record, input || '{}', { mode: 0o600 });

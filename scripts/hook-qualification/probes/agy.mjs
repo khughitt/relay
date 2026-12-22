@@ -75,6 +75,8 @@ const captured = (ctx, event) => () => existsSync(join(ctx.root, 'capture')) && 
 const slept = (ctx, count) => () => existsSync(join(ctx.dirs.native, 'schedule.jsonl'))
   && readFileSync(join(ctx.dirs.native, 'schedule.jsonl'), 'utf8').split('\n').filter(Boolean).length >= count;
 
+/** The native PreInvocation recorder: a fresh marker per call, on the run's timeline before its reply. @param {any} ctx */
+const injector = (ctx) => [ctx.node, ctx.sub, ctx.dirs.native, 'inject', 'pre', ctx.timeline].map(shellQuote).join(' ');
 /** The native Stop recorder: it records agy's payload and replies with empty stdout. @param {any} ctx */
 const nativeStop = (ctx) => [ctx.node, ctx.sub, ctx.dirs.native, 'native', 'Stop'].map(shellQuote).join(' ');
 /** The run's timeline lines; a line that does not parse is kept as unreadable. @param {string} path @returns {any[]} */
@@ -134,7 +136,13 @@ async function exit(ctx) { await ctx.terminal.submit(TUI.quit); }
 /** A stand-in program that answers main requests with `main` and auxiliary ones with a title. @param {string} main */
 const answer = (main) => () => (/** @type {{main: boolean}} */ request) => ({ text: request.main ? main : 'probe title' });
 
-/** @param {string} mode @returns {any} */
+/**
+ * outer-timeout and outer-kill: a subscriber hanging past its timeoutMs on SessionStart and Stop, with the relay
+ * entries' handler timeout lowered to 3 s (timeout) or the watcher sending SIGTERM to each relay hook process once it
+ * is 1 s old (kill). Neither wraps relay in the capture shim, so agy's timeout and the watcher's signal reach relay
+ * itself. agy guards no tool call here, so the verdict reads what agy did from the timeline (no `file`).
+ * @param {string} mode @returns {any}
+ */
 const outer = (mode) => ({
   harnessTimeoutSeconds: mode === 'timeout' ? 3 : undefined,
   killAfterMs: mode === 'kill' ? 1000 : undefined,
@@ -143,7 +151,7 @@ const outer = (mode) => ({
     { name: 'hang-guard-stop', role: 'guard', kinds: ['turn-end'], mode: ['hang', '30'], timeoutMs: 15000 },
   ],
   script: answer('outer turn done'),
-  expect: (/** @type {any} */ ctx) => ({ outer: { mode, file: `outer-${ctx.marker}.txt`, maxLifetimeMs: mode === 'timeout' ? 5000 : 3000, events: ['SessionStart', 'Stop'] } }),
+  expect: () => ({ outer: { mode, maxLifetimeMs: mode === 'timeout' ? 5000 : 3000, events: ['SessionStart', 'Stop'] } }),
   async flow(/** @type {any} */ ctx) {
     await ready(ctx);
     await ctx.terminal.submit(`probe outer ${ctx.marker}: reply`);
@@ -269,11 +277,29 @@ export const PROBES = {
     subscribers: () => [],
     natives: (/** @type {any} */ ctx) => Object.fromEntries(Object.keys(KINDS).map((event) => [event, ['a', 'b'].map((label) => ({ command: sleeper(ctx, label, 2) }))])),
     script: answer('schedule turn done'),
-    expect: () => ({ schedule: { events: Object.keys(KINDS), labels: ['a', 'b'], holdMs: 2000 } }),
+    // Each event's kind is its own evidence: a mixed schedule (serial SessionStart, parallel Stop) is a valid result.
+    expect: () => ({ schedule: { events: Object.keys(KINDS), labels: ['a', 'b'], holdMs: 2000, perEvent: true } }),
     async flow(/** @type {any} */ ctx) {
       await ready(ctx);
       await ctx.terminal.submit(`probe schedule ${ctx.marker}: reply`);
       await ctx.terminal.waitFor('both events slept', slept(ctx, 4), 120000);
+      await exit(ctx);
+    },
+  },
+  // One turn with one run_command call: a native inject recorder on PreInvocation returns a fresh marker per model
+  // call, writing its timeline line before its reply; relay's entries run unwrapped beside it with an observer.
+  preinvocation: {
+    subscribers: () => [{ name: 'obs', role: 'observer', kinds: Object.values(KINDS), mode: ['observe'] }],
+    natives: (/** @type {any} */ ctx) => ({ PreInvocation: [{ command: injector(ctx) }] }),
+    script: (/** @type {any} */ ctx) => commandOnce({ CommandLine: `touch preinvocation-${ctx.marker}.txt`, WaitMsBeforeAsync: 60000, toolSummary: 'probe preinvocation' }, 'preinvocation turn done'),
+    expect: () => ({ preinvocation: { event: 'PreInvocation' } }),
+    async flow(/** @type {any} */ ctx) {
+      await ready(ctx);
+      driverLine(ctx, { kind: 'turn', turn: 1 });
+      await ctx.terminal.submit(`probe preinvocation ${ctx.marker}: call the tool once, then reply`);
+      await approve(ctx);
+      await ctx.terminal.waitFor('Stop observed', ctx.seen(/-observe-turn-end-Stop\.json$/), 120000);
+      await delay(2000); await ctx.terminal.snapshot('turn');
       await exit(ctx);
     },
   },
