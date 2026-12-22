@@ -69,7 +69,7 @@ A service socket's path is limited to 107 bytes, so these routes reach their sta
 
 ### Quick latency check of the notice presenter
 
-`scripts/notice-fast-path.js` times warm Claude Code `PreToolUse` hooks end to end, from the spawn of the hook's shell to its exit, with no manifest to freeze. It is the only measurement of the presenter with nothing pending and with the service stopped; the runner above submits a notice for every call. Use it while changing dispatch, the presenter or the service client. Its result is not route evidence: qualify a route with the runner and judge.
+`scripts/notice-fast-path.js` times warm Claude Code `PreToolUse` hooks end to end, from the spawn of the hook's shell to its exit, with no manifest to freeze. It is the only measurement that times the presenter with nothing pending, or with the service stopped, as a case of its own; the runner above gives every warm and cold candidate call a notice. Use it while changing dispatch, the presenter or the service client. Its result is not route evidence: qualify a route with the runner and judge.
 
 ```sh
 node scripts/notice-fast-path.js --baseline RELAY_JS|native [--samples N] [--warmup N] [--output FILE]
