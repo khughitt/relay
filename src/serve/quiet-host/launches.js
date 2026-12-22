@@ -6,7 +6,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { relayError } from '../../protocol.js';
 import { holdFields, isUuid } from '../../interaction/shape.js';
 import { LAUNCH_LIMITS, endLaunch, launchInput, makeLaunch, markLaunchLive } from '../../interaction/launch.js';
-import { liveness } from './membership.js';
+import { liveness } from '../hold-membership.js';
 
 /** @typedef {import('../../types.js').LaunchEntry} Launch */
 /** @typedef {{store:Pick<Awaited<ReturnType<typeof import('../../interaction/store.js').loadStore>>['store'],'get'|'activeHolds'|'openLaunches'>,

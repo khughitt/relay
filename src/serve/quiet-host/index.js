@@ -3,29 +3,20 @@
 import { isDeepStrictEqual } from 'node:util';
 import { relayError } from '../../protocol.js';
 import { isUuid } from '../../interaction/shape.js';
-import { HOLD_LIMITS, LOCAL_ISSUER, holdExemption, holdMember, holdTime, makeHold, updateHold, closeHold } from '../../interaction/hold.js';
+import { HOLD_LIMITS, holdExemption, holdMember, holdTime, makeHold, updateHold, closeHold } from '../../interaction/hold.js';
 import { isAddressedAgentId } from '../../identity/addressed.js';
 import { containedBy, ASSUMPTION, launchStatus, releaseOutcome, rowStatus, verdict } from './status.js';
 import { holdWait } from './wait.js';
-import { boundMember, inventory, liveness, matches } from './membership.js';
+import { actorOf, boundMember, inventory, liveness, matches } from '../hold-membership.js';
 import { createLaunches } from './launches.js';
 
 /** @typedef {import('../../types.js').HoldEntry} Hold */
 /** @typedef {import('../../types.js').AddressedActor} Actor */
-/** @typedef {import('./verifier.js').Request} Request */
-/** @typedef {{host:string, verify:import('./verifier.js').Verify, readRegistry:(timing:import('../../types.js').Deadline)=>Promise<import('../../types.js').Snapshot|null>}} QuietHostOptions */
-/** @typedef {{store:Pick<Awaited<ReturnType<typeof import('../../interaction/store.js').loadStore>>['store'],'get'|'activeHolds'|'blockingHolds'|'openLaunches'>,
- * serial:<T>(fn:(now:number)=>T|Promise<T>)=>Promise<T>,
- * current:(id:string,now:number,visible:(entry:import('../../types.js').Entry|null)=>boolean)=>Promise<import('../../types.js').Entry|null>,
- * commit:(result:import('../../types.js').Result)=>Promise<{entry:import('../../types.js').Entry,error:import('../../types.js').Refusal|null}>,
- * subscribe:(fn:(event:import('../../types.js').InboxEvent)=>void)=>()=>void,
- * processOps:Pick<import('../../types.js').ProcessOps,'probe'>, clock:()=>number}} InboxBoundary */
-
-export { holdVerifier } from './verifier.js';
+/** @typedef {import('../hold-verifier.js').Request} Request */
+/** @typedef {import('../hold-membership.js').HoldHost} HoldHost */
+/** @typedef {import('../hold-membership.js').InboxBoundary} InboxBoundary */
 
 const fail = (/** @type {string} */ code, /** @type {string} */ message) => { throw relayError(code, message); };
-/** @param {unknown} actor @returns {Actor} */
-function actorOf(actor) { return isDeepStrictEqual(actor, LOCAL_ISSUER) ? LOCAL_ISSUER : holdMember(actor); }
 /** @param {unknown} id @returns {string} */
 function requestId(id) {
   if (typeof id !== 'string' || !isUuid(id)) throw relayError('INVALID_INPUT', 'quiet-host IDs must be UUIDs');
@@ -36,7 +27,7 @@ const opened = (hold) => ({ id: hold.id, revision: 1, expiresAt: hold.initialExp
 /** @param {Hold} hold */
 const closed = (hold) => ({ id: hold.id, close: hold.close });
 
-/** @param {InboxBoundary} inbox @param {QuietHostOptions} options */
+/** @param {InboxBoundary} inbox @param {HoldHost} options */
 export function createQuietHost({ store, serial, current, commit, subscribe, processOps, clock }, { host, verify, readRegistry }) {
   const read = async () => {
     try { return await readRegistry({ deadline: performance.now() + 1000 }); }
@@ -171,8 +162,9 @@ export function createQuietHost({ store, serial, current, commit, subscribe, pro
   }
 
   let inventorySequence = 0;
-  /** @type {Map<string,number>} */
-  const lastInventory = new Map();
+  // Keyed by the stored entry itself: a save replaces it, and `seq` then refuses the older snapshots.
+  /** @type {WeakMap<Hold,number>} */
+  const lastInventory = new WeakMap();
   /** @param {Hold} entry @param {Awaited<ReturnType<typeof read>>} snapshot */
   function membership(entry, snapshot) {
     const timing = { deadline: performance.now() + 1000 };
@@ -197,8 +189,8 @@ export function createQuietHost({ store, serial, current, commit, subscribe, pro
   /** @param {Hold} before @param {ReturnType<typeof membership>} patch @param {number} sequence @param {number} now */
   async function reconcile(before, patch, sequence, now) {
     const entry = await get(before.id, now);
-    if (entry.seq !== before.seq || (lastInventory.get(entry.id) ?? -1) > sequence) return entry;
-    lastInventory.set(entry.id, sequence);
+    if (entry.seq !== before.seq || (lastInventory.get(entry) ?? -1) > sequence) return entry;
+    lastInventory.set(entry, sequence);
     if (entry.overflow === patch.overflow && entry.inventoryUnavailable === patch.inventoryUnavailable && entry.exemptLive === patch.exemptLive
       && isDeepStrictEqual(entry.rows, patch.rows)) return entry;
     return save(updateHold(entry, now, 'membership', patch));
@@ -261,7 +253,7 @@ export function createQuietHost({ store, serial, current, commit, subscribe, pro
       const snapshot = await read(), patch = membership(before, snapshot);
       const entry = await serial(async (now) => {
         const current = await get(id, now);
-        return current.seq !== before.seq || (lastInventory.get(id) ?? -1) > sequence
+        return current.seq !== before.seq || (lastInventory.get(current) ?? -1) > sequence
           ? null : reconcile(before, patch, sequence, now);
       });
       if (entry) return { snapshot, entry };
@@ -322,7 +314,7 @@ export function createQuietHost({ store, serial, current, commit, subscribe, pro
         const patches = new Map(active.map((hold) => [hold.id, membership(hold, snapshot)]));
         const result = await serial(async (now) => {
           const current = store.activeHolds().filter((hold) => hold.state === 'active' && hold.expiresAt > now);
-          if (current.some((hold) => !patches.has(hold.id) || (lastInventory.get(hold.id) ?? -1) > sequence || !active.some((before) => before.id === hold.id && before.seq === hold.seq))) return null;
+          if (current.some((hold) => !patches.has(hold.id) || (lastInventory.get(hold) ?? -1) > sequence || !active.some((before) => before.id === hold.id && before.seq === hold.seq))) return null;
           const obligations = [];
           for (const candidate of current) {
             const hold = await reconcile(candidate, /** @type {ReturnType<typeof membership>} */ (patches.get(candidate.id)), sequence, now);

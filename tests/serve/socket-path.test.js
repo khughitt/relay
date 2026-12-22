@@ -78,7 +78,7 @@ test('clients refuse one byte over the limit instead of reporting serve as down'
   const payload = JSON.stringify({ session_id: 's-test', transcript_path: '/tmp/t.jsonl', cwd: '/tmp', hook_event_name: 'PreToolUse',
     tool_name: 'AskUserQuestion', tool_use_id: 'toolu_test', tool_input: { questions: [{ question: 'Which shape?', header: 'Shape', multiSelect: false,
       options: [{ label: 'Circle', description: 'Round' }, { label: 'Square', description: 'Four sides' }] }] } });
-  const r = await runAsk({ nativeEvent: 'PreToolUse', stdin: Readable.from([payload]), socketPath });
+  const r = await runAsk({ nativeEvent: 'PreToolUse', stdin: Readable.from([payload]), connect: connectSocket, socketPath });
   assert.deepEqual({ stdout: r.stdout, exitCode: r.exitCode }, { stdout: '', exitCode: 0 });
   assert.match(r.stderr, /^relay ask: INVALID_CONFIG: service socket path .* bytes, over the \d+-byte/);
 });

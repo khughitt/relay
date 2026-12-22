@@ -86,7 +86,7 @@ export const DEADLINE_CUT = 'deadline exceeded';
 /** @param {string[]} args @param {import("../types.js").Deadline} [options] */
 export const runDarwinPs = (args, options) => runDarwinTool('/bin/ps', args, options);
 /** @param {string[]} args @param {import("../types.js").Deadline} [options] */
-export const runDarwinLsof = (args, options) => runDarwinTool('/usr/sbin/lsof', args, options);
+const runDarwinLsof = (args, options) => runDarwinTool('/usr/sbin/lsof', args, options);
 // lsof -F prints the process as `p<pid>`, then each text file as `n<path>`, some versions
 // preceding it with `ftxt`. The executable is the first; the Darwin probe's D4 checks that
 // order on a Mac.

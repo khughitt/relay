@@ -20,7 +20,7 @@ import {validateOwner} from '../interaction/codex-contract.js';
 const MODES = ['here', 'away'];
 /** @param {{stateDir: string, clock?: () => number, io?: typeof fs, expectAnswers: typeof import("../routes/index.js").expectAnswers, onCommit?: (entry: import("../types.js").Entry) => void, addressedAdmission?: boolean, noticeAdmission?: boolean, broadcastAdmission?: boolean,
  *  readAgents?: (timing?: import("../types.js").Deadline) => Promise<Record<string, import("../types.js").Agent>|null>,
- *  quietHost?: import('./quiet-host/index.js').QuietHostOptions,
+ *  quietHost?: import('./hold-membership.js').HoldHost,
  *  probeBindings?: import("./binding/index.js").ProbeBindings,
  *  processOps?: Pick<import("../types.js").ProcessOps,'probe'>}} options */
 export async function openInbox({ stateDir, clock = Date.now, io = fs, expectAnswers, onCommit = () => {}, addressedAdmission = false, noticeAdmission = false, broadcastAdmission = false, readAgents = async () => null, processOps = createProcessOps(),

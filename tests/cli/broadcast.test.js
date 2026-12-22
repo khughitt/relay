@@ -37,3 +37,27 @@ test('the CLI opens an informational broadcast, reports empty inventory and hide
   assert.equal(detached.status, 1);
   assert.match(detached.stderr, /NO_SESSION/);
 });
+
+test('a broadcast command missing a required flag is a usage error before its caller is resolved', async (t) => {
+  // Break caught: outside an agent session, the missing flag was reported as NO_SESSION.
+  const p = await tempState(t), id = randomUUID(), revision = ['--revision', '1'];
+  const run = (args) => outsideCli(p, ['--json', 'broadcast', ...args], '{');
+  for (const [args, message] of [
+    [['open', id], /broadcast open needs --file/],
+    [['received', id], /--revision needs a positive integer/],
+    [['accept', id, ...revision], /a decision needs --receipt-id/],
+    [['decline', id, ...revision, '--receipt-id', id], /a decline needs --reason/],
+    [['close', id], /--revision needs a positive integer/],
+    [['check', id], /--revision needs a positive integer/],
+    [['open', id, '--file', '-'], /broadcast input must be valid JSON/],
+  ]) {
+    const result = await run(args);
+    assert.equal(result.status, 2, `${args.join(' ')}: ${result.stderr}`);
+    assert.match(result.stderr, message, args.join(' '));
+  }
+  for (const args of [['received', id, ...revision], ['accept', id, ...revision, '--receipt-id', id]]) {
+    const result = await run(args);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /NO_SESSION/, args.join(' '));
+  }
+});

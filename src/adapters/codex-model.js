@@ -37,7 +37,7 @@ export function chainWithInit(ops, startPid) {
  * helper, or a `codex` that started after the row below it, cannot establish the call.
  * @param {import("../types.js").ProcessRow[]} chain @param {number} index @param {Pick<ModelOps, 'argvOf'>} ops
  * @returns {{row: import("../types.js").ProcessRow, what: string}|{unbound: string}} */
-export function bindingProcess(chain, index, ops) {
+function bindingProcess(chain, index, ops) {
   const codex = chain[index], below = chain[index - 1];
   if (Number(codex.starttime) > Number(below.starttime))
     return { unbound: `the nearest codex process (pid ${codex.pid}) started after the process below it (pid ${below.pid}), so it adopted that process` };

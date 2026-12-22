@@ -6,14 +6,14 @@ import { adapterFor } from './adapters/index.js';
 import { CONTEXT_LIMIT } from './adapters/reply.js';
 import { relayError } from './protocol.js';
 
-export const RECOVERY_READ_MS = 250;
+const RECOVERY_READ_MS = 250;
 const RETRY_EVENTS = ['Stop', 'SubagentStop'];
 const RETRY_HARNESSES = ['claude-code', 'codex'];
 
 /** @param {import("./types.js").Failure} error */
 export const describe = (error) => `${error.code ?? 'IO_ERROR'}: ${error.code ? error.message : 'relay failed'}`;
 /** @param {import("./types.js").Failure} error */
-export function refusalReason(error) {
+function refusalReason(error) {
   const prefix = 'relay refused: ', full = `${prefix}${describe(error)}`, code = String(error.code ?? 'IO_ERROR');
   return full.length <= CONTEXT_LIMIT ? full : `${prefix}${code.length <= CONTEXT_LIMIT - prefix.length ? code : 'IO_ERROR'}`;
 }

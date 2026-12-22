@@ -11,7 +11,7 @@ export const OUTPUT_LIMIT = 64 * 1024;
 export const CLEANUP_MS = 500;
 // The per-dispatch reservation for starting the supervisor (src/child-supervisor.js).
 export const SUPERVISOR_STARTUP_MS = 250;
-export const TERM_GRACE_MS = 100;
+const TERM_GRACE_MS = 100;
 
 /**
  * @typedef {{status: string, exitCode: number|null, signal: string|null, stdout: string, stderr: string, error?: unknown,

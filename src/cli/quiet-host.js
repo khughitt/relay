@@ -8,7 +8,7 @@ import { LOCAL_ISSUER, holdText, holdTime } from '../interaction/hold.js';
 import { relayError } from '../protocol.js';
 import { connectSocket } from '../serve/client.js';
 import { servePaths } from '../serve/socket-path.js';
-import { resolveActor, readCliInput, unwrapReply } from './session.js';
+import { resolveActor, readCliJson, unwrapReply } from './session.js';
 import { LAUNCH_EXITS, LEAVE_EXITS, enterLaunch, leaveLaunch } from './quiet-host-launch.js';
 
 /** @typedef {import('../types.js').Connection} Connection */
@@ -100,8 +100,8 @@ function millis(value, flag, required = true) {
 const verbs = /** @type {const} */ (['open','extend','close','lookup','status','watch','received','check','wait','enter','leave']);
 /** @param {string} action @param {string[]} args @param {import('./output.js').Flags} f
  * @param {import('./output.js').CliOutput} output @param {NodeJS.ProcessEnv} env
- * @param {() => Promise<import('../types.js').WhoamiResult>} whoami @param {NodeJS.ReadableStream} stdin */
-export async function cliQuietHost(action, args, f, { mode, out }, env, whoami, stdin) {
+ * @param {() => Promise<import('../types.js').WhoamiResult>} whoami */
+export async function cliQuietHost(action, args, f, { mode, out }, env, whoami) {
   const verb = verbs.find((v) => v === action);
   if (!verb || args.length !== 1) throw relayError('USAGE', 'quiet-host needs one request UUID or lookup identity');
   const id = args[0], socketPath = servePaths(paths(env).stateDir).socketPath;
@@ -175,6 +175,20 @@ export async function cliQuietHost(action, args, f, { mode, out }, env, whoami, 
       process.removeListener('SIGTERM', cancel);
     }
   }
+  // The flags and the exemption file are checked before the service is contacted.
+  /** @type {Record<string,unknown>} */
+  const fields = { id, actor };
+  if (verb === 'open') {
+    fields.expiresAt = millis(f['--expires-at'], '--expires-at');
+    fields.deadline = millis(f['--deadline'], '--deadline');
+    fields.exemption = f['--exemption'] ? await readCliJson(f['--exemption'], '--exemption') : null;
+  }
+  if (verb === 'extend' || verb === 'close') fields.operationId = f['--operation-id'] ?? randomUUID();
+  if (verb === 'extend') {
+    fields.revision = millis(f['--revision'], '--revision');
+    fields.expiresAt = millis(f['--expires-at'], '--expires-at');
+  }
+  if (verb === 'status' && f['--verified']) fields.verified = true;
   const conn = await connectSocket(socketPath, { maxReplyBytes: 1024 * 1024 });
   try {
     if (verb === 'watch') {
@@ -187,19 +201,6 @@ export async function cliQuietHost(action, args, f, { mode, out }, env, whoami, 
       await writing;
       return 0;
     }
-    /** @type {Record<string,unknown>} */
-    const fields = { id, actor };
-    if (verb === 'open') {
-      fields.expiresAt = millis(f['--expires-at'], '--expires-at');
-      fields.deadline = millis(f['--deadline'], '--deadline');
-      fields.exemption = f['--exemption'] ? JSON.parse(await readCliInput(f['--exemption'], 'message')) : null;
-    }
-    if (verb === 'extend' || verb === 'close') fields.operationId = f['--operation-id'] ?? randomUUID();
-    if (verb === 'extend') {
-      fields.revision = millis(f['--revision'], '--revision');
-      fields.expiresAt = millis(f['--expires-at'], '--expires-at');
-    }
-    if (verb === 'status' && f['--verified']) fields.verified = true;
     const { ok, reqId, ...response } = /** @type {Record<string,unknown>} */ (unwrapReply(await conn.request(`quiet-host.${verb}`, fields)));
     await write(response);
     return 0;

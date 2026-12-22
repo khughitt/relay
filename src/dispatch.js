@@ -7,7 +7,7 @@ import { parseReply, CONTEXT_LIMIT } from './adapters/reply.js';
 import { paths as defaultPaths } from './bus/paths.js';
 import { applyEvent, reapRegistry, readAuthoritative } from './bus/transaction.js';
 import { relayError } from './protocol.js';
-import { describe, refusalReason, retryEscapes, readRecoveryInput, failureReply, parseNoticeReply, combineContext } from './dispatch-failure.js';
+import { describe, retryEscapes, readRecoveryInput, failureReply, parseNoticeReply, combineContext } from './dispatch-failure.js';
 import { loadSubscribers, subscriberFile, matchSubscribers, hasConfiguredGuard, checkBudget, budgetFor, RECONCILE } from './subscribers.js';
 import { CLEANUP_MS, SUPERVISOR_STARTUP_MS as STARTUP_MS } from './child.js';
 import { resolveExecutable } from './executable.js';
@@ -37,7 +37,7 @@ function diagnosticsFor(list) {
 // Filesystem operations (lock, read/write agents.json, rename) do not consult the deadline. This races a unit of work against
 // the remaining budget; the work itself is left to finish or fail on its own.
 /** @template T @param {() => Promise<T>} thunk @param {{clock: () => number, deadline: number}} timing @param {string} message @returns {Promise<T>} */
-export function bounded(thunk, { clock, deadline }, message) {
+function bounded(thunk, { clock, deadline }, message) {
   const remaining = deadline - clock();
   if (remaining <= 0) return Promise.reject(relayError('DEADLINE_EXCEEDED', message));
   return new Promise((resolve, reject) => {
@@ -49,11 +49,11 @@ export function bounded(thunk, { clock, deadline }, message) {
 
 // The registry position an observer is told about: the published generation/revision, or why there is none.
 /** @param {import("./types.js").RegistryResult} result @returns {import("./types.js").RegistryAccess} */
-export const accessFor = (result) => result.snapshot === null ? { status: 'unavailable', code: 'NO_SNAPSHOT' }
+const accessFor = (result) => result.snapshot === null ? { status: 'unavailable', code: 'NO_SNAPSHOT' }
   : { status: 'ready', generation: result.snapshot.generation, revision: result.snapshot.revision };
 // Reconciliation carries no event: the registry position and the rows pruned for dead processes.
 /** @param {import("./types.js").Subscriber} subscriber @param {import("./types.js").RegistryResult} result @returns {import("./types.js").ReconcileEnvelope} */
-export const reconcileEnvelope = (subscriber, result) => ({ schema: 2, type: 'reconcile', subscriber: subscriber.name, registry: accessFor(result), reaped: result.reaped });
+const reconcileEnvelope = (subscriber, result) => ({ schema: 2, type: 'reconcile', subscriber: subscriber.name, registry: accessFor(result), reaped: result.reaped });
 const EXPIRED = Symbol('expired');
 const NOT_REQUESTED = Object.freeze({ status: /** @type {'not-requested'} */ ('not-requested') });
 
@@ -111,7 +111,7 @@ const injected = (run) => async () => ({ runChild: (argv, input, options) => run
 const containmentFailure = (result) => result.cleanup === 'failed' || result.status === 'supervisor-failed';
 
 /** @param {import("./types.js").Subscriber[]} observers @param {(observer: import("./types.js").Subscriber) => unknown} inputFor @param {{clock: () => number, workDeadline: number, launch: Launch, started: () => boolean, nativeEvent: string}} deps @param {string[]} diagnostics */
-export async function runObservers(observers, inputFor, { clock, workDeadline, launch, started, nativeEvent }, diagnostics) {
+async function runObservers(observers, inputFor, { clock, workDeadline, launch, started, nativeEvent }, diagnostics) {
   for (const observer of observers) {
     // An observer runs only with its whole timeout and cleanup reserve left, plus supervisor
     // startup when it would be the first subscriber; otherwise it is dropped, never deferred.

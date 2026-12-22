@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { tempState } from '../../fixtures/relay-state.js';
 import { addressedRegistry, HANDLE, OTHER_HANDLE, NOW } from '../../fixtures/interaction.js';
 import { loadStore } from '../../../src/interaction/store.js';
-import { closeBroadcast } from '../../../src/interaction/hold.js';
+import { closeBroadcast } from '../../../src/interaction/broadcast.js';
 import { broadcast, writerRow } from '../../fixtures/writer-hold/entry.js';
 import { openInbox } from '../../../src/serve/inbox.js';
 
@@ -104,6 +104,32 @@ test('a missing candidate during an active lookup cannot hide a hold opened whil
   release.resolve();
   const { obligations } = await reading;
   assert.deepEqual(obligations.map(({ id }) => id), [one.id, two.id]);
+});
+
+test('a registry snapshot older than one already reconciled is not applied', async (t) => {
+  const { stateDir } = await tempState(t);
+  const hit = Promise.withResolvers(), release = Promise.withResolvers();
+  let agents = addressedRegistry(member), stall = false;
+  const { inbox } = await openInbox({ stateDir, clock: () => NOW, expectAnswers: () => ({}),
+    processOps: { probe: () => ({ status: 'alive' }) },
+    quietHost: { host: HANDLE.host, readRegistry: async () => {
+      const seen = agents;
+      if (stall) { stall = false; hit.resolve(); await release.promise; }
+      return { schema: 2, generation: 'fixture', revision: 1, agents: seen };
+    }, verify: async ({ call }) => call === 'authorize' ? { authorized: true } : { coverage: [route] } } });
+  const p = proposal();
+  await inbox.quietHost.open(p);
+  agents = addressedRegistry(member, late);
+  stall = true;
+  const older = inbox.quietHost.status({ id: p.id, actor });
+  await hit.promise;
+  agents = addressedRegistry(member);
+  const seq = inbox.seq();
+  await inbox.quietHost.status({ id: p.id, actor });
+  assert.equal(inbox.seq(), seq, 'the newer snapshot changed nothing');
+  release.resolve();
+  assert.deepEqual((await older).rows.map((row) => row.agentId), [member.agentId], 'the older snapshot named a member the newer one no longer had');
+  assert.equal(inbox.seq(), seq);
 });
 
 for (const newestFirst of [false, true]) test(`independent replies commit by evidence revision (newest first: ${newestFirst})`, async (t) => {

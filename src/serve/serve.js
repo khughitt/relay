@@ -5,7 +5,7 @@ import { createProcessOps } from '../bus/proc.js';
 import { readSnapshot } from '../bus/transaction.js';
 import { ensurePrivateDir, relayError } from '../interaction/support.js';
 import { hostname } from 'node:os';
-import { holdVerifier } from './quiet-host/index.js';
+import { holdVerifier } from './hold-verifier.js';
 import * as fs from 'node:fs/promises';
 import { expectAnswers } from '../routes/index.js';
 import { bindingProbes } from './binding/index.js';

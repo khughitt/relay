@@ -17,7 +17,7 @@ function palette() {
 }
 
 /** @param {string} text @param {string} harness @param {boolean} color */
-export function paintHarness(text, harness, color) {
+function paintHarness(text, harness, color) {
   if (!color) return text;
   const entry = palette().get(harness);
   if (!entry) return text;

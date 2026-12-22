@@ -158,6 +158,11 @@ test('entry-only fence is incomplete, all-held needs current evidence, and resta
   }
   const held = await statusOf(conn,id);
   assert.equal(held.verdict,'all-held');
+  assert.equal(held.log.at(-1).cause,'acquired');
+  const settled = await statusOf(conn,id);
+  for (const field of ['seq','updatedAt','log','acquiredAt']) {
+    assert.deepEqual(held[field],settled[field],`the acquiring status reports the committed ${field}`);
+  }
   assert.equal(held.membershipRevision,1);
   assert.ok(held.rows.every(row => row.received && row.decision && row.parked && row.quiescent));
   const restarted = await reopen();
@@ -320,7 +325,7 @@ test('external writers and unregistered entrants prevent complete coverage', asy
 
 test('a real hung strong verifier times out while ordinary questions remain responsive', {timeout:5000}, async t => {
   const {writeFile}=await import('node:fs/promises');
-  const {holdVerifier}=await import('../../../src/serve/quiet-host/verifier.js');
+  const {holdVerifier}=await import('../../../src/serve/hold-verifier.js');
   const p=await tempState(t), file=join(p.stateDir,'verifier');
   await writeFile(file,'#!/bin/sh\nexec /bin/sleep 20\n',{mode:0o700});
   const real=holdVerifier(file,{PATH:'/usr/bin:/bin',HOME:p.stateDir,USER:'fixture'});

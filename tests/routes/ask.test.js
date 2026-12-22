@@ -236,7 +236,7 @@ for (const [name, event, input, code] of [
 
 test('a failing native stream safely resolves with a diagnostic', async () => {
   const input = new Readable({ read() { this.destroy(new Error('read failed')); } });
-  const result = await runAsk({ nativeEvent: 'PreToolUse', stdin: input, socketPath: '/unused' });
+  const result = await runAsk({ nativeEvent: 'PreToolUse', stdin: input, connect: connectSocket, socketPath: '/unused' });
   assert.equal(result.stdout, ''); assert.equal(result.exitCode, 0); assert.match(result.stderr, /INVALID_INPUT/);
 });
 
@@ -279,7 +279,7 @@ test('the hook cannot return stdout before the handed acknowledgement', { timeou
   const server = await serveSocket({ inbox, socketPath, processOps: createProcessOps(), log: () => {} });
   t.after(() => server.close());
   const client = await connectSocket(socketPath); t.after(() => client.close());
-  const running = runAsk({ nativeEvent: 'PreToolUse', stdin: Readable.from([pre()]), socketPath, env: { RELAY_STATE_DIR: p.stateDir } });
+  const running = runAsk({ nativeEvent: 'PreToolUse', stdin: Readable.from([pre()]), connect: connectSocket, socketPath, env: { RELAY_STATE_DIR: p.stateDir } });
   const e = await entryFor(client);
   const handed = nextCall(inbox, 'handed', (id) => id === e.id);
   try {

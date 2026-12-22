@@ -1,5 +1,6 @@
 // @ts-check
 import { relayError } from '../protocol.js';
+import { broadcastTerminal, clockBroadcast, validateBroadcast } from './broadcast.js';
 import { applyHoldClock, holdTerminal, validateHold } from './hold.js';
 import { validateLaunch } from './launch.js';
 import { validateHandle } from '../handle.js';
@@ -17,7 +18,7 @@ const TERMINAL = ['consumed', 'unconfirmed', 'undeliverable', 'released', 'withd
 /** @type {Record<string, string>} */
 const CLOSED = { withdrawn: 'WITHDRAWN', expired: 'EXPIRED', released: 'RELEASED', undeliverable: 'UNDELIVERABLE' };
 /** @param {import("../types.js").Entry} entry */
-export const isTerminal = (entry) => entry.kind === 'hold' ? holdTerminal(entry) : entry.kind === 'launch' ? entry.state === 'ended'
+export const isTerminal = (entry) => entry.kind === 'hold' ? (entry.purpose === 'quiet-host' ? holdTerminal(entry) : broadcastTerminal(entry)) : entry.kind === 'launch' ? entry.state === 'ended'
   : entry.kind === 'notice' ? entry.state === 'expired' : entry.kind === 'addressed-notice' ? noticeTerminal(entry) : TERMINAL.includes(entry.state);
 
 /** @param {import("../types.js").Handle|null} a @param {import("../types.js").Handle|null} b */
@@ -200,7 +201,7 @@ export function applyTake(entry, now, actor) {
 }
 /** @template {import("../types.js").Entry} E @param {E} entry @param {number} now @returns {import("../types.js").Result<E>} */
 export function applyClock(entry, now) {
-  if (entry.kind === 'hold') return /** @type {import('../types.js').Result<E>} */ (applyHoldClock(entry, now));
+  if (entry.kind === 'hold') return /** @type {import('../types.js').Result<E>} */ (entry.purpose === 'quiet-host' ? applyHoldClock(entry, now) : clockBroadcast(entry, now));
   // A launch ends only by leave or a dead launcher, never by time.
   if (entry.kind === 'launch') return keep(entry);
   if (entry.kind === 'notice') return entry.state === 'active' && now >= entry.notice.body.expiresAt ? move(entry, now, 'expired', 'expiry') : keep(entry);
@@ -416,7 +417,7 @@ export function validateEntry(v) {
       || !v.log.every((l) => object(l) && keys(l, ['seq', 'at', 'state', 'cause']) && seqOk(l.seq) && l.seq <= v.seq && ms(l.at) && typeof l.cause === 'string')
       || v.log.at(-1).seq !== v.seq || v.log.at(-1).at !== v.updatedAt || v.log.at(-1).state !== v.state) fail('invalid entry frame');
     const framed = /** @type {EntryFrame} */ (v);
-    if (v.kind === 'hold') validateHold(framed);
+    if (v.kind === 'hold') (v.purpose === 'quiet-host' ? validateHold : validateBroadcast)(framed);
     else if (v.kind === 'launch') validateLaunch(framed);
     else if (v.kind === 'notice') validateNotice(framed);
     else if (v.kind === 'addressed-notice') validateAddressedNotice(framed);

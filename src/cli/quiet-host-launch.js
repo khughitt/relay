@@ -12,7 +12,7 @@ import { connectSocket } from '../serve/client.js';
 
 // Ruling R1 on relay-1210c1: long enough for a busy commit chain, short enough that a hung Relay
 // does not stall a launcher.
-export const REQUEST_MS = 5000;
+const REQUEST_MS = 5000;
 const RETRY_MS = 1000;
 const REFUSED = Object.freeze(['CAPACITY', 'BINDING_UNCONFIRMED', 'ID_CONFLICT', 'INVALID_INPUT']);
 const ENDS = Object.freeze(['left', 'launcher gone']);

@@ -2,7 +2,7 @@
 // Reduce trusted HQ observations without erasing one-shot milestones.
 import { isDeepStrictEqual } from 'node:util';
 import { broadcastDigest, STRONG_EVIDENCE_AGE_MS,
-  STRONG_HOLD_LIMITS, validBroadcastObservation } from '../../interaction/hold.js';
+  STRONG_HOLD_LIMITS, validBroadcastObservation } from '../../interaction/broadcast.js';
 import { holdFields } from '../../interaction/shape.js';
 import { relayError } from '../../protocol.js';
 
@@ -12,7 +12,7 @@ import { relayError } from '../../protocol.js';
 /** @typedef {import('../../types.js').BroadcastOutcome} Outcome */
 /** @typedef {import('../../types.js').BroadcastObservation} Observation */
 /** @typedef {NonNullable<Row['observation']>} Slot */
-/** @typedef {import('../quiet-host/verifier.js').Request} Frame */
+/** @typedef {import('../hold-verifier.js').Request} Frame */
 
 /** @param {number} at @param {number} now */
 export const fresh = (at, now) => at <= now && now - at <= STRONG_EVIDENCE_AGE_MS;
