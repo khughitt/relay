@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createChildSupervisor, recoverChildRecords } from '../src/child-supervisor.js';
+import { groupMembers } from '../src/bus/process-group.js';
 import { launchSupervisor, releaseSupervisor } from '../src/supervisor-launch.js';
 import { createProcessOps } from '../src/bus/proc.js';
 import { dispatchHook, reconcile } from '../src/dispatch.js';
@@ -221,6 +222,9 @@ test('a killed supervisor with an acknowledged group is contained by the living 
   const pending = run(supervisor, node('hang-grandchild', marker), 10000);
   await until(async () => (await records(dir)).length === 1 && (await readRecord(dir)).phase === 'active', { timeoutMs: 3000, what: 'admission' });
   const record = await readRecord(dir);
+  // The supervisor writes the active record just before it acknowledges the group. Killed between the two, it leaves
+  // the dispatcher no group to contain, so wait until it is idle again with the subscriber's grandchild running.
+  await until(() => markedPids(marker).length === 2 && groupMembers(record.supervisor.pid).every(({ state }) => state === 'S'), { timeoutMs: 5000, what: 'the acknowledged group' });
   process.kill(record.supervisor.pid, 'SIGKILL');
   const result = await pending;
   assert.equal(result.status, 'supervisor-failed'); assert.equal(result.cleanup, 'complete');
