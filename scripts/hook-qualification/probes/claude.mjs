@@ -3,7 +3,7 @@
 // private tmux server, or as `-p` turns through the print driver for the probes that define `print`.
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { delay, harnessPath, liveEnvironment, seedClaudeHome, shellQuote, startStubModel } from '../live.mjs';
+import { delay, harnessPath, liveEnvironment, seedClaudeHome, shellQuote, startStubModel, versionIn } from '../live.mjs';
 
 /** The hook kind each installer binding dispatches. */
 export const KINDS = { SessionStart: 'session-start', UserPromptSubmit: 'prompt', PreToolUse: 'before-tool', 'Notification:idle_prompt': 'needs-input',
@@ -149,12 +149,14 @@ export async function prepare(ctx) {
     seedClaudeHome(home, dirs.work);
     writeFileSync(join(home, '.claude/settings.json'), `${JSON.stringify(settings, null, 2)}\n`, { mode: 0o600 });
     const env = { ...liveEnvironment({ home, port: stub.port, terminal: true }), RELAY_STATE_DIR: dirs.state };
-    const version = await owner.run(executable, ['--version'], { cwd: dirs.work, env, timeout: 10000 });
-    if (version.code !== 0) throw new Error(`claude --version failed: ${version.stderr}`);
+    const reported = await owner.run(executable, ['--version'], { cwd: dirs.work, env, timeout: 10000 });
+    if (reported.code !== 0) throw new Error(`claude --version failed: ${reported.stderr}`);
+    const version = versionIn(reported.stdout);
+    if (!version) throw new Error(`claude --version printed no version: ${reported.stdout.trim()}`);
     const common = ['--setting-sources', 'user', '--model', 'claude-haiku-5-5'];
     const command = ['env', '-i', ...Object.entries(env).map(([key, value]) => `${key}=${value}`), executable, ...common, '--permission-mode', 'default'].map(shellQuote).join(' ');
     // printArgs: what every `-p` turn of a print-mode probe passes before the probe's own arguments.
-    return { version: version.stdout.trim().split(/\s+/)[0], command, executable, env, printArgs: common, stop: () => stub.stop() };
+    return { version, command, executable, env, printArgs: common, stop: () => stub.stop() };
   } catch (error) {
     await stub.stop();
     throw error;

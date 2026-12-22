@@ -25,6 +25,7 @@ import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { agyGroup, agyHooksFile, relayLines } from './agy-hooks.mjs';
 import { candidateAddition } from './baseline.mjs';
 import { AGY_BINDINGS, bindingCases, caseOf, commandWords, entrySelects, isRouteBinding, matcherLiterals, matcherSelects, routeOf } from './hook-settings.mjs';
+import { versionIn } from './live.mjs';
 
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const quote = (value) => `'${String(value).replaceAll("'", "'\\''")}'`;
@@ -56,13 +57,10 @@ export function recordedBinary(runDir) {
 export function recordedVersion(runDir, harness = 'claude-code') {
   requireThat(SELECTION_HARNESSES.includes(harness), `unsupported selection harness ${harness}`);
   if (harness === 'agy') return recordedBinary(runDir).version;
-  if (harness === 'codex') {
-    const raw = readFileSync(join(runDir, 'codex-version.txt'), 'utf8');
-    const match = /(\d+(?:\.\d+)+)/.exec(raw);
-    requireThat(match, `${runDir}: codex-version.txt holds no version`);
-    return match[1];
-  }
-  return readFileSync(join(runDir, 'claude-version.txt'), 'utf8').trim().split(/\s+/)[0];
+  const file = harness === 'codex' ? 'codex-version.txt' : 'claude-version.txt';
+  const version = versionIn(readFileSync(join(runDir, file), 'utf8'));
+  requireThat(version, `${runDir}: ${file} holds no version`);
+  return version;
 }
 
 /**

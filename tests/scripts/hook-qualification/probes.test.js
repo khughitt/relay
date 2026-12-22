@@ -620,7 +620,7 @@ test('a print-mode probe runs its -p turns through the print driver, resuming th
 import { appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 const argv = process.argv.slice(2);
-if (argv.includes('--version')) { console.log('2.1.336 (Claude Code)'); process.exit(0); }
+if (argv.includes('--version')) { console.log('2.1.336-rc.1 (Claude Code)'); process.exit(0); }
 appendFileSync(join(process.env.HOME, 'argv.log'), JSON.stringify(argv) + '\\n');
 process.stdout.write(JSON.stringify({ session_id: 'fake-print-session', is_error: argv.includes('--resume') }));
 process.exit(argv.includes('--resume') ? 1 : 0);
@@ -686,7 +686,7 @@ test('a Codex print-mode probe runs codex exec turns, resuming the first turn\'s
 import { appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 const argv = process.argv.slice(2);
-if (argv.includes('--version')) { console.log('codex-cli 0.177.3'); process.exit(0); }
+if (argv.includes('--version')) { console.log('codex-cli 0.177.3-alpha.1'); process.exit(0); }
 appendFileSync(join(process.env.HOME, 'argv.log'), JSON.stringify(argv) + '\\n');
 console.log(JSON.stringify({ type: 'thread.started', thread_id: 'fake-thread' }));
 process.exit(argv.at(-1).startsWith('blockme') ? 1 : 0);
@@ -710,4 +710,15 @@ process.exit(argv.at(-1).startsWith('blockme') ? 1 : 0);
   assert.equal(verdict.passed, false, 'a harness that fires no hooks delivers nothing');
   await assert.rejects(runProbe({ harness: 'codex', probe: 'schedule', output: join(path, 'schedule'), mode: 'print', harnessBin: fake, network: () => ['lo'] }),
     /the codex schedule probe has no print-mode program/);
+});
+
+test('a probe refuses a harness whose --version names no version', async (t) => {
+  // Break caught: a record whose version is a stray word matches no pin and reads as an unknown cell.
+  const path = scratch(t), fake = join(path, 'fake-harness.mjs');
+  writeFileSync(fake, "#!/usr/bin/env node\nconsole.log('development build');\n", { mode: 0o755 });
+  const { runProbe } = await load('cli.mjs');
+  for (const [harness, name] of [['claude-code', 'claude'], ['codex', 'codex']]) {
+    await assert.rejects(runProbe({ harness, probe: 'delivery', output: join(path, name), mode: 'print', harnessBin: fake, network: () => ['lo'] }),
+      new RegExp(`${name} --version printed no version: development build`));
+  }
 });

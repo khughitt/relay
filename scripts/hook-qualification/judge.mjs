@@ -91,8 +91,8 @@ export function judge(samples, workload) {
     }
     if (presentsInDispatch(manifest)) judgePresentation(r, where, manifest.candidateOnly, c.concurrent.batchSize, failures);
     else if (manifest.candidateOnly !== undefined) judgeAddition(r, where, manifest.candidateOnly, failures);
-    for (const notice of manifest.candidateNotices ?? []) judgeNotice(r, where, notice, failures);
-    for (const observer of manifest.candidateObservers ?? []) judgeObserver(r, where, observer, failures);
+    for (const notice of manifest.candidateNotices ?? []) judgeDeclaredSubscriber(r, where, notice, 'notice', failures);
+    for (const observer of manifest.candidateObservers ?? []) judgeDeclaredSubscriber(r, where, observer, 'observer', failures);
     for (const branch of manifest.candidateBranches ?? []) judgeCandidateBranch(r, where, branch, failures);
     judgeConditions(r, where, manifest, c, failures, incomplete, rows);
     const warm = r.conditions?.warm;
@@ -229,22 +229,16 @@ function judgePresentation(r, where, addition, batchSize, failures) {
 }
 
 /**
- * A declared candidate notice's own evidence: its selected program ran the standard fixture work. Its
- * one run per timed candidate sample is in that sample's invocation count, and its cost inside the
+ * A declared candidate notice's or observer's own evidence: its selected program ran the standard fixture
+ * work. Its one run per timed candidate sample is in that sample's invocation count, and its cost inside the
  * candidate durations the unchanged gates judge.
- * @param {any} r @param {string} where @param {string} notice @param {string[]} failures
+ * @param {any} r @param {string} where @param {string} invocation @param {'notice'|'observer'} role @param {string[]} failures
  */
-function judgeNotice(r, where, notice, failures) {
-  const n = Array.isArray(r.notices) ? r.notices.find((/** @type {any} */ x) => x?.invocation === notice) : undefined;
-  if (!n || !/^[0-9a-f]{64}$/.test(n.sha256 ?? '')) { failures.push(`${where}: the candidate notice ${notice} has no selected program evidence`); return; }
-  if (n.work !== FIXTURE_WORK_SHA256 || r.fixtures?.candidate?.[notice] !== FIXTURE_WORK_SHA256) failures.push(`${where}: the candidate notice ${notice} ran work that is not the standard fixture work`);
-}
-
-/** @param {any} r @param {string} where @param {string} observer @param {string[]} failures */
-function judgeObserver(r, where, observer, failures) {
-  const o = Array.isArray(r.observers) ? r.observers.find((/** @type {any} */ x) => x?.invocation === observer) : undefined;
-  if (!o || !/^[0-9a-f]{64}$/.test(o.sha256 ?? '')) { failures.push(`${where}: the candidate observer ${observer} has no selected program evidence`); return; }
-  if (o.work !== FIXTURE_WORK_SHA256 || r.fixtures?.candidate?.[observer] !== FIXTURE_WORK_SHA256) failures.push(`${where}: the candidate observer ${observer} ran work that is not the standard fixture work`);
+function judgeDeclaredSubscriber(r, where, invocation, role, failures) {
+  const selected = r[`${role}s`];
+  const evidence = Array.isArray(selected) ? selected.find((/** @type {any} */ x) => x?.invocation === invocation) : undefined;
+  if (!evidence || !/^[0-9a-f]{64}$/.test(evidence.sha256 ?? '')) { failures.push(`${where}: the candidate ${role} ${invocation} has no selected program evidence`); return; }
+  if (evidence.work !== FIXTURE_WORK_SHA256 || r.fixtures?.candidate?.[invocation] !== FIXTURE_WORK_SHA256) failures.push(`${where}: the candidate ${role} ${invocation} ran work that is not the standard fixture work`);
 }
 
 /** @param {any} r @param {string} where @param {{name: string, fixture: string}} branch @param {string[]} failures */

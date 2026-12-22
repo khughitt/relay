@@ -439,6 +439,20 @@ test('the route verdict passes every matcher case of the six routes, ask hook in
   assert.match(routeVerdict(run, 'Notification:idle_prompt').stdout, /notification_type=permission_prompt .*\(outside the route\) PASS/);
 });
 
+test('a run\'s recorded version is the dotted number the contract pin uses, for every harness', async (t) => {
+  // Break caught: a pre-release suffix kept by one reader and dropped by the pin makes the route another version.
+  const { recordedVersion } = await import(pathToFileURL(selection).href);
+  const dir = scratch(t);
+  for (const [harness, file, text, version] of [
+    ['claude-code', 'claude-version.txt', '2.1.360-rc.1 (Claude Code)\n', '2.1.360'], ['codex', 'codex-version.txt', 'codex-cli 0.178.0-alpha.1\n', '0.178.0'],
+  ]) {
+    writeFileSync(join(dir, file), text);
+    assert.equal(recordedVersion(dir, harness), version);
+    writeFileSync(join(dir, file), 'development build\n');
+    assert.throws(() => recordedVersion(dir, harness), new RegExp(`${file} holds no version`));
+  }
+});
+
 test('the route verdict leaves a case that was not shown unestablished', (t) => {
   // Break caught: a run that never elicited AskUserQuestion or idle_prompt must not pass those cases.
   const run = routeRun(t, { cases: ['prompt', 'bash', 'permission', 'failure', 'end'] });

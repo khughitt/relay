@@ -76,87 +76,63 @@ export function validateManifest(manifest, { harness, event }) {
     if (Object.hasOwn(manifest.inventory, 'relayedCases')) eventRelayed(manifest.inventory, event, manifest.case);
   }
   candidateAddition(manifest);
-  declaredNotices(manifest);
-  declaredObservers(manifest);
+  declaredSubscribers(manifest, 'notice');
+  declaredSubscribers(manifest, 'observer');
   declaredCandidateBranches(manifest);
   return manifest;
 }
 
+/** The manifest field that declares each kind of new subscriber. */
+const DECLARED_FIELDS = Object.freeze({ notice: 'candidateNotices', observer: 'candidateObservers' });
+
 /**
- * The candidate notices a manifest declares (`candidateNotices`), or none: new notice policy the
- * deployed route has no counterpart for. Each runs once in every candidate sample inside the
- * candidate relay, doing the standard fixture work, so its cost is charged to the candidate; no
- * replacement map entry may also credit it.
- * @param {any} manifest @returns {string[]}
+ * The new subscribers of one role a manifest declares (DECLARED_FIELDS), or none: notice policy, or observers
+ * (such as on an event or source that never ran relay), the deployed route has no counterpart for. Each runs
+ * once in every candidate sample inside the candidate relay, doing the standard fixture work, so its cost is
+ * charged to the candidate; no replacement map entry may also credit it, and no other field may name it.
+ * @param {any} manifest @param {'notice'|'observer'} role @returns {string[]}
  */
-export function declaredNotices(manifest) {
-  if (!Object.hasOwn(manifest, 'candidateNotices')) return [];
-  const list = manifest.candidateNotices;
+function declaredSubscribers(manifest, role) {
+  const field = DECLARED_FIELDS[role];
+  if (!Object.hasOwn(manifest, field)) return [];
+  const list = manifest[field];
   if (!Array.isArray(list) || list.length === 0 || !list.every((v) => typeof v === 'string' && /^candidate:[^\s:]+$/.test(v)) || new Set(list).size !== list.length) {
-    fail('candidateNotices must list distinct candidate:<name> invocations');
+    fail(`${field} must list distinct candidate:<name> invocations`);
   }
-  if (!Array.isArray(manifest.replacementMap)) fail('candidateNotices needs the replacement map that pairs every other invocation');
+  if (!Array.isArray(manifest.replacementMap)) fail(`${field} needs the replacement map that pairs every other invocation`);
   const credited = manifest.replacementMap.find((/** @type {any} */ e) => list.includes(e?.candidate));
-  if (credited) fail(`the replacement map also credits the candidate notice ${credited.candidate}`);
-  if (list.includes(manifest.candidateOnly)) fail('candidateOnly and candidateNotices name the same invocation');
+  if (credited) fail(`the replacement map also credits the candidate ${role} ${credited.candidate}`);
+  if (list.includes(manifest.candidateOnly)) fail(`candidateOnly and ${field} name the same invocation`);
+  if (role === 'observer') {
+    const notices = declaredSubscribers(manifest, 'notice');
+    if (list.some((item) => notices.includes(item))) fail('candidateNotices and candidateObservers name the same invocation');
+  }
   return list;
 }
 
+/** @typedef {{candidate: {subscribers: any[]}, deployed: {subscribers: any[]}[]}} SubscriberConfigs */
+
 /**
- * The subscribers the declared candidate notices name, checked against the configurations: each is a
- * notice in the candidate config, and no deployed configuration runs a subscriber of that name.
- * @param {any} manifest @param {{candidate: {subscribers: any[]}, deployed: {subscribers: any[]}[]}} configs
- * @returns {string[]}
+ * The names of the declared subscribers of one role, checked against the configurations: each has that role in
+ * the candidate config, and no deployed configuration runs a subscriber of that name.
+ * @param {any} manifest @param {'notice'|'observer'} role @param {SubscriberConfigs} configs @returns {string[]}
  */
-export function checkNotices(manifest, { candidate, deployed }) {
-  return declaredNotices(manifest).map((invocation) => {
+function checkDeclared(manifest, role, { candidate, deployed }) {
+  return declaredSubscribers(manifest, role).map((invocation) => {
     const name = invocation.slice('candidate:'.length);
     const subscriber = candidate.subscribers.find((s) => s.name === name);
     if (!subscriber) fail(`the candidate config has no subscriber ${name}`);
-    if (subscriber.role !== 'notice') fail(`candidate subscriber ${name} has role ${subscriber.role}; a candidate notice must have role notice`);
-    if (deployed.some((config) => config.subscribers.some((s) => s.name === name))) fail(`the deployed side already runs ${name}; it is not new notice work`);
+    if (subscriber.role !== role) fail(`candidate subscriber ${name} has role ${subscriber.role}; a candidate ${role} must have role ${role}`);
+    if (deployed.some((config) => config.subscribers.some((s) => s.name === name))) fail(`the deployed side already runs ${name}; it is not new ${role} work`);
     return name;
   });
 }
 
-/**
- * The candidate observers a manifest declares (`candidateObservers`), or none: new observer subscribers
- * with no deployed counterpart (such as an event or source that never ran relay). Each runs once in
- * every candidate sample inside the candidate relay, doing the standard fixture work, so its cost is
- * charged to the candidate; no replacement map entry may also credit it.
- * @param {any} manifest @returns {string[]}
- */
-export function declaredObservers(manifest) {
-  if (!Object.hasOwn(manifest, 'candidateObservers')) return [];
-  const list = manifest.candidateObservers;
-  if (!Array.isArray(list) || list.length === 0 || !list.every((v) => typeof v === 'string' && /^candidate:[^\s:]+$/.test(v)) || new Set(list).size !== list.length) {
-    fail('candidateObservers must list distinct candidate:<name> invocations');
-  }
-  if (!Array.isArray(manifest.replacementMap)) fail('candidateObservers needs the replacement map that pairs every other invocation');
-  const credited = manifest.replacementMap.find((/** @type {any} */ e) => list.includes(e?.candidate));
-  if (credited) fail(`the replacement map also credits the candidate observer ${credited.candidate}`);
-  if (list.includes(manifest.candidateOnly)) fail('candidateOnly and candidateObservers name the same invocation');
-  const notices = declaredNotices(manifest);
-  if (list.some((item) => notices.includes(item))) fail('candidateNotices and candidateObservers name the same invocation');
-  return list;
-}
+/** The checked names of `candidateNotices`. @param {any} manifest @param {SubscriberConfigs} configs */
+export const checkNotices = (manifest, configs) => checkDeclared(manifest, 'notice', configs);
 
-/**
- * The subscribers the declared candidate observers name, checked against the configurations: each is an
- * observer in the candidate config, and no deployed configuration runs a subscriber of that name.
- * @param {any} manifest @param {{candidate: {subscribers: any[]}, deployed: {subscribers: any[]}[]}} configs
- * @returns {string[]}
- */
-export function checkObservers(manifest, { candidate, deployed }) {
-  return declaredObservers(manifest).map((invocation) => {
-    const name = invocation.slice('candidate:'.length);
-    const subscriber = candidate.subscribers.find((s) => s.name === name);
-    if (!subscriber) fail(`the candidate config has no subscriber ${name}`);
-    if (subscriber.role !== 'observer') fail(`candidate subscriber ${name} has role ${subscriber.role}; a candidate observer must have role observer`);
-    if (deployed.some((config) => config.subscribers.some((s) => s.name === name))) fail(`the deployed side already runs ${name}; it is not new observer work`);
-    return name;
-  });
-}
+/** The checked names of `candidateObservers`. @param {any} manifest @param {SubscriberConfigs} configs */
+export const checkObservers = (manifest, configs) => checkDeclared(manifest, 'observer', configs);
 
 /**
  * New native commands added on the candidate side only (`candidateBranches`), such as a native hook
@@ -290,11 +266,11 @@ export function checkRetainedWork(manifest, { baseline, candidate }) {
     if (!candidate.includes(addition)) fail(`the candidate does not run its declared candidate-only ${addition}`);
     candidate = [...candidate]; candidate.splice(candidate.indexOf(addition), 1);
   }
-  for (const notice of declaredNotices(manifest)) {
+  for (const notice of declaredSubscribers(manifest, 'notice')) {
     if (!candidate.includes(notice)) fail(`the candidate does not run its declared candidate notice ${notice}`);
     candidate = [...candidate]; candidate.splice(candidate.indexOf(notice), 1);
   }
-  for (const observer of declaredObservers(manifest)) {
+  for (const observer of declaredSubscribers(manifest, 'observer')) {
     if (!candidate.includes(observer)) fail(`the candidate does not run its declared candidate observer ${observer}`);
     candidate = [...candidate]; candidate.splice(candidate.indexOf(observer), 1);
   }

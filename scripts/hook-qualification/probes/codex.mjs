@@ -8,7 +8,7 @@
 // child (wait_agent) before ending the parent turn.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { delay, harnessPath, shellQuote, spawnedAgent } from '../live.mjs';
+import { codexConfigToml, delay, harnessPath, shellQuote, spawnedAgent, versionIn } from '../live.mjs';
 import { assistantMessage, completed, functionCall, responseCreated, startScriptedProvider } from '../../codex-question/provider.mjs';
 import { probeEnvironment } from '../../codex-question/private-server.mjs';
 
@@ -234,20 +234,16 @@ export async function prepare(ctx) {
   try {
     const env = { ...probeEnvironment(root), RELAY_STATE_DIR: dirs.state, TERM: 'xterm-256color', LANG: 'C.UTF-8' };
     for (const dir of [env.HOME, env.CODEX_HOME, env.XDG_RUNTIME_DIR, env.XDG_CONFIG_HOME, env.XDG_STATE_HOME, env.XDG_CACHE_HOME]) mkdirSync(dir, { recursive: true, mode: 0o700 });
-    writeFileSync(join(env.CODEX_HOME, 'config.toml'), [
-      'model = "mock-model"', 'model_provider = "relay_scripted"', 'approval_policy = "on-request"', 'sandbox_mode = "workspace-write"',
-      'cli_auth_credentials_store = "file"',
-      `[projects.${JSON.stringify(dirs.work)}]`, 'trust_level = "trusted"',
-      '[model_providers.relay_scripted]', 'name = "relay scripted"', `base_url = ${JSON.stringify(provider.baseUrl)}`, 'wire_api = "responses"',
-      'request_max_retries = 0', 'stream_max_retries = 0', 'supports_websockets = false', 'requires_openai_auth = false',
-      '[tui]', 'screen_reader_detection_done = true', 'show_tooltips = false', ''].join('\n'), { mode: 0o600 });
+    writeFileSync(join(env.CODEX_HOME, 'config.toml'), codexConfigToml(dirs.work, provider.baseUrl), { mode: 0o600 });
     writeFileSync(join(env.CODEX_HOME, 'hooks.json'), `${JSON.stringify(settings, null, 2)}\n`, { mode: 0o600 });
-    const version = await owner.run(executable, ['--version'], { cwd: dirs.work, env, timeout: 10000 });
-    if (version.code !== 0) throw new Error(`codex --version failed: ${version.stderr}`);
+    const reported = await owner.run(executable, ['--version'], { cwd: dirs.work, env, timeout: 10000 });
+    if (reported.code !== 0) throw new Error(`codex --version failed: ${reported.stderr}`);
+    const version = versionIn(reported.stdout);
+    if (!version) throw new Error(`codex --version printed no version: ${reported.stdout.trim()}`);
     const command = ['env', '-i', ...Object.entries(env).map(([key, value]) => `${key}=${value}`), executable,
       '--dangerously-bypass-hook-trust', '--no-alt-screen'].map(shellQuote).join(' ');
     // printArgs: what every `codex exec` turn of a print-mode probe passes before the probe's own arguments.
-    return { version: version.stdout.trim().split(/\s+/).at(-1), command, executable, env, printArgs: [], stop: () => provider.close() };
+    return { version, command, executable, env, printArgs: [], stop: () => provider.close() };
   } catch (error) {
     await provider.close().catch(() => {});
     throw error;

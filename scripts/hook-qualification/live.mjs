@@ -202,6 +202,21 @@ export function seedClaudeHome(home, work) {
 }
 
 /**
+ * The config.toml of a private Codex home: the scripted local provider, a trusted work directory and a quiet terminal.
+ * @param {string} work @param {string} baseUrl
+ */
+export function codexConfigToml(work, baseUrl) {
+  return [
+    'model = "mock-model"', 'model_provider = "relay_scripted"', 'approval_policy = "on-request"', 'sandbox_mode = "workspace-write"',
+    'cli_auth_credentials_store = "file"',
+    `[projects.${JSON.stringify(work)}]`, 'trust_level = "trusted"',
+    '[model_providers.relay_scripted]', 'name = "relay scripted"', `base_url = ${JSON.stringify(baseUrl)}`, 'wire_api = "responses"',
+    'request_max_retries = 0', 'stream_max_retries = 0', 'supports_websockets = false', 'requires_openai_auth = false',
+    '[tui]', 'screen_reader_detection_done = true', 'show_tooltips = false', '',
+  ].join('\n');
+}
+
+/**
  * A predicate over the raw hook payloads a selection recorder wrote (`payloads/<event>-<index>-...json`):
  * true once one of the event's payloads carries every given top-level field value.
  * @param {string} root @param {string} event @param {Record<string, unknown>} fields
@@ -453,14 +468,7 @@ export async function runCodexTurns({ runDir, codex, label, mode = 'interactive'
     for (const dir of [env.HOME, env.CODEX_HOME, env.XDG_RUNTIME_DIR, env.XDG_CONFIG_HOME, env.XDG_STATE_HOME, env.XDG_CACHE_HOME]) {
       mkdirSync(dir, { recursive: true, mode: 0o700 });
     }
-    writeFileSync(join(env.CODEX_HOME, 'config.toml'), [
-      'model = "mock-model"', 'model_provider = "relay_scripted"', 'approval_policy = "on-request"', 'sandbox_mode = "workspace-write"',
-      'cli_auth_credentials_store = "file"',
-      `[projects.${JSON.stringify(work)}]`, 'trust_level = "trusted"',
-      '[model_providers.relay_scripted]', 'name = "relay scripted"', `base_url = ${JSON.stringify(provider.baseUrl)}`, 'wire_api = "responses"',
-      'request_max_retries = 0', 'stream_max_retries = 0', 'supports_websockets = false', 'requires_openai_auth = false',
-      '[tui]', 'screen_reader_detection_done = true', 'show_tooltips = false', '',
-    ].join('\n'), { mode: 0o600 });
+    writeFileSync(join(env.CODEX_HOME, 'config.toml'), codexConfigToml(work, provider.baseUrl), { mode: 0o600 });
     const driver = (/** @type {string} */ message) => writeFileSync(join(root, 'driver.log'), `${new Date().toISOString()} ${message}\n`, { flag: 'a', mode: 0o600 });
     const version = await owner.run(executable, ['--version'], { cwd: work, env, timeout: 10000 });
     requireThat(version.code === 0, `codex --version failed: ${version.stderr}`);

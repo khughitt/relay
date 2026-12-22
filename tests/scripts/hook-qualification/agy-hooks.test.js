@@ -68,7 +68,7 @@ test("hq's file shape parses into relay lines and bridge lines", () => {
   const { name, table } = agyGroup(hqFile);
   assert.equal(name, 'hq');
   assert.equal('enabled' in table, false);
-  assert.deepEqual(relayLines(table, 'SessionStart').map((line) => [line.program, line.event, line.command]), [[node, 'SessionStart', relayCommand('SessionStart')]]);
+  assert.deepEqual(relayLines(table, 'SessionStart'), [{ program: node, harness: 'agy', event: 'SessionStart', command: relayCommand('SessionStart') }]);
   assert.deepEqual(relayLines(table, 'Stop').map((line) => line.event), ['Stop']);
   assert.deepEqual(relayLines(table, 'PreToolUse').map((line) => line.event), ['PreToolUse']);
   const start = bridgeLine(table, 'SessionStart');

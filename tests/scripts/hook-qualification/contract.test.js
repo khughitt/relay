@@ -13,7 +13,7 @@ import { selectHarnessSettings } from '../../../scripts/hook-qualification/contr
 import { runAttempt } from '../../../scripts/hook-qualification/contract/attempt.mjs';
 import { recoverAlarm, watchPass } from '../../../scripts/hook-qualification/contract/watch.mjs';
 import { pruneRuns, survivorsOf } from '../../../scripts/hook-qualification/contract/supervisor.mjs';
-import { desktopNotifier, wiresRoute } from '../../../scripts/hook-qualification/contract/alarms.mjs';
+import { desktopNotifier, driftText, wiresRoute } from '../../../scripts/hook-qualification/contract/alarms.mjs';
 import * as claude from '../../../scripts/hook-qualification/probes/claude.mjs';
 import * as codex from '../../../scripts/hook-qualification/probes/codex.mjs';
 import { prepareSelection } from '../../../scripts/hook-qualification/selection.mjs';
@@ -515,6 +515,16 @@ test('the wiring scan matches the route key only on hook commands of the alarm\'
   const hooks = { Stop: [{ hooks: [{ type: 'command', command: relayHook('Stop') }] }] };
   assert.equal(wiresRoute(hooks, 'Stop', 'claude-code'), true);
   assert.equal(wiresRoute(hooks, 'Stop', 'codex'), false, 'a Claude Code hook never shows a Codex route wired');
+});
+
+test('the wiring scan and the drift text read a route key by the alarm harness\'s own matcher table', () => {
+  // Break caught: both read every harness's route key against Claude Code's matcher fields.
+  assert.throws(() => wiresRoute({}, 'Notification:idle_prompt', 'codex'), /Notification has no known matcher field/);
+  assert.throws(() => wiresRoute({}, 'SessionStart:startup', 'agy', 'agy'), /SessionStart has no known matcher field/);
+  assert.equal(wiresRoute({}, 'SessionStart:startup', 'codex'), false);
+  const alarm = (harness, event) => ({ id: 'x', kind: 'drift', harness, version: '1.0.0', mode: 'interactive', raised: '', lastRaised: '', cleared: null, attempt: 'a', event, role: 'observer', check: 'decode', text: '' });
+  assert.throws(() => driftText(alarm('codex', 'Notification:idle_prompt'), [], []), /Notification has no known matcher field/);
+  assert.match(driftText(alarm('codex', 'SessionStart:startup'), [{ file: '/h.json', wired: true }], []), /out of hooks\.SessionStart by hand/);
 });
 
 test('a run past its deadline is killed with its process group and recorded as deadline', async (t) => {
