@@ -67,6 +67,20 @@ For such a route the runner opens a real notice service from the candidate check
 
 A service socket's path is limited to 107 bytes, so these routes reach their state directory through a short symbolic link under the system temporary directory, which the runner removes when the route ends, killed or not.
 
+### Quick latency check of the notice presenter
+
+`scripts/notice-fast-path.js` times warm Claude Code `PreToolUse` hooks end to end, from the spawn of the hook's shell to its exit, with no manifest to freeze. It is the only measurement of the presenter with nothing pending and with the service stopped; the runner above submits a notice for every call. Use it while changing dispatch, the presenter or the service client. Its result is not route evidence: qualify a route with the runner and judge.
+
+```sh
+node scripts/notice-fast-path.js --baseline RELAY_JS|native [--samples N] [--warmup N] [--output FILE]
+```
+
+`--baseline` is required: the absolute path of the deployed relay's `bin/relay.js` when the host already relays the event, or `native` for a hook shell with no relay. The defaults are 50 timed samples after 5 warmup samples per configuration. `--output` also writes the report as JSON.
+
+The configurations run in order: `baseline`; `relay` (no presenter configured); `empty` (presenter, nothing pending); `pending` (presenter, one fresh notice per sample); and `unavailable` (presenter, service stopped). The last three are judged `within` or `over` by their p95 difference from `baseline`, against the 100 ms warm serial bound in [adapters.md](../adapters.md#route-qualification). The command exits 0 with either verdict, so read the table; it exits 2 when a sample fails or a `pending` sample does not present its notice.
+
+It runs on Linux only, launches no harness, model or network request, and keeps its state in a temporary directory that it removes on exit. Retire the script, its test and this section when `scripts/hook-qualification/run.mjs` measures the empty and unavailable cases.
+
 ### Freeze the agy SessionStart and Stop manifests
 
 agy's two routes are frozen together, into one bundle, from hq's rendered agy hooks file and the subscriber composition hq renders for the cutover. hq's agy file is tracked by its own Git repository (hq's `local` repository, a separate Git top level), so the settings identity comes from `--settings-root`, that repository's top level, and `--settings-path`, the file's path inside it, instead of `--hq` and a settings record. The freezer requires the root to be the top level of its own repository, the path to be relative with no `..`, the file's real path to lie inside the root, and its committed entry at HEAD to be a regular-file blob. It reads the one group the file holds, refuses a file with zero or several groups, and requires the live file's event tables to equal the snapshot's. Each manifest records `settings.repository: "hq-local"` with that repository's commit and blob, the path and the snapshot's digest.
@@ -311,7 +325,7 @@ The same commands cover the other Claude Code routes (`UserPromptSubmit`, `PreTo
 
 A route's **matcher cases** are those of its own binding, the route's relay `hook` entry, drawn from the expected entries of its native event: one case per literal alternative of a group matcher (`AskUserQuestion`, `startup`, `resume`), plus `other` for invocations no literal names when a wildcard group (`*`, empty or absent) exists, or the single case `all` when no group names a literal, keeping only the cases in which the binding's own group is selected. A route key naming a matcher (`Notification:idle_prompt`) has that one case. Invocations outside those cases are still checked for isolation but need not be shown. The matcher field per event is `source` (SessionStart), `reason` (Claude Code SessionEnd), `notification_type` (Claude Code Notification) and `tool_name` (PreToolUse, PostToolUse, Claude Code PostToolUseFailure); any other event (including Codex SessionEnd, which carries no `reason` matcher field) must use only wildcard matchers, and regular-expression matchers other than `a|b` alternatives are refused rather than interpreted.
 
-Elicit every case with the `routes` program, once per side and mode, on the same binary at version V:
+Elicit every case with the `routes` program, once per side and mode, on the same binary at version V. V is the first dotted number in the harness's own `--version` output, for every harness; a pre-release suffix is not part of it:
 
 ```sh
 for SIDE in baseline candidate; do
