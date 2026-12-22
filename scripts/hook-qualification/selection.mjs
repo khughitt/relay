@@ -24,7 +24,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { agyGroup, agyHooksFile, relayLines } from './agy-hooks.mjs';
 import { candidateAddition } from './baseline.mjs';
-import { AGY_BINDINGS, bindingCases, caseOf, commandWords, entrySelects, isRouteBinding, matcherSelects, routeOf } from './hook-settings.mjs';
+import { AGY_BINDINGS, bindingCases, caseOf, commandWords, entrySelects, isRouteBinding, matcherLiterals, matcherSelects, routeOf } from './hook-settings.mjs';
 
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const quote = (value) => `'${String(value).replaceAll("'", "'\\''")}'`;
@@ -238,11 +238,31 @@ function logs(runDir) {
   });
 }
 
+/**
+ * Whether Claude Code's SessionStart entries include `clear` on the route's relay binding (or, when no relay
+ * binding is present in a native-only test fixture, on any SessionStart entry's literal matcher).
+ * @param {{matcher?: unknown, command: string}[]} entries
+ */
+function sessionStartSelectsClear(entries) {
+  if (!Array.isArray(entries) || entries.length === 0) return false;
+  const route = routeOf('SessionStart', 'claude-code');
+  if (entries.some((entry) => isRouteBinding(entry, 'SessionStart', 'claude-code'))) {
+    return bindingCases(route, entries, 'claude-code').some((item) => item.name === 'clear');
+  }
+  return entries.some((entry) => matcherLiterals(entry.matcher)?.includes('clear') ?? false);
+}
+
+/** @param {any} value @returns {string|null} */
+const sessionIdIn = (value) => typeof value?.session_id === 'string' && value.session_id.length > 0 ? value.session_id : null;
+
 export function judgeSelection(runDirs, { sleep = 0 } = {}) {
   const reports = [];
   let ok = true;
   for (const runDir of runDirs) {
     const expected = readJson(join(runDir, 'expected-entries.json'));
+    const probe = existsSync(join(runDir, 'probe.json')) ? readJson(join(runDir, 'probe.json')) : {};
+    const expectClear = probe.mode !== 'print' && sessionStartSelectsClear(expected.SessionStart ?? []);
+    const expectedSources = expectClear ? ['startup', 'resume', 'clear'] : ['startup', 'resume'];
     const records = logs(runDir);
     const side = records[0]?.side;
     requireThat(side, `${runDir}: the selection log has no recorder side`);
@@ -279,12 +299,29 @@ export function judgeSelection(runDirs, { sleep = 0 } = {}) {
       if (candidates.length === 1) payload.start = candidates[0];
     }
     const resumeOrder = Math.min(...payloadRecords.filter((r) => r.event === 'SessionStart' && r.value.source === 'resume' && r.start).map((r) => r.start.ordinal));
+    const clearOrder = expectClear ? Math.min(...payloadRecords.filter((r) => r.event === 'SessionStart' && r.value.source === 'clear' && r.start).map((r) => r.start.ordinal)) : Infinity;
     const checks = [
       ...malformedPayloads.map((file) => `malformed payload filename ${file} FAIL`),
       ...(payloadFormats.size > 1 ? [`mixed payload formats ${JSON.stringify([...payloadFormats])} FAIL`] : []),
       ...records.filter((record) => !record.valid).map((record) => `invalid recorder record at ordinal ${record.ordinal} FAIL`),
     ];
     ok &&= malformedPayloads.length === 0 && payloadFormats.size === 1 && records.every((record) => record.valid);
+    /** @type {string|null} */
+    let startupId = null, clearId = null;
+    if (expectClear) {
+      const ofSource = (/** @type {string} */ source) => payloadRecords.filter((r) => r.event === 'SessionStart' && r.value.source === source);
+      const startRecs = ofSource('startup'), resumeRecs = ofSource('resume'), clearRecs = ofSource('clear');
+      const startIds = new Set(startRecs.map((r) => sessionIdIn(r.value)));
+      const resumeIds = new Set(resumeRecs.map((r) => sessionIdIn(r.value)));
+      const clearIds = new Set(clearRecs.map((r) => sessionIdIn(r.value)));
+      const attributed = startRecs.length > 0 && resumeRecs.length > 0 && clearRecs.length > 0
+        && startIds.size === 1 && !startIds.has(null)
+        && resumeIds.size === 1 && [...resumeIds][0] === [...startIds][0]
+        && clearIds.size === 1 && !clearIds.has(null) && [...clearIds][0] !== [...startIds][0]
+        && clearOrder > resumeOrder;
+      if (attributed) { startupId = [...startIds][0]; clearId = [...clearIds][0]; }
+      else { ok = false; checks.push('SessionStart clear session attribution FAIL'); }
+    }
     for (const event of ['SessionStart', 'Stop']) {
       const entries = expected[event];
       requireThat(Array.isArray(entries), `${runDir}: expected entries lack ${event}`);
@@ -300,8 +337,10 @@ export function judgeSelection(runDirs, { sleep = 0 } = {}) {
         const endRecords = records.filter((r) => r.event === event && r.index === index && r.what === 'end');
         const invocations = payloadRecords.filter((r) => r.event === event && r.index === index);
         const timesOut = sleep > 0 && entry && entry.timeout !== undefined && entry.timeout !== null && entry.timeout < sleep;
-        const expectedEnds = timesOut ? 0 : 2;
-        let payloadGood = invocations.length === 2 && invocations.every((r) => r.start)
+        const wantSources = event === 'SessionStart' && entry ? expectedSources.filter((src) => matcherSelects(entry.matcher, src)) : [];
+        const expectedCount = event === 'SessionStart' ? wantSources.length : (expectClear ? 3 : 2);
+        const expectedEnds = timesOut ? 0 : expectedCount;
+        let payloadGood = invocations.length === expectedCount && invocations.every((r) => r.start)
           && startRecords.every((start) => invocations.some((r) => r.start === start));
         for (const invocation of invocations) {
           if (!invocation.start) { payloadGood = false; continue; }
@@ -309,17 +348,22 @@ export function judgeSelection(runDirs, { sleep = 0 } = {}) {
           if (correspondingEnds !== (timesOut ? 0 : 1)) payloadGood = false;
         }
         if (event === 'SessionStart') {
-          payloadGood &&= invocations.filter((r) => r.value.source === 'startup').length === 1
-            && invocations.filter((r) => r.value.source === 'resume').length === 1;
+          payloadGood &&= wantSources.every((src) => invocations.filter((r) => r.value.source === src).length === 1);
+        } else if (expectClear) {
+          payloadGood &&= invocations.filter((r) => r.start?.ordinal < resumeOrder && sessionIdIn(r.value) === startupId).length === 1
+            && invocations.filter((r) => r.start?.ordinal > resumeOrder && r.start?.ordinal < clearOrder && sessionIdIn(r.value) === startupId).length === 1
+            && invocations.filter((r) => r.start?.ordinal > clearOrder && sessionIdIn(r.value) === clearId).length === 1;
         } else {
           payloadGood &&= invocations.filter((r) => r.start?.ordinal < resumeOrder).length === 1
             && invocations.filter((r) => r.start?.ordinal > resumeOrder).length === 1;
         }
-        let entryGood = expectedIndices.has(index) && startRecords.length === 2 && endRecords.length === expectedEnds && payloadGood;
-        if (timesOut) {
+        let entryGood = expectedIndices.has(index) && startRecords.length === expectedCount && endRecords.length === expectedEnds && payloadGood;
+        if (timesOut && expectedCount > 0) {
           // The harness logs the recorder's shell-quoted command words, exactly as prepareSelection writes them.
           const evidence = `${[side, event, index, sleep].map(quote).join(' ')}] timed out after ${timeoutMilliseconds(entry.timeout)}ms`;
-          const eachTurn = debug.every((text) => text.includes(evidence));
+          const need1 = event === 'SessionStart' ? (wantSources.includes('startup') ? 1 : 0) : 1;
+          const need2 = event === 'SessionStart' ? (wantSources.includes('resume') ? 1 : 0) + (wantSources.includes('clear') ? 1 : 0) : (expectClear ? 2 : 1);
+          const eachTurn = (debug[0].split(evidence).length - 1) >= need1 && (debug[1].split(evidence).length - 1) >= need2;
           entryGood &&= eachTurn;
           if (eachTurn) checks.push(`${event} ${index} timed out after ${timeoutMilliseconds(entry.timeout)}ms`);
         }
@@ -475,17 +519,38 @@ export function judgeRoute(runDirs, { route: routeKey, version, mode, sleep = 0,
       const key = typeof value === 'string' ? value : `<${typeof value}>`;
       (groups.get(key) ?? groups.set(key, []).get(key)).push(invocation);
     }
+    const claudeStart = runHarness === 'claude-code' && route.event === 'SessionStart';
+    const sessionIdsFor = (/** @type {string} */ key) => new Set((groups.get(key) ?? []).map((/** @type {any} */ inv) => sessionIdIn(inv.payload.value)).filter((/** @type {string|null} */ id) => id !== null));
+    const priorStartGroup = claudeStart ? [...(groups.get('startup') ?? []), ...(groups.get('resume') ?? [])] : [];
+    const priorMissingId = priorStartGroup.some((/** @type {any} */ inv) => sessionIdIn(inv.payload.value) === null);
+    const priorStartIds = claudeStart ? new Set([...sessionIdsFor('startup'), ...sessionIdsFor('resume')]) : new Set();
+    const knownStartIds = claudeStart ? new Set([...priorStartIds, ...sessionIdsFor('clear')]) : new Set();
     const shown = new Map(cases.map((item) => [item.name, 0]));
     for (const [value, group] of [...groups].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) {
       const selected = entries.filter((entry) => route.field === null || matcherSelects(entry.matcher, value));
       const counts = Object.fromEntries(entries.map((entry) => [entry.index, group.filter((item) => item.start.index === entry.index).length]));
       const firings = selected.map((entry) => counts[entry.index]);
-      const good = selected.length > 0 && firings[0] > 0 && firings.every((count) => count === firings[0])
+      let good = selected.length > 0 && firings[0] > 0 && firings.every((count) => count === firings[0])
         && entries.every((entry) => selected.includes(entry) || counts[entry.index] === 0)
         && new Set(selected.map((entry) => entry.command)).size === selected.length;
+      /** @type {string[]} */
+      const reasons = [];
+      if (claudeStart && value === 'clear') {
+        if (firings[0] > 1) { good = false; reasons.push(`duplicate clear (${firings[0]} invocations)`); }
+        const ids = new Set(group.map((inv) => sessionIdIn(inv.payload.value)));
+        if (ids.has(null)) { good = false; reasons.push('missing clear session_id'); }
+        else if (ids.size !== 1) { good = false; reasons.push(`conflicting clear session_ids ${JSON.stringify([...ids])}`); }
+        else if (priorMissingId) { good = false; reasons.push('prior startup/resume missing session_id'); }
+        else if (priorStartIds.has([...ids][0])) { good = false; reasons.push('clear reused prior session_id'); }
+      } else if (claudeStart && value === 'compact' && knownStartIds.size > 0) {
+        if (group.some((inv) => { const id = sessionIdIn(inv.payload.value); return id === null || !knownStartIds.has(id); })) {
+          good = false; reasons.push('compact session_id not in known sessions');
+        }
+      }
       const item = caseOf(route, cases, group[0].payload.value);
       if (item && good) shown.set(item.name, shown.get(item.name) + firings[0]);
-      const line = `${route.event} ${route.field ?? 'event'}=${value} expected ${JSON.stringify(selected.map((entry) => entry.index))} fired ${JSON.stringify(counts)}${item ? ` case ${item.name}` : ' (outside the route)'}`;
+      const detail = reasons.length ? ` (${reasons.join('; ')})` : '';
+      const line = `${route.event} ${route.field ?? 'event'}=${value} expected ${JSON.stringify(selected.map((entry) => entry.index))} fired ${JSON.stringify(counts)}${item ? ` case ${item.name}` : ' (outside the route)'}${detail}`;
       if (good) checks.push(`${line} PASS`); else fail(line);
     }
     for (const [name, count] of shown) {
@@ -675,11 +740,16 @@ export async function runSelection({ settings, output, side, mode, harness = 'cl
   requireThat(name === null || Object.hasOwn(PROGRAMS, name), `unknown --program; choose from ${Object.keys(PROGRAMS).join(', ')}`);
   const result = prepareSelection({ settings: resolve(settings), output, side, sleep });
   const program = name === null ? null : PROGRAMS[/** @type {keyof typeof PROGRAMS} */ (name)];
-  writeJson(join(result.runDir, 'probe.json'), { side, sleep, mode, program: name ?? 'default' });
+  const expectedEntries = readJson(join(result.runDir, 'expected-entries.json'));
+  const clear = program === null && mode === 'interactive' && sessionStartSelectsClear(expectedEntries.SessionStart ?? []);
+  writeJson(join(result.runDir, 'probe.json'), { side, sleep, mode, program: name ?? 'default', ...(clear ? { clear: true } : {}) });
   const { runClaudeTurns } = await import('./live.mjs');
+  const defaultReplies = clear
+    ? [{ text: 'selection first turn done' }, { text: 'selection resumed turn done' }, { text: 'selection cleared turn done' }, { text: 'unexpected fourth answer' }]
+    : [{ text: 'selection first turn done' }, { text: 'selection resumed turn done' }, { text: 'unexpected third answer' }];
   await runClaudeTurns({ runDir: result.runDir, mode, claude, label: side,
-    replies: program?.replies ?? [{ text: 'selection first turn done' }, { text: 'selection resumed turn done' }, { text: 'unexpected third answer' }],
-    ...(program ? { program } : {}), sleep });
+    replies: program?.replies ?? defaultReplies,
+    ...(program ? { program } : { clear }), sleep });
   return result;
 }
 

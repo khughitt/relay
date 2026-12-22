@@ -20,10 +20,10 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const harness = 'claude-code';
 const routes = new Map([
   // Donor-2: the deployed relay runs familiar, the claim guard and the refresh; turn-pause stays native.
-  ['Stop', { kind: 'turn-end', native: new Map([
+  ['Stop', { kind: 'turn-end', matchers: [undefined], native: new Map([
     ['turn-pause', { args: ['--harness', harness, 'Stop'], branches: ['turn-pause'] }],
   ]) }],
-  ['SessionStart', { kind: 'session-start', matcher: 'startup|resume', native: new Map([
+  ['SessionStart', { kind: 'session-start', matchers: ['startup|resume', 'startup|resume|clear'], native: new Map([
     ['claude-sessionstart', { args: [], branches: ['claude-sessionstart.halt', 'claude-sessionstart.stale', 'claude-sessionstart.index-repair'] }],
     ['claude-profile', { args: [], branches: ['claude-profile'] }],
     ['capture-notice', { args: [], branches: ['capture-notice'] }],
@@ -63,10 +63,12 @@ function composition(snapshot, event, route) {
   requireThat(Array.isArray(entries) && entries.length, `settings have no ${event} hooks`);
   const ordered = [];
   const seen = new Set();
+  const groupMatchers = new Set();
   let deployed;
   for (const entry of entries) {
-    requireThat(entry.matcher === route.matcher && Object.keys(entry).every((key) => ['matcher', 'hooks'].includes(key))
+    requireThat(route.matchers.includes(entry.matcher) && Object.keys(entry).every((key) => ['matcher', 'hooks'].includes(key))
       && Array.isArray(entry.hooks) && entry.hooks.length, `${event} matcher or hook group differs from the route map`);
+    groupMatchers.add(entry.matcher);
     for (const hook of entry.hooks) {
       requireThat(hook.type === 'command' && typeof hook.command === 'string'
         && (hook.timeout === undefined || (Number.isFinite(hook.timeout) && hook.timeout > 0))
@@ -89,6 +91,7 @@ function composition(snapshot, event, route) {
       }
     }
   }
+  requireThat(groupMatchers.size === 1, `${event} matcher or hook group differs from the route map`);
   requireThat(deployed && seen.size === route.native.size, `${event} native composition or deployed relay differs from the route map`);
   return { deployed, ordered };
 }

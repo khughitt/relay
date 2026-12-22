@@ -297,11 +297,12 @@ export async function codexExecTurns({ executable, args, env, cwd, root, owner, 
  * and one expected to fail may say so), and `interactive` drives one startup session through its context
  * (waitFor, has, payload, submit, keys, delay) before the driver exits it.
  * @param {{runDir: string, mode: string, claude?: string, label: string, replies: unknown[], sleep?: number, program?: SessionProgram,
- *   firstPrompt?: string, resumePrompt?: string, firstAnswer?: string, resumedAnswer?: string, model?: string, timeoutMs?: number}} options
+ *   clear?: boolean, firstPrompt?: string, resumePrompt?: string, clearPrompt?: string,
+ *   firstAnswer?: string, resumedAnswer?: string, clearedAnswer?: string, model?: string, timeoutMs?: number}} options
  */
-export async function runClaudeTurns({ runDir, mode, claude, label, replies, sleep = 0, program,
-  firstPrompt = 'selection first', resumePrompt = 'selection resumed',
-  firstAnswer = 'selection first turn done', resumedAnswer = 'selection resumed turn done',
+export async function runClaudeTurns({ runDir, mode, claude, label, replies, sleep = 0, program, clear = false,
+  firstPrompt = 'selection first', resumePrompt = 'selection resumed', clearPrompt = 'selection cleared',
+  firstAnswer = 'selection first turn done', resumedAnswer = 'selection resumed turn done', clearedAnswer = 'selection cleared turn done',
   model = 'claude-haiku-5-5', timeoutMs = 120000 }) {
   requireThat(typeof label === 'string' && label.length > 0, 'runClaudeTurns needs a caller-supplied label');
   requireThat(Array.isArray(replies) && replies.length > 0, 'runClaudeTurns needs a caller-supplied stub reply program');
@@ -343,7 +344,7 @@ export async function runClaudeTurns({ runDir, mode, claude, label, replies, sle
     } else if (mode === 'interactive') {
       const terminal = privateTmux({ root, label, owner, log: driver });
       try {
-        const round = async (/** @type {string} */ prompt, /** @type {string} */ answer, /** @type {string|null} */ resume, /** @type {number} */ number) => {
+        const round = async (/** @type {string} */ prompt, /** @type {string} */ answer, /** @type {string|null} */ resume, /** @type {number} */ number, /** @type {boolean} */ runClear = false) => {
           const args = [common, '--permission-mode', 'default', ...(resume ? ['--resume', resume] : []),
             '--debug', 'hooks', '--debug-file', join(root, `debug-${number}.log`)].flat();
           await terminal.start(['env', '-i', ...Object.entries(env).map(([key, value]) => `${key}=${value}`), executable, ...args].map(shellQuote).join(' '), work);
@@ -351,14 +352,23 @@ export async function runClaudeTurns({ runDir, mode, claude, label, replies, sle
           await terminal.submit(prompt);
           await terminal.waitFor('turn reply', async () => (await terminal.pane()).includes(answer));
           await delay(Math.round(sleep * 1000) + 4000);
+          if (runClear) {
+            await terminal.submit('/clear');
+            await terminal.waitFor('SessionStart clear payload', payloadSeen(root, 'SessionStart', { source: 'clear' }), 60000);
+            await delay(Math.round(sleep * 1000) + 1000);
+            await terminal.waitFor('prompt ready after clear', async () => (await terminal.pane()).includes('for shortcuts'), 60000);
+            await terminal.submit(clearPrompt);
+            await terminal.waitFor('cleared turn reply', async () => (await terminal.pane()).includes(clearedAnswer), 60000);
+            await delay(Math.round(sleep * 1000) + 4000);
+          }
           await terminal.submit('/exit');
           await terminal.waitFor('session exit', async () => !(await terminal.alive()));
         };
-        await round(firstPrompt, firstAnswer, null, 1);
+        await round(firstPrompt, firstAnswer, null, 1, false);
         const projects = readdirSync(join(home, '.claude/projects'), { recursive: true, withFileTypes: true });
         const transcripts = projects.filter((entry) => entry.isFile() && /^[0-9a-f-]{36}\.jsonl$/.test(entry.name));
         requireThat(transcripts.length === 1, `expected one interactive transcript, found ${transcripts.length}`);
-        await round(resumePrompt, resumedAnswer, transcripts[0].name.slice(0, -6), 2);
+        await round(resumePrompt, resumedAnswer, transcripts[0].name.slice(0, -6), 2, clear);
       } finally {
         terminal.close();
       }

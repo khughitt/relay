@@ -1290,3 +1290,103 @@ test('readVersion and agy\'s prepare read the same version from the same --versi
     assert.equal((await preparedIdentity(binary, dir)).version, version, `prepare of agy ${printed}`);
   }
 });
+
+test('hourly contract watch over widened Claude SessionStart keeps one relay writer, shows clear interactively, marks clear not-applicable in print, and preserves pre-cutover hosts', async (t) => {
+  // Break caught (hq-98b239 design §6, review round 8 M1 & I2): planHooks defaults to startup|resume; laying it over
+  // widened startup|resume|clear settings left two relay writers and an unshown clear case, while unquoted PATH=...
+  // broke commandWords. Pre-cutover startup|resume hosts must stay on startup|resume so clear is not published early.
+  const workload = join(root, 'scripts/hook-qualification/workload.json');
+  const bindings = bindingsFor('claude-code');
+  const compactCmd = "/usr/bin/env -u CLAUDE_ENV_FILE 'PATH=/home/u/.local/bin:/usr/bin:/bin' /usr/bin/python3 ~/lore/hooks/claude-profile";
+  const hostSettingsFor = (relayMatcher) => ({ hooks: {
+    SessionStart: [
+      { matcher: 'startup|resume|clear|compact', hooks: [{ type: 'command', timeout: 5, command: 'lore hook checkout-rules' }] },
+      { matcher: 'startup|resume|clear', hooks: [{ type: 'command', timeout: 5, command: 'tasks notices --pretty' }] },
+      { matcher: relayMatcher, hooks: [{ type: 'command', timeout: 600, command: relayHook('SessionStart') }] },
+      { matcher: 'compact', hooks: [{ type: 'command', timeout: 5, command: compactCmd }] },
+    ],
+    Stop: [{ hooks: [{ type: 'command', timeout: 600, command: relayHook('Stop') }] }],
+  } });
+
+  const manifestDir = join(scratch(t), 'claude-start-manifest');
+  mkdirSync(join(manifestDir, 'fixture', 'cwd'), { recursive: true });
+  const manifestFile = join(manifestDir, 'start.json');
+  writeFileSync(manifestFile, JSON.stringify({ schema: 1, host: 'host-a', manifests: [{
+    harness: 'claude-code', event: 'SessionStart', fixture: 'fixture',
+    payload: { session_id: 's1', transcript_path: '/t/s1.jsonl', hook_event_name: 'SessionStart', source: 'startup', model: 'claude-haiku-5-5' },
+  }] }));
+
+  const runClaudeWatch = async (name, { relayMatcher, mode }) => {
+    const dir = join(scratch(t), name), hostSettings = join(dir, 'settings.json'), runDir = join(dir, 'run');
+    mkdirSync(runDir, { recursive: true });
+    writeFileSync(hostSettings, JSON.stringify(hostSettingsFor(relayMatcher), null, 2));
+    let plannedSettings = null;
+    const findings = await harnessSelection({
+      harness: 'claude-code', runDir, mode, version: '2.1.355', binary: '/usr/bin/claude', label: `claude-watch-${name}`,
+      bindings, settings: hostSettings, manifestSets: [manifestFile], workload, checkout: root,
+      run: async ({ settings, output, side, mode: runMode, program }) => {
+        if (program === null) plannedSettings = JSON.parse(readFileSync(settings, 'utf8'));
+        const prepared = prepareSelection({ settings, output, side });
+        writeFileSync(join(prepared.runDir, 'probe.json'), JSON.stringify({ side, sleep: 0, mode: runMode, program: program ?? 'default' }));
+        writeFileSync(join(prepared.runDir, 'claude-version.txt'), '2.1.355 (Claude Code)\n');
+        const cwd = join(prepared.runDir, 'work');
+        const s1 = '11111111-1111-4111-8111-111111111111', s2 = '22222222-2222-4222-8222-222222222222';
+        if (program === null) {
+          const settingsFile = join(prepared.runDir, 'home/.claude/settings.json');
+          fireHooks(settingsFile, { session_id: s1, transcript_path: `/t/${s1}.jsonl`, cwd, hook_event_name: 'SessionStart', source: 'startup', model: 'claude-haiku-5-5' });
+          fireHooks(settingsFile, { session_id: s1, transcript_path: `/t/${s1}.jsonl`, cwd, hook_event_name: 'Stop', stop_hook_active: false });
+          fireHooks(settingsFile, { session_id: s1, transcript_path: `/t/${s1}.jsonl`, cwd, hook_event_name: 'SessionStart', source: 'resume', model: 'claude-haiku-5-5' });
+          fireHooks(settingsFile, { session_id: s1, transcript_path: `/t/${s1}.jsonl`, cwd, hook_event_name: 'Stop', stop_hook_active: false });
+          if (runMode === 'interactive' && relayMatcher === 'startup|resume|clear') {
+            fireHooks(settingsFile, { session_id: s2, transcript_path: `/t/${s2}.jsonl`, cwd, hook_event_name: 'SessionStart', source: 'clear' });
+            fireHooks(settingsFile, { session_id: s2, transcript_path: `/t/${s2}.jsonl`, cwd, hook_event_name: 'Stop', stop_hook_active: false });
+          }
+        }
+        return prepared;
+      },
+    });
+    return { findings, plannedSettings };
+  };
+
+  // Widened interactive: one relay writer (startup|resume|clear), compact group kept, clear shown & decoded.
+  const wideInt = await runClaudeWatch('wide-interactive', { relayMatcher: 'startup|resume|clear', mode: 'interactive' });
+  const relayGroupsInt = wideInt.plannedSettings.hooks.SessionStart.filter((g) => g.hooks.some((h) => h.command.includes('relay.js')));
+  assert.equal(relayGroupsInt.length, 1, 'exactly one relay SessionStart writer');
+  assert.equal(relayGroupsInt[0].matcher, 'startup|resume|clear');
+  assert.ok(wideInt.plannedSettings.hooks.SessionStart.some((g) => g.matcher === 'compact' && g.hooks[0].command === compactCmd));
+  assert.equal(wideInt.findings.selection('SessionStart').finding.status, 'passed', wideInt.findings.selection('SessionStart').finding.evidence.join('; '));
+  assert.deepEqual(wideInt.findings.selection('SessionStart').cases, ['clear', 'resume', 'startup']);
+  assert.equal(wideInt.findings.decode('SessionStart').status, 'passed', wideInt.findings.decode('SessionStart').evidence.join('; '));
+
+  // Widened print: one relay writer, clear not-applicable in print, selection & decode pass on startup|resume.
+  const widePrint = await runClaudeWatch('wide-print', { relayMatcher: 'startup|resume|clear', mode: 'print' });
+  assert.equal(widePrint.plannedSettings.hooks.SessionStart.filter((g) => g.hooks.some((h) => h.command.includes('relay.js'))).length, 1);
+  assert.equal(widePrint.findings.selection('SessionStart').finding.status, 'passed', widePrint.findings.selection('SessionStart').finding.evidence.join('; '));
+  assert.deepEqual(widePrint.findings.selection('SessionStart').cases, ['resume', 'startup']);
+  assert.match(widePrint.findings.selection('SessionStart').finding.evidence[0], /case clear: not applicable in print mode/);
+  assert.equal(widePrint.findings.decode('SessionStart').status, 'passed', widePrint.findings.decode('SessionStart').evidence.join('; '));
+
+  // Pre-cutover interactive: stays on startup|resume, never widens or publishes clear prematurely (Sequencing I2).
+  const preInt = await runClaudeWatch('pre-interactive', { relayMatcher: 'startup|resume', mode: 'interactive' });
+  const relayGroupsPre = preInt.plannedSettings.hooks.SessionStart.filter((g) => g.hooks.some((h) => h.command.includes('relay.js')));
+  assert.equal(relayGroupsPre.length, 1);
+  assert.equal(relayGroupsPre[0].matcher, 'startup|resume');
+  assert.equal(preInt.findings.selection('SessionStart').finding.status, 'passed');
+  assert.deepEqual(preInt.findings.selection('SessionStart').cases, ['resume', 'startup']);
+
+  // Duplicate or unsupported host SessionStart relay shapes are refused explicitly instead of appending a second writer.
+  for (const [label, sessionStart, pattern] of [
+    ['two groups', [...hostSettingsFor('startup|resume|clear').hooks.SessionStart, { matcher: 'startup|resume', hooks: [{ type: 'command', timeout: 600, command: relayHook('SessionStart') }] }], /duplicate relay writers/],
+    ['two hooks in one group', [{ matcher: 'startup|resume|clear', hooks: [{ type: 'command', timeout: 600, command: relayHook('SessionStart') }, { type: 'command', timeout: 600, command: relayHook('SessionStart') }] }], /duplicate relay writers/],
+    ['shared group with native', [{ matcher: 'startup|resume|clear', hooks: [{ type: 'command', timeout: 5, command: 'tasks notices --pretty' }, { type: 'command', timeout: 600, command: relayHook('SessionStart') }] }], /shares its group/],
+    ['widened onto compact', [{ matcher: 'startup|resume|clear|compact', hooks: [{ type: 'command', timeout: 600, command: relayHook('SessionStart') }] }], /unsupported/],
+    ['wildcard matcher', [{ matcher: '*', hooks: [{ type: 'command', timeout: 600, command: relayHook('SessionStart') }] }], /unsupported/],
+    ['reordered pre-cutover', [{ matcher: 'resume|startup', hooks: [{ type: 'command', timeout: 600, command: relayHook('SessionStart') }] }], /unsupported/],
+  ]) {
+    const badDir = join(scratch(t), `bad-${label.replace(/\s+/g, '-')}`), badSettings = join(badDir, 'settings.json');
+    mkdirSync(badDir, { recursive: true });
+    writeFileSync(badSettings, JSON.stringify({ hooks: { SessionStart: sessionStart, Stop: hostSettingsFor('startup|resume').hooks.Stop } }, null, 2));
+    await assert.rejects(harnessSelection({ harness: 'claude-code', runDir: join(badDir, 'run'), mode: 'interactive', version: '2.1.355',
+      binary: '/usr/bin/claude', label, bindings, settings: badSettings, manifestSets: [manifestFile], workload, checkout: root }), pattern, label);
+  }
+});

@@ -908,3 +908,167 @@ test('a fake agy selection run refuses a visible network interface and a non-int
   await assert.rejects(runSelection({ harness: 'agy', settings: source, output: join(dir, 'print'), side: 'candidate', mode: 'print', network: () => ['lo'] }), /interactive/);
   assert.deepEqual(readdirSync(dir).sort(), ['agy-hooks.json']);
 });
+
+// ---- Claude Code SessionStart:clear qualification (relay-a4e976) ----
+
+const widenedSessionStartSettings = () => ({ hooks: {
+  SessionStart: [
+    { matcher: 'startup|resume|clear|compact', hooks: [{ type: 'command', timeout: 5, command: 'lore hook checkout-rules' }] },
+    { matcher: 'startup|resume|clear', hooks: [{ type: 'command', timeout: 5, command: 'tasks notices --pretty' }] },
+    { matcher: 'startup|resume|clear', hooks: [{ type: 'command', timeout: 600, command: relayHook('SessionStart') }] },
+    { matcher: 'compact', hooks: [{ type: 'command', timeout: 5, command: "/usr/bin/env -u CLAUDE_ENV_FILE 'PATH=/home/u/.local/bin:/usr/bin:/bin' /usr/bin/python3 ~/lore/hooks/claude-profile" }] },
+  ],
+  Stop: [{ hooks: [{ type: 'command', timeout: 600, command: relayHook('Stop') }] }],
+} });
+
+function clearSelectionRun(t, name, { mode = 'interactive', version = '2.1.355', events = null, ignoreMatchers = false } = {}) {
+  const dir = join(scratch(t), name), source = join(dir, 'settings.json'), runDir = join(dir, 'run');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(source, JSON.stringify(widenedSessionStartSettings()));
+  const prepared = invoke(dir, ['prepare', '--settings', source, '--output', runDir, '--side', 'candidate']);
+  assert.equal(prepared.status, 0, prepared.stderr);
+  writeJson(join(runDir, 'probe.json'), { side: 'candidate', sleep: 0, mode, program: 'default', ...(mode === 'interactive' ? { clear: true } : {}) });
+  writeFileSync(join(runDir, 'claude-version.txt'), `${version} (Claude Code)\n`);
+  const cwd = join(runDir, 'work');
+  const s1 = '11111111-1111-4111-8111-111111111111', s2 = '22222222-2222-4222-8222-222222222222';
+  const defaultEvents = mode === 'interactive'
+    ? [
+      { hook_event_name: 'SessionStart', source: 'startup', session_id: s1, transcript_path: `/t/${s1}.jsonl`, cwd, model: 'claude-haiku-5-5' },
+      { hook_event_name: 'Stop', session_id: s1, transcript_path: `/t/${s1}.jsonl`, cwd, stop_hook_active: false },
+      { hook_event_name: 'SessionStart', source: 'resume', session_id: s1, transcript_path: `/t/${s1}.jsonl`, cwd, model: 'claude-haiku-5-5' },
+      { hook_event_name: 'Stop', session_id: s1, transcript_path: `/t/${s1}.jsonl`, cwd, stop_hook_active: false },
+      { hook_event_name: 'SessionStart', source: 'clear', session_id: s2, transcript_path: `/t/${s2}.jsonl`, cwd },
+      { hook_event_name: 'Stop', session_id: s2, transcript_path: `/t/${s2}.jsonl`, cwd, stop_hook_active: false },
+    ]
+    : [
+      { hook_event_name: 'SessionStart', source: 'startup', session_id: s1, transcript_path: `/t/${s1}.jsonl`, cwd, model: 'claude-haiku-5-5' },
+      { hook_event_name: 'Stop', session_id: s1, transcript_path: `/t/${s1}.jsonl`, cwd, stop_hook_active: false },
+      { hook_event_name: 'SessionStart', source: 'resume', session_id: s1, transcript_path: `/t/${s1}.jsonl`, cwd, model: 'claude-haiku-5-5' },
+      { hook_event_name: 'Stop', session_id: s1, transcript_path: `/t/${s1}.jsonl`, cwd, stop_hook_active: false },
+    ];
+  for (const payload of events ?? defaultEvents) fireHooks(join(runDir, 'home/.claude/settings.json'), payload, { ignoreMatchers });
+  return { runDir, s1, s2, cwd };
+}
+
+test('SessionStart clear verdict passes with one attributed clear on a new session id and rejects missing, duplicate, misattributed or compact-substituted evidence', async (t) => {
+  // Break caught: widened SessionStart must prove one clear firing per selected handler on a distinct session UUID,
+  // reject missing/duplicate/reused-id/split-id clear evidence, and never count compaction as a new session.
+  const { judgeRoute } = await selectionModule();
+  const good = clearSelectionRun(t, 'good');
+  assert.equal(invoke(dirname(good.runDir), ['verdict', good.runDir]).status, 0);
+  const goodRoute = judgeRoute([good.runDir], { route: 'SessionStart', version: '2.1.355', mode: 'interactive' });
+  assert.equal(goodRoute.ok, true, goodRoute.reports[0].checks.join(' | '));
+  assert.deepEqual(goodRoute.reports[0].cases, ['clear', 'resume', 'startup']);
+
+  // Missing clear fails both judgeSelection and judgeRoute.
+  const { s1, s2, cwd } = good;
+  const baseTwo = [
+    { hook_event_name: 'SessionStart', source: 'startup', session_id: s1, transcript_path: `/t/${s1}.jsonl`, cwd, model: 'm' },
+    { hook_event_name: 'Stop', session_id: s1, transcript_path: `/t/${s1}.jsonl`, cwd, stop_hook_active: false },
+    { hook_event_name: 'SessionStart', source: 'resume', session_id: s1, transcript_path: `/t/${s1}.jsonl`, cwd, model: 'm' },
+    { hook_event_name: 'Stop', session_id: s1, transcript_path: `/t/${s1}.jsonl`, cwd, stop_hook_active: false },
+  ];
+  const missing = clearSelectionRun(t, 'missing-clear', { events: baseTwo });
+  assert.equal(invoke(dirname(missing.runDir), ['verdict', missing.runDir]).status, 1);
+  const missingRoute = judgeRoute([missing.runDir], { route: 'SessionStart', version: '2.1.355', mode: 'interactive' });
+  assert.equal(missingRoute.ok, false);
+  assert.ok(missingRoute.reports[0].checks.includes('case clear: not shown FAIL'));
+
+  // Duplicate clear (two clear invocations) fails both verdicts.
+  const dup = clearSelectionRun(t, 'dup-clear', { events: [
+    ...baseTwo,
+    { hook_event_name: 'SessionStart', source: 'clear', session_id: s2, transcript_path: `/t/${s2}.jsonl`, cwd },
+    { hook_event_name: 'SessionStart', source: 'clear', session_id: s2, transcript_path: `/t/${s2}.jsonl`, cwd },
+    { hook_event_name: 'Stop', session_id: s2, transcript_path: `/t/${s2}.jsonl`, cwd, stop_hook_active: false },
+  ] });
+  assert.equal(invoke(dirname(dup.runDir), ['verdict', dup.runDir]).status, 1);
+  const dupRoute = judgeRoute([dup.runDir], { route: 'SessionStart', version: '2.1.355', mode: 'interactive' });
+  assert.equal(dupRoute.ok, false);
+  assert.equal(selectionFinding('probe', dupRoute.reports[0], 'SessionStart').finding.status, 'drift', 'duplicate clear is drift, not unknown');
+
+  // Reused session_id (clear has s1 instead of new s2) fails both verdicts as drift.
+  const reused = clearSelectionRun(t, 'reused-id', { events: [
+    ...baseTwo,
+    { hook_event_name: 'SessionStart', source: 'clear', session_id: s1, transcript_path: `/t/${s1}.jsonl`, cwd },
+    { hook_event_name: 'Stop', session_id: s1, transcript_path: `/t/${s1}.jsonl`, cwd, stop_hook_active: false },
+  ] });
+  assert.equal(invoke(dirname(reused.runDir), ['verdict', reused.runDir]).status, 1);
+  const reusedRoute = judgeRoute([reused.runDir], { route: 'SessionStart', version: '2.1.355', mode: 'interactive' });
+  assert.equal(reusedRoute.ok, false);
+  assert.equal(selectionFinding('probe', reusedRoute.reports[0], 'SessionStart').finding.status, 'drift');
+
+  // Split session_id across selected handlers on clear fails both verdicts as drift.
+  const split = clearSelectionRun(t, 'split-id');
+  const clearFiles = readdirSync(join(split.runDir, 'payloads')).filter((f) => f.startsWith('SessionStart-2-')).sort();
+  const clearPayloadFile = clearFiles.find((f) => readJson(join(split.runDir, 'payloads', f)).source === 'clear');
+  const mutated = readJson(join(split.runDir, 'payloads', clearPayloadFile));
+  mutated.session_id = '33333333-3333-4333-8333-333333333333';
+  writeJson(join(split.runDir, 'payloads', clearPayloadFile), mutated);
+  assert.equal(invoke(dirname(split.runDir), ['verdict', split.runDir]).status, 1);
+  const splitRoute = judgeRoute([split.runDir], { route: 'SessionStart', version: '2.1.355', mode: 'interactive' });
+  assert.equal(splitRoute.ok, false);
+  assert.equal(selectionFinding('probe', splitRoute.reports[0], 'SessionStart').finding.status, 'drift');
+
+  // Compaction cannot substitute for clear, and firing relay on compact fails; compact on s1 alongside clear on s2 passes judgeRoute as outside the route.
+  const compactOnly = clearSelectionRun(t, 'compact-instead', { events: [
+    ...baseTwo,
+    { hook_event_name: 'SessionStart', source: 'compact', session_id: s1, transcript_path: `/t/${s1}.jsonl`, cwd, model: 'm' },
+  ] });
+  assert.equal(invoke(dirname(compactOnly.runDir), ['verdict', compactOnly.runDir]).status, 1);
+  assert.equal(judgeRoute([compactOnly.runDir], { route: 'SessionStart', version: '2.1.355', mode: 'interactive' }).ok, false);
+
+  const compactWithClear = clearSelectionRun(t, 'compact-and-clear', { events: [
+    ...baseTwo,
+    { hook_event_name: 'SessionStart', source: 'compact', session_id: s1, transcript_path: `/t/${s1}.jsonl`, cwd, model: 'm' },
+    { hook_event_name: 'SessionStart', source: 'clear', session_id: s2, transcript_path: `/t/${s2}.jsonl`, cwd },
+    { hook_event_name: 'Stop', session_id: s2, transcript_path: `/t/${s2}.jsonl`, cwd, stop_hook_active: false },
+  ] });
+  const routeCompact = judgeRoute([compactWithClear.runDir], { route: 'SessionStart', version: '2.1.355', mode: 'interactive' });
+  assert.equal(routeCompact.ok, true, routeCompact.reports[0].checks.join(' | '));
+  assert.deepEqual(routeCompact.reports[0].cases, ['clear', 'resume', 'startup']);
+  assert.ok(routeCompact.reports[0].checks.some((line) => /source=compact expected \[0,3\] .*\(outside the route\) PASS/.test(line)));
+
+  // Compaction claiming a brand-new session id fails judgeRoute as drift.
+  const compactNewId = clearSelectionRun(t, 'compact-new-id', { events: [
+    ...baseTwo,
+    { hook_event_name: 'SessionStart', source: 'compact', session_id: '44444444-4444-4444-8444-444444444444', transcript_path: '/t/4.jsonl', cwd, model: 'm' },
+    { hook_event_name: 'SessionStart', source: 'clear', session_id: s2, transcript_path: `/t/${s2}.jsonl`, cwd },
+    { hook_event_name: 'Stop', session_id: s2, transcript_path: `/t/${s2}.jsonl`, cwd, stop_hook_active: false },
+  ] });
+  assert.equal(judgeRoute([compactNewId.runDir], { route: 'SessionStart', version: '2.1.355', mode: 'interactive' }).ok, false);
+
+  // Print mode keeps startup and resume passing and excuses clear only when named notApplicable.
+  const printRun = clearSelectionRun(t, 'print', { mode: 'print' });
+  assert.equal(invoke(dirname(printRun.runDir), ['verdict', printRun.runDir]).status, 0);
+  const printExcused = judgeRoute([printRun.runDir], { route: 'SessionStart', version: '2.1.355', mode: 'print', notApplicable: ['clear'] });
+  assert.equal(printExcused.ok, true, printExcused.reports[0].checks.join(' | '));
+  assert.deepEqual(printExcused.reports[0].cases, ['resume', 'startup']);
+  assert.ok(printExcused.reports[0].checks.includes('case clear: not applicable in print mode'));
+
+  // Missing session_id on present startup/resume payloads fails clear attribution in judgeRoute as drift (F3).
+  const missingPriorId = clearSelectionRun(t, 'missing-prior-id', { events: [
+    { hook_event_name: 'SessionStart', source: 'startup', transcript_path: '/t/s1.jsonl', cwd, model: 'm' },
+    { hook_event_name: 'Stop', session_id: s1, transcript_path: `/t/${s1}.jsonl`, cwd, stop_hook_active: false },
+    { hook_event_name: 'SessionStart', source: 'resume', transcript_path: '/t/s1.jsonl', cwd, model: 'm' },
+    { hook_event_name: 'Stop', session_id: s1, transcript_path: `/t/${s1}.jsonl`, cwd, stop_hook_active: false },
+    { hook_event_name: 'SessionStart', source: 'clear', session_id: s2, transcript_path: `/t/${s2}.jsonl`, cwd },
+    { hook_event_name: 'Stop', session_id: s2, transcript_path: `/t/${s2}.jsonl`, cwd, stop_hook_active: false },
+  ] });
+  const missingPriorRoute = judgeRoute([missingPriorId.runDir], { route: 'SessionStart', version: '2.1.355', mode: 'interactive' });
+  assert.equal(missingPriorRoute.ok, false);
+  assert.equal(selectionFinding('probe', missingPriorRoute.reports[0], 'SessionStart').finding.status, 'drift');
+
+  // Timing variant (--sleep 8) requires SessionStart:clear timeout evidence in debug-2.log (two round-2 timeouts for startup|resume|clear) (F2).
+  const timed = clearSelectionRun(t, 'timed-clear');
+  const timedExpected = readJson(join(timed.runDir, 'expected-entries.json'));
+  timedExpected.SessionStart[0].timeout = 600;
+  writeJson(join(timed.runDir, 'expected-entries.json'), timedExpected);
+  const timedLog = readFileSync(join(timed.runDir, 'selection.log'), 'utf8').split('\n').filter((line) => !(line.startsWith('candidate SessionStart 1 ') && line.includes(' end '))).join('\n');
+  writeFileSync(join(timed.runDir, 'selection.log'), timedLog);
+  const timeoutLine = `2026-12-22T00:00:00.000Z [DEBUG] Hooks: SessionStart ['/usr/bin/node' '/x/selection.mjs' 'record' '/run' 'candidate' 'SessionStart' '1' '8'] timed out after 5000ms (5010ms)\n`;
+  writeFileSync(join(timed.runDir, 'debug-1.log'), timeoutLine);
+  writeFileSync(join(timed.runDir, 'debug-2.log'), timeoutLine);
+  assert.equal(invoke(dirname(timed.runDir), ['verdict', '--sleep', '8', timed.runDir]).status, 1, 'one debug-2 timeout cannot cover both resume and clear');
+  writeFileSync(join(timed.runDir, 'debug-2.log'), timeoutLine.repeat(2));
+  assert.equal(invoke(dirname(timed.runDir), ['verdict', '--sleep', '8', timed.runDir]).status, 0, 'two debug-2 timeouts cover resume and clear');
+});

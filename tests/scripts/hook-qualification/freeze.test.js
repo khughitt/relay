@@ -755,3 +755,36 @@ test('agy: retained branches follow the composition', async (t) => {
     refusedWith(f, /the Stop template branches do not match the route map/);
   });
 });
+
+test('SessionStart freeze accepts startup|resume|clear and rejects compact or mixed matchers', async (t) => {
+  await t.test('startup|resume|clear', (tt) => {
+    const f = setup(tt, 'SessionStart', 'session-start', 'startup|resume|clear', start);
+    const result = f.freeze();
+    assert.equal(result.status, 0, result.stderr);
+    const [manifest] = JSON.parse(readFileSync(join(f.output, 'sessionstart-manifest.json'), 'utf8')).manifests;
+    validateManifest(manifest, { harness: 'claude-code', event: 'SessionStart' });
+  });
+  for (const bad of ['startup|resume|clear|compact', 'compact', '*']) {
+    await t.test(`rejects ${bad}`, (tt) => {
+      const f = setup(tt, 'SessionStart', 'session-start', bad, start);
+      const result = f.freeze();
+      assert.equal(result.status, 1, result.stdout);
+      assert.match(result.stderr, /SessionStart matcher or hook group differs from the route map/);
+      assert.equal(existsSync(f.output), false);
+    });
+  }
+  await t.test('rejects mixed startup|resume and startup|resume|clear groups', (tt) => {
+    const f = setup(tt, 'SessionStart', 'session-start', 'startup|resume', start);
+    const mixed = { hooks: { SessionStart: [
+      { matcher: 'startup|resume', hooks: f.hooks.slice(0, 2) },
+      { matcher: 'startup|resume|clear', hooks: f.hooks.slice(2) },
+    ] } };
+    const liveSha256 = f.write(f.snapshot, mixed);
+    f.write(f.settings, { ...mixed, modelSettings: { 'claude-opus-5-5': { effortLevel: 'high' } } });
+    f.write(join(f.root, 'settings-identity.json'), { ...f.identity, liveSha256 });
+    const result = f.freeze();
+    assert.equal(result.status, 1, result.stdout);
+    assert.match(result.stderr, /SessionStart matcher or hook group differs from the route map/);
+    assert.equal(existsSync(f.output), false);
+  });
+});

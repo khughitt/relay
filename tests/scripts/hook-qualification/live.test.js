@@ -354,3 +354,91 @@ console.log(JSON.stringify({ type: 'turn.completed' }));
     assert.equal(result.status, 0, `${route}: ${result.stderr || result.stdout}`);
   }
 });
+
+test('selection run drives interactive /clear with a new session id when SessionStart selects clear, and keeps print mode at two turns', { skip: tmux ? false : 'tmux is not installed' }, async (t) => {
+  // Break caught: interactive default selection must exercise /clear after resume with a fresh session UUID
+  // when SessionStart selects clear, while print mode stays on startup + resume with clear non-applicable.
+  const dir = scratch(t);
+  const fixture = pathToFileURL(join(root, 'tests/fixtures/hook-harness.mjs')).href;
+  const fake = join(dir, 'fake-claude-clear.mjs');
+  writeFileSync(fake, `#!/usr/bin/env node
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fireHooks } from ${JSON.stringify(fixture)};
+const argv = process.argv.slice(2);
+if (argv.includes('--version')) { console.log('2.1.355 (Claude Code)'); process.exit(0); }
+const settings = join(process.env.CLAUDE_CONFIG_DIR, 'settings.json');
+const s1 = '11111111-1111-4111-8111-111111111111';
+const s2 = '22222222-2222-4222-8222-222222222222';
+const resume = argv.includes('--resume');
+if (argv.includes('-p')) {
+  const fire = (payload) => fireHooks(settings, { session_id: s1, transcript_path: '/t/' + s1 + '.jsonl', cwd: process.cwd(), ...payload });
+  fire({ hook_event_name: 'SessionStart', source: resume ? 'resume' : 'startup', model: 'claude-haiku-5-5' });
+  fire({ hook_event_name: 'Stop', stop_hook_active: false });
+  process.stdout.write(JSON.stringify({ session_id: s1 }));
+  process.exit(0);
+}
+let current = s1;
+const fire = (payload) => fireHooks(settings, { session_id: current, transcript_path: '/t/' + current + '.jsonl', cwd: process.cwd(), ...payload });
+const say = (text) => process.stdout.write(text + '\\r\\n');
+if (!resume) {
+  const proj = join(process.env.CLAUDE_CONFIG_DIR, 'projects', 'work');
+  mkdirSync(proj, { recursive: true });
+  writeFileSync(join(proj, s1 + '.jsonl'), '{}\\n');
+}
+fire({ hook_event_name: 'SessionStart', source: resume ? 'resume' : 'startup', model: 'claude-haiku-5-5' });
+say('? for shortcuts');
+let line = '';
+process.stdin.setRawMode(true);
+process.stdin.on('data', (chunk) => {
+  for (const ch of chunk.toString('utf8')) {
+    if (ch !== '\\r') { line += ch; continue; }
+    const text = line; line = '';
+    if (text === '/exit') { fire({ hook_event_name: 'SessionEnd', reason: 'prompt_input_exit' }); process.exit(0); }
+    if (text === '/clear') {
+      fire({ hook_event_name: 'SessionEnd', reason: 'clear' });
+      current = s2;
+      fire({ hook_event_name: 'SessionStart', source: 'clear' });
+      say('? for shortcuts');
+      continue;
+    }
+    fire({ hook_event_name: 'Stop', stop_hook_active: false });
+    if (text === 'selection first') say('selection first turn done');
+    else if (text === 'selection resumed') say('selection resumed turn done');
+    else if (text === 'selection cleared') say('selection cleared turn done');
+    say('? for shortcuts');
+  }
+});
+`, { mode: 0o755 });
+  const relayStart = `'/usr/bin/node' '/opt/relay/bin/relay.js' hook --harness claude-code --outer-ms 600000 --subscribers '/cfg/s.json' SessionStart`;
+  const relayStop = `'/usr/bin/node' '/opt/relay/bin/relay.js' hook --harness claude-code --outer-ms 600000 --subscribers '/cfg/s.json' Stop`;
+  const settings = join(dir, 'settings.json');
+  writeFileSync(settings, JSON.stringify({ hooks: {
+    SessionStart: [
+      { matcher: 'startup|resume|clear|compact', hooks: [{ type: 'command', timeout: 5, command: 'lore hook checkout-rules' }] },
+      { matcher: 'startup|resume|clear', hooks: [{ type: 'command', timeout: 5, command: 'tasks notices --pretty' }] },
+      { matcher: 'startup|resume|clear', hooks: [{ type: 'command', timeout: 600, command: relayStart }] },
+      { matcher: 'compact', hooks: [{ type: 'command', timeout: 5, command: "/usr/bin/env -u CLAUDE_ENV_FILE 'PATH=/usr/bin:/bin' /usr/bin/python3 ~/lore/hooks/claude-profile" }] },
+    ],
+    Stop: [{ hooks: [{ type: 'command', timeout: 600, command: relayStop }] }],
+  } }));
+  const env = childEnv(dir);
+  const interactiveDir = join(dir, 'run-interactive');
+  const runInt = spawnSync(process.execPath, [selection, 'run', '--settings', settings, '--output', interactiveDir,
+    '--side', 'candidate', '--mode', 'interactive', '--claude', fake], { encoding: 'utf8', env, timeout: 90000 });
+  assert.equal(runInt.status, 0, `${runInt.stderr || runInt.stdout}\n${readFileSync(join(interactiveDir, 'driver.log'), 'utf8')}`);
+  const verdictInt = spawnSync(process.execPath, [selection, 'verdict', interactiveDir], { encoding: 'utf8', env });
+  assert.equal(verdictInt.status, 0, verdictInt.stderr || verdictInt.stdout);
+  assert.match(verdictInt.stdout, /SessionStart .*PASS/);
+  assert.match(verdictInt.stdout, /Stop .*PASS/);
+  const routeInt = spawnSync(process.execPath, [selection, 'verdict', '--route', 'SessionStart', '--version', '2.1.355', '--mode', 'interactive', interactiveDir], { encoding: 'utf8', env });
+  assert.equal(routeInt.status, 0, routeInt.stderr || routeInt.stdout);
+  assert.match(routeInt.stdout, /source=clear expected \[0,1,2\] fired \{"0":1,"1":1,"2":1,"3":0\} case clear PASS/);
+
+  const printDir = join(dir, 'run-print');
+  const runPrint = spawnSync(process.execPath, [selection, 'run', '--settings', settings, '--output', printDir,
+    '--side', 'candidate', '--mode', 'print', '--claude', fake], { encoding: 'utf8', env, timeout: 30000 });
+  assert.equal(runPrint.status, 0, runPrint.stderr || runPrint.stdout);
+  const verdictPrint = spawnSync(process.execPath, [selection, 'verdict', printDir], { encoding: 'utf8', env });
+  assert.equal(verdictPrint.status, 0, verdictPrint.stderr || verdictPrint.stdout);
+});
