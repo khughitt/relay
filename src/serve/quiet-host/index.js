@@ -171,8 +171,9 @@ export function createQuietHost({ store, serial, current, commit, subscribe, pro
   }
 
   let inventorySequence = 0;
-  /** @type {Map<string,number>} */
-  const lastInventory = new Map();
+  // Keyed by the stored entry itself: a save replaces it, and `seq` then refuses the older snapshots.
+  /** @type {WeakMap<Hold,number>} */
+  const lastInventory = new WeakMap();
   /** @param {Hold} entry @param {Awaited<ReturnType<typeof read>>} snapshot */
   function membership(entry, snapshot) {
     const timing = { deadline: performance.now() + 1000 };
@@ -197,8 +198,8 @@ export function createQuietHost({ store, serial, current, commit, subscribe, pro
   /** @param {Hold} before @param {ReturnType<typeof membership>} patch @param {number} sequence @param {number} now */
   async function reconcile(before, patch, sequence, now) {
     const entry = await get(before.id, now);
-    if (entry.seq !== before.seq || (lastInventory.get(entry.id) ?? -1) > sequence) return entry;
-    lastInventory.set(entry.id, sequence);
+    if (entry.seq !== before.seq || (lastInventory.get(entry) ?? -1) > sequence) return entry;
+    lastInventory.set(entry, sequence);
     if (entry.overflow === patch.overflow && entry.inventoryUnavailable === patch.inventoryUnavailable && entry.exemptLive === patch.exemptLive
       && isDeepStrictEqual(entry.rows, patch.rows)) return entry;
     return save(updateHold(entry, now, 'membership', patch));
@@ -261,7 +262,7 @@ export function createQuietHost({ store, serial, current, commit, subscribe, pro
       const snapshot = await read(), patch = membership(before, snapshot);
       const entry = await serial(async (now) => {
         const current = await get(id, now);
-        return current.seq !== before.seq || (lastInventory.get(id) ?? -1) > sequence
+        return current.seq !== before.seq || (lastInventory.get(current) ?? -1) > sequence
           ? null : reconcile(before, patch, sequence, now);
       });
       if (entry) return { snapshot, entry };
@@ -322,7 +323,7 @@ export function createQuietHost({ store, serial, current, commit, subscribe, pro
         const patches = new Map(active.map((hold) => [hold.id, membership(hold, snapshot)]));
         const result = await serial(async (now) => {
           const current = store.activeHolds().filter((hold) => hold.state === 'active' && hold.expiresAt > now);
-          if (current.some((hold) => !patches.has(hold.id) || (lastInventory.get(hold.id) ?? -1) > sequence || !active.some((before) => before.id === hold.id && before.seq === hold.seq))) return null;
+          if (current.some((hold) => !patches.has(hold.id) || (lastInventory.get(hold) ?? -1) > sequence || !active.some((before) => before.id === hold.id && before.seq === hold.seq))) return null;
           const obligations = [];
           for (const candidate of current) {
             const hold = await reconcile(candidate, /** @type {ReturnType<typeof membership>} */ (patches.get(candidate.id)), sequence, now);

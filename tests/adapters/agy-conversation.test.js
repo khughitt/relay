@@ -291,32 +291,42 @@ test('classifyConversation returns uniform unknown diagnostic on missing, invali
   }));
 });
 
-test('classifyConversation reads committed trajectory_metadata_blob while a writer holds BEGIN IMMEDIATE and bounds timeout', async (t) => {
+test('classifyConversation reads committed trajectory_metadata_blob while a writer holds BEGIN IMMEDIATE', async (t) => {
   const { database } = agyStore(t, {
     conversation,
     trajectoryMetadata: encodeTrajectoryMetadata({ rootConversationId: rootOther, parentConversationId: rootOther }),
   });
   const writer = new DatabaseSync(database);
-  let observedOptions = null;
-  const importSqlite = async () => ({ DatabaseSync: class extends DatabaseSync {
-    constructor(file, options) {
-      observedOptions = options;
-      super(file, options);
-    }
-  } });
   try {
     writer.exec('BEGIN IMMEDIATE');
     writer.prepare('insert into gen_metadata values (?, ?, ?)').run(0, generation(1, { rootCascade: conversation }), 10);
-    const res = await classifyConversation(database, {
-      conversation,
-      clock: () => 1000,
-      deadline: 5000,
-      importSqlite,
-    });
+    const res = await classifyConversation(database, { conversation, clock: () => 1000, deadline: 5000 });
     assert.deepEqual(res, { kind: 'subagent', rootConversationId: rootOther });
-    assert.deepEqual(observedOptions, { readOnly: true, timeout: 250 });
   } finally {
     writer.exec('ROLLBACK');
+    writer.close();
+  }
+});
+
+test('classifyConversation bounds its busy timeout by the deadline without the DatabaseSync timeout option', async (t) => {
+  // Break caught: Node before 22.16 ignores that option, so a locked database was never waited for.
+  const { database } = agyStore(t, { conversation, rows: [generation(1)] });
+  const writer = new DatabaseSync(database);
+  const seen = [];
+  const importSqlite = async () => ({ DatabaseSync: class extends DatabaseSync {
+    constructor(file, { timeout, ...options }) { super(file, options); }
+    prepare(sql) {
+      seen.push(super.prepare('PRAGMA busy_timeout').get().timeout);
+      return super.prepare(sql);
+    }
+  } });
+  try {
+    writer.exec('PRAGMA journal_mode = DELETE; BEGIN EXCLUSIVE');
+    for (const [deadline, timeout] of [[5000, 250], [1040.7, 40]]) {
+      assert.equal((await classifyConversation(database, { conversation, clock: () => 1000, deadline, importSqlite })).kind, 'unknown');
+      assert.deepEqual(seen.splice(0), [timeout]);
+    }
+  } finally {
     writer.close();
   }
 });

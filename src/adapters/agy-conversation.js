@@ -106,6 +106,18 @@ export function trajectoryRootOf(conversation, blob) {
   return { kind: 'subagent', rootConversationId: root };
 }
 
+/**
+ * Open a conversation database for reading, waiting at most timeoutMs on a lock. The wait is set by pragma:
+ * the DatabaseSync timeout option is unavailable before Node 22.16.
+ * @param {typeof import('node:sqlite')} sqlite @param {string} database @param {number} timeoutMs
+ */
+function openReadOnly(sqlite, database, timeoutMs) {
+  const db = new sqlite.DatabaseSync(database, { readOnly: true });
+  try { db.exec(`PRAGMA busy_timeout = ${timeoutMs}`); }
+  catch (cause) { db.close(); throw cause; }
+  return db;
+}
+
 /** @param {string} appData @param {string} conversation */
 export function conversationDatabase(appData, conversation) {
   return path.join(appData, 'conversations', `${conversation}.db`);
@@ -152,7 +164,7 @@ export async function classifyConversation(database, {
   const timeout = Math.max(0, Math.min(SQLITE_BUSY_TIMEOUT_MS, Math.floor(deadline - clock())));
   let db;
   try {
-    db = new sqlite.DatabaseSync(database, { readOnly: true, timeout });
+    db = openReadOnly(sqlite, database, timeout);
     const hasTraj = db.prepare("select 1 from sqlite_master where type = 'table' and name = 'trajectory_metadata_blob' limit 1").get();
     if (hasTraj) {
       const trajRow = db.prepare("select data from trajectory_metadata_blob where id = 'main' limit 1").get();
@@ -206,9 +218,7 @@ export async function issuingGeneration(database, { conversation, step, importSq
   }
   let db;
   try {
-    db = new sqlite.DatabaseSync(database, { readOnly: true });
-    // The DatabaseSync timeout option is unavailable before Node 22.16.
-    db.exec(`PRAGMA busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS}`);
+    db = openReadOnly(sqlite, database, SQLITE_BUSY_TIMEOUT_MS);
     for (const row of db.prepare('select idx, data from gen_metadata order by idx desc').iterate()) {
       if (typeof row.idx !== 'number' || !(row.data instanceof Uint8Array)) invalid('invalid gen_metadata row');
       const generation = generationOf(row.idx, row.data);

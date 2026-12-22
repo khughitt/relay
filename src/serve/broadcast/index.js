@@ -315,8 +315,8 @@ export function createBroadcast({ store, serial, current, commit, clock, process
           const status = strongStatus(entry,now,members,coverageCurrent);
           const acquired = entry.acquiredAt === null && (status.verdict === 'all-held' || status.verdict === 'ready-for-shutdown');
           if (acquired && now < entry.deadline) {
-            await save(updateBroadcast(entry,now,'acquired',{acquiredAt:now}));
-            return {...status,acquiredAt:now,coverage:evidence};
+            const {seq,updatedAt,log} = await save(updateBroadcast(entry,now,'acquired',{acquiredAt:now}));
+            return {...status,seq,updatedAt,log,acquiredAt:now,coverage:evidence};
           }
           return {...status,coverage:evidence};
         }

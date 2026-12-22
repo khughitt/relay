@@ -67,6 +67,13 @@ export async function readCliInput(file, label, stdin) {
   } finally { await handle?.close(); }
 }
 
+/** @param {string} file @param {string} name what the usage error calls the input @param {NodeJS.ReadableStream} [stdin] @returns {Promise<unknown>} */
+export async function readCliJson(file, name, stdin) {
+  const content = await readCliInput(file, 'message', stdin);
+  try { return JSON.parse(content); }
+  catch { throw relayError('USAGE', `${name} must be valid JSON`); }
+}
+
 /** @typedef {import('../types.js').QuestionEntry & {answer: import('../types.js').AnswerMessage}} AnsweredEntry */
 
 /** @param {import('../types.js').Failure} error */
