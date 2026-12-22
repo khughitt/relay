@@ -16,7 +16,8 @@ import { compareLive, decodedOf } from '../decode.mjs';
 import { bindingsOf, isRouteBinding, matcherLiterals } from '../hook-settings.mjs';
 import { checkoutIdentity, interfaces, runProbe } from '../probes/cli.mjs';
 import { buildTimedInput } from '../run.mjs';
-import { agyConversations, judgeAgySelection, judgeRoute, recordedBinary, runSelection } from '../selection.mjs';
+import { judgeRoute, runSelection } from '../selection.mjs';
+import { agyConversations, judgeAgySelection, recordedBinary } from '../selection-agy.mjs';
 import { contractBlock, decodeFinding, selectionFinding } from './cells.mjs';
 import { HARNESS_ERROR, readVersion, sha256Of } from './host.mjs';
 
