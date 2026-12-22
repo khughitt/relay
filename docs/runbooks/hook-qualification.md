@@ -56,6 +56,27 @@ The freezer and runner refuse the declaration when the candidate config lacks th
 
 The historical owner stand-ins keep their 1,000 ms fixture limits, and the addressed stand-in uses 750 ms, so the candidate admits at the 20 s measurement budget. That admission is transport evidence only. The full donor's real owner commands need 23,000 ms of subscriber admission and are qualified natively at the deployed 600,000 ms Stop binding.
 
+### Freeze the agy SessionStart and Stop manifests
+
+agy's two routes are frozen together, into one bundle, from hq's rendered agy hooks file and the subscriber composition hq renders for the cutover. hq's agy file is tracked by its own Git repository (hq's `local` repository, a separate Git top level), so the settings identity comes from `--settings-root`, that repository's top level, and `--settings-path`, the file's path inside it, instead of `--hq` and a settings record. The freezer requires the root to be the top level of its own repository, the path to be relative with no `..`, the file's real path to lie inside the root, and its committed entry at HEAD to be a regular-file blob. It reads the one group the file holds, refuses a file with zero or several groups, and requires the live file's event tables to equal the snapshot's. Each manifest records `settings.repository: "hq-local"` with that repository's commit and blob, the path and the snapshot's digest.
+
+```sh
+node scripts/hook-qualification/run.mjs --prepare --output PREPARED
+node scripts/hook-qualification/freeze.mjs --harness agy \
+  --snapshot CAPTURE --settings-root HQ_LOCAL_CHECKOUT --settings-path harnesses/agy/hooks.json \
+  --composition RENDERED_SUBSCRIBERS --template AGY_TEMPLATE_SET \
+  --version AGY_VERSION --fixture PREPARED/fixture --output NEW_BUNDLE
+```
+
+Every option shown is required, and `--hq`, `--settings-identity` and `--settings-source` are refused with `--harness agy`.
+
+- `--composition` is the complete subscriber file hq renders and deploys, after hq expands the home directory. The SHA-256 of its full bytes is the build entry's `configDigest`, and the bundle keeps the bytes as `composition.json`.
+- `--template` is a schema-1 set with one SessionStart and one Stop manifest, each with `harness: "agy"`, `mode: "interactive"`, `baselineKind: "deployed-relay-plus-native"` and `fixture: "fixture"`, and no `candidate` key, since the freezer derives it. Both carry the same `schedule.kind`, `parallel` or `serial`, as the agy `schedule` probe observed it; a different kind per event is refused and needs its own scheduling task. Each manifest's `payload` and `padField` must equal those in `scripts/hook-qualification/agy-route-templates.json`, so the input the contract run decoded is the input measured. The deployed fixture configs (`deployed-sessionstart.json`, `deployed-stop.json`) and both sides' empty configs sit beside the template, as for Claude Code.
+
+The route map reads each event's entries in file order and accepts only bare `{type, command, timeout}` entries. On SessionStart the deployed relay line becomes `deployed-relay`, and hq's bridge line (`agy-hook`) must delegate exactly `lore hook profile-notice` and `mindful notice session-start`, which become the migrating branches `lore` and `mindful`; a retained `healing` branch precedes them only when the template lists it. On Stop the bridge's `--guard` must be exactly `tasks hook claim-guard`, the migrating branch `claim-guard`, and the native `harness-state-refresh` line, with no arguments, is retained (`migrates: false`). The bridge's `--runtime` is recorded under `bridge` as context, since the measured branch runs a fixture program. The freezer refuses a changed relay, bridge or native line, a retained branch the composition also runs as a subscriber, a deployed native line the template omits, and a replacement map that does not pair each bridge branch with the candidate subscriber running the same command. These values match hq's agy file today; they are first checked against the composition hq freezes for the cutover when that bundle is built.
+
+From the composition the freezer derives one candidate fixture template per event, `fixture/config/candidate-sessionstart.json` and `candidate-stop.json`: exactly the subscribers that select that event, in the file's order, each with its role's fixture program as `argv`, a `timeoutMs` of 1000 and the standard placeholder `searchPath`. It checks each against the composition, and each manifest records `candidate.configSha256`, the template's hash, and `candidate.sourceConfigSha256`, the composition digest. The freezer prints the SHA-256 of `NEW_BUNDLE/agy-manifest.json`, the pilot's manifest set, which holds both manifests and names `composition.json` and its digest. The bundle also keeps `settings-snapshot.json`, the deployed package (`deployed-relay/`), `deployed-files.sha256`, `deployed-subscribers.json` and the fixture.
+
 ## Pilot, then measure
 
 Run every command from a checkout at the candidate commit, once with Node 22 and once with the development runtime:
@@ -66,6 +87,8 @@ node scripts/hook-qualification/run.mjs --candidate CHECKOUT --baseline-manifest
 ```
 
 `--pilot` runs one case of every condition (supervisor alone, warm, fresh-process cold, missing first command, timeout with grandchild, a concurrent batch and the no-subscriber diagnostic) and reports each problem; read it before measuring. `--measure` runs the frozen counts. `--route HARNESS:EVENT` (repeatable) selects routes; it never changes their workload. Each route runs in its own process under the table's 10-minute wall bound and names itself for the harness by writing the harness command to its `/proc` comm. The name is written after startup because Node 24 and later rename the main thread then (for example `node-MainThread`). Its command line stays the runner's own. Before timing anything, the route checks that a hook-shaped child (a node process under `/bin/sh`, resolving with the candidate's adapter) finds the route process itself as its session. A route whose hooks would resolve no session, or an outer one such as the Claude Code session that launched the runner, refuses. Each result records that check as `harnessAncestor`, and the judge fails a result without a passing one. The route writes `OUT/<harness>-<event>/<runtime>.json` with raw samples, load snapshots, the candidate commit, both candidate config digests, the programs selected, the manifest set's digest and the fixture work digests. A rerun skips a route already written for the same commit, manifest set and mode; never mix samples from different runs. The runner owns cleanup of every process it starts, including baseline branches and the timeout program's grandchild: it records survivors before reaping them and marks that sample failed.
+
+For agy, give the bundle's `agy-manifest.json` as `--baseline-manifest`, with `--route agy:SessionStart`, `--route agy:Stop` or neither. Each route process names itself `agy`. On agy Stop, the missing-first-command and timeout conditions replace the one subscriber with role `guard`, wherever it sits (hq's file puts the observer first), and the runner refuses a Stop config with no guard or with several; every other route, on every harness, still has its first subscriber replaced. Under both conditions agy Stop expects relay's fail-open reply: empty stdout, exit `0` and a diagnostic on stderr. A `continue` reply, which is what hq's bridge gives when its owner cannot run, fails the sample: the pilot reports `expected fail-open, observed refusal`, and the judge reports such a timeout sample as `timeout with grandchild cleanup did not complete`, so read the sample's `expected` and `observed` fields for the cause. agy's missing and timeout samples also record relay's `stdout`; on SessionStart it shows the `injectSteps` reply the notices reached. Each result keeps `candidate.configSha256`, the frozen template, beside `candidate.measuredConfigSha256`, the config that run rendered, so two output directories give two measured digests and one template hash. The judge leaves agy routes unmeasured (`agy has no verified scheduling evidence; its routes stay unmeasured`) until `workload.json` gains `schedules.agy`, citing the agy `schedule` probe's verdict. An agy timed input carries the run's fixture directory in `workspacePaths[0]` (see [Timed inputs and wiring](#timed-inputs-and-wiring)).
 
 Measure on an otherwise idle host. A contested host gives unusable evidence and an operator scheduling action, not a pass; a refused or failed run is diagnosed from what it completed before any rerun.
 
@@ -89,9 +112,9 @@ Record a passing route in the record's build entry for the measured relay commit
 2. **Decode.** It compares each route's live payloads with the benchmark's timed inputs (`--manifest-set SET[=FIXTURE]`, repeatable), as `decode.mjs --live` does. The benchmark times one payload per route, so only that payload's matcher case can drift; a shown case it never timed (Claude Code `PreToolUse`'s `AskUserQuestion` today) or a harness route with no manifest in `--manifest-set` leaves the decode cell `unknown`, a coverage gap rather than a harness change. Every Codex installer route has a [decode-only timed input](#codex-decode-only-timed-inputs).
 3. **Live probes.** It runs `delivery`, `stop-retry`, `outer-timeout` and `outer-kill` (see [Live native probes](#live-native-probes)) in the run's session mode.
 
-Claude Code and Codex are each probed in interactive and print mode. Codex print mode is `codex exec`: each turn is one process, the later turns resuming the first turn's thread with `codex exec resume`. A case the mode cannot show is recorded `not-applicable`: the Notification cases in Claude Code print mode, and `AskUserQuestion` when `-p` reports it as an unknown tool.
+Claude Code and Codex are each probed in interactive and print mode; agy is run by hand in interactive mode only (see [agy contract run](#agy-contract-run)). Codex print mode is `codex exec`: each turn is one process, the later turns resuming the first turn's thread with `codex exec resume`. A case the mode cannot show is recorded `not-applicable`: the Notification cases in Claude Code print mode, and `AskUserQuestion` when `-p` reports it as an unknown tool.
 
-Each run uses the harness binary on `PATH` (or `--harness-bin`), a private tmux server for an interactive session, a loopback-only network namespace, a scratch `HOME` and relay state inside its run directory, an environment built key by key (`PATH`, `HOME`, `LANG`, `RELAY_STATE_DIR`) and a local stub model, so no model charge arises. It changes no host hook, setting, `PATH` entry or service. It refuses a relay checkout whose runtime files (`bin`, `src`, `package.json`) have uncommitted changes, and, before anything is loaded or any attempt reserved, a checkout whose runtime dependencies do not resolve: every subcommand exits `2` naming the missing package and `just setup` (`RELAY_DROPBOX_IGNORE=1 just setup` for a Dropbox-synced Linux checkout). The run appends one contract block, each cell `passed`, `drift`, `unknown` or `not-applicable` as that run observed it, to the host contract store (`RELAY_STATE_DIR`, or `$XDG_STATE_HOME/relay`, then `qualification/<harness>.json`), where `relay install` merges it over the committed record. Raw run material goes to a new private directory under the same state directory, `contract-runs/<harness>-<version>-<mode>-<stamp>/` (`block.json` or `failure.json`, `supervisor.log`, `survivors.json` and the selection and live probe run directories). Every attempt first prunes run directories older than 14 days; the verdict stays in the store.
+Each run uses the harness binary on `PATH` (or `--harness-bin`; agy's binary is found without `PATH`, as [agy contract run](#agy-contract-run) says), a private tmux server for an interactive session, a loopback-only network namespace, a scratch `HOME` and relay state inside its run directory, an environment built key by key (`PATH`, `HOME`, `LANG`, `RELAY_STATE_DIR`) and a local stub model, so no model charge arises. It changes no host hook, setting, `PATH` entry or service. It refuses a relay checkout whose runtime files (`bin`, `src`, `package.json`) have uncommitted changes, and, before anything is loaded or any attempt reserved, a checkout whose runtime dependencies do not resolve: every subcommand exits `2` naming the missing package and `just setup` (`RELAY_DROPBOX_IGNORE=1 just setup` for a Dropbox-synced Linux checkout). The run appends one contract block, each cell `passed`, `drift`, `unknown` or `not-applicable` as that run observed it, to the host contract store (`RELAY_STATE_DIR`, or `$XDG_STATE_HOME/relay`, then `qualification/<harness>.json`), where `relay install` merges it over the committed record. Raw run material goes to a new private directory under the same state directory, `contract-runs/<harness>-<version>-<mode>-<stamp>/` (`block.json` or `failure.json`, `supervisor.log`, `survivors.json` and the selection and live probe run directories). Every attempt first prunes run directories older than 14 days; the verdict stays in the store.
 
 ```sh
 bwrap --dev-bind / / --unshare-net --die-with-parent \
@@ -149,6 +172,47 @@ Alarms are kept in the store's `alarms` list until cleared. Each new alarm is sh
 
 `scripts/hook-qualification/codex-decode-inputs.json` holds one decode-only timed input for every Codex installer route, so a Codex route's decode cell is compared on every host without that host's latency manifests. It is a schema-1 manifest set whose manifests hold only `harness`, `mode`, `event`, `fixture`, `payload` and optional `padField`, with no branches, candidate config or deployed baseline. The probe and `decode.mjs` build each timed input from those fields alone, exactly as `run.mjs` would time it; `run.mjs` refuses such a set, so it never stands in for latency evidence. Each payload is the route's decoder fixture in `tests/fixtures/hook-events` minus `cwd`, plus each raw field the live harness sends, padded on a field that stays valid at the workload's `payloadBytes`. Where the measured Codex latency manifests time a route, its entry carries the same payload and `padField`, so decode compares live payloads with the input the latency was measured on. `PreToolUse`'s one case (matcher `*`) also selects `spawn_agent` and `wait_agent` calls, so its `tool_input` carries their keys beside `command`. Codex `SessionEnd` has no latency manifest, since no measured subscriber selects it, and its entry is decode-only. Pass the file to the contract probe with its own `--manifest-set` (the timer unit's from its checkout). A synthetic payload names no host, so every host may use it. When a live run shows a decoded field or entry shape an entry lacks, widen that entry and the matching latency manifest together.
 
+### agy contract run
+
+agy is a run-only harness: `run`, `alarms` and `recovered` take it, while `watch`, the timer units, `promote` and `--promote-to` do not. No agy probe therefore runs unattended, and an agy block stays in this host's store until it is copied into the committed record by hand. agy runs in interactive mode only, so a version gets at most 2 attempts. Every run needs the user's bounded host-use grant for the exact binary (see [agy probes](#agy-probes)).
+
+```sh
+bwrap --dev-bind / / --unshare-net --die-with-parent \
+  node scripts/hook-qualification/contract.mjs run --harness agy --mode interactive --reason "REASON" \
+    --selection-input SAVED_AGY_HOOKS --settings LIVE_AGY_HOOKS \
+    --manifest-set scripts/hook-qualification/agy-route-templates.json \
+    --expect-binary-sha256 SHA [--harness-bin PATH] [--workload FILE]
+```
+
+- `--selection-input` is a saved copy of hq's rendered agy hooks file, which the selection run plans over. The run reads it and never writes it. It is not a wiring path: no alarm records it and no recovery reads it, so changing or removing it changes no wiring verdict.
+- `--settings` (repeatable) declares the live wiring, as for the other harnesses: hq's rendered agy hooks file, which drift alarms scan. The run plans nothing over it.
+- `--manifest-set` names the agy route templates, so decode is judged in the same run against the input the build measurement times.
+- `--expect-binary-sha256` is the sha256 of the agy binary the grant names, as 64 lowercase hex digits.
+- The binary is `--harness-bin`, else `$AGY_BIN`, else `~/.local/share/agy/agy`, and must be an ELF executable. `PATH` is never searched: `agy` there is hq's launcher script, which the ELF check refuses.
+
+`run --harness agy` exits `2` with a usage error, before anything runs the binary and before any attempt is reserved, when:
+
+- `--selection-input` or `--expect-binary-sha256` is missing, or the digest is not 64 lowercase hex digits (both options are refused with any other harness, and with any command but `run` and the reserved run's own `probe`);
+- `--mode` is not `interactive`, or `--reason` is missing;
+- no `--settings` file reads as an agy hooks file (a file with a `hooks` key is read as a Claude Code or Codex file);
+- the selection input does not read as an agy hooks file with one group, or is one of the `--settings` files by real path;
+- an interface other than loopback is visible;
+- the binary cannot be resolved or is not an ELF executable;
+- the binary's sha256 differs from `--expect-binary-sha256`; the refusal names both digests;
+- `--promote-to` names agy.
+
+The run then reserves its attempt and does the steps above for agy:
+
+1. **Selection.** The `conversations` program replaces each deployed relay line on SessionStart and Stop in the saved copy with the planned relay line (`planHooks` from this checkout, given agy's SessionStart and Stop bindings), turns every entry, hq's own included, into a recorder, so no host command runs, and drives one agy session in a private tmux server: startup and one turn in conversation A, then `/new` and one turn in conversation B. The verdict judges each conversation on its own: exactly the selected entries, once each, on its SessionStart and on its Stop. A missing dispatch, a duplicated entry or an entry recorded under the other conversation is `drift`; an unreadable or incomplete run is `unknown`. agy has no matcher cases on these events, so selection records the case `all`.
+2. **Decode.** Both conversations' payloads are compared with the agy route templates.
+3. **Live probes.** `delivery`, `stop-retry`, `outer-timeout` and `outer-kill` (see [agy probes](#agy-probes)).
+
+The block has exactly SessionStart (notice, observer) and Stop (guard, observer). agy Stop has no retry escape, so `retryFlag` is `not-applicable` on every row; the `stop-retry` probe supplies the Stop guard's `liveDelivery` and `nativeReply` instead.
+
+The run pins the binary: it hashes it before the first `--version`, again before the selection launch, before each live probe's launch and before the closing `--version`, and requires the identity each completed selection run and live probe recorded (`binary` in its `probe.json`: path, sha256 and version) to equal the pin. A mismatch ends the attempt with `failure.json` naming `pinned` and `found`, and writes no block. Its cause is not established, so another attempt at that version needs `--reset-attempts --authority`, which is a fresh grant.
+
+Alarms work as for the other harnesses, with these differences. A drift alarm names each declared `--settings` file or cutover target whose agy group wires the route through a relay `hook --harness agy` line; a relay command passed to hq's bridge as a `--delegate` does not count, and the alarm text names the group's event list instead of `hooks.<event>`. `alarms` lists agy alarms. `recovered --alarm ID --settings LIVE_AGY_HOOKS` reads the installed agy version through the same binary resolution, never `PATH`, and runs no sha256 check. `watch` neither raises agy alarms again nor clears them. Read for agy, a declared file without a `hooks` key that is not an agy hooks file counts as unreadable, which keeps an agy alarm active, so leave such files out of `--settings` for agy commands.
+
 ### Timer units
 
 `scripts/hook-qualification/systemd/relay-contract-watch.service` runs one `watch` pass (`Type=oneshot`, `TimeoutStartSec=90min`, `KillMode=control-group`), and `relay-contract-watch.timer` runs it hourly (`Persistent=true`, up to 5 minutes' random delay). They are templates: before installing them as user units, replace `@CHECKOUT@` (the clean relay checkout the probe runs from, set up by `just setup`), `@NODE@` (Node 22 or later), `@PATH@` (a `PATH` that finds `claude`, `codex`, `bwrap` and `tmux`), `@MANIFEST_SETS@`, one `--manifest-set SET[=FIXTURE]` per set of timed inputs (each harness's latency manifests and any decode-only timed input), `@SETTINGS@`, which expands to one `--settings FILE` per harness settings file on the host (every Claude Code home, hq-rendered ones included, and each Codex `hooks.json`; the Claude Code file the selection run plans over first), for example `--settings /home/u/.claude/settings.json --settings /home/u/hq/harnesses/claude/work/settings.json`, and `@PROMOTE@`, one `--promote-to HARNESS=FILE` per probed harness naming its shared observations file. Systemd does not expand a glob or a variable there, so write each path out. Only the platform's probing host installs these units.
@@ -163,6 +227,8 @@ Proposed standing grant, for the user to approve or edit at activation. It is no
 > - changes no host hook, setting, `PATH` entry or service.
 >
 > There are at most 4 runs per harness version (two modes, each with one retry on an established cause), and each run is limited to 20 minutes. Results and alarms go to `$XDG_STATE_HOME/relay/qualification/`. Disabling the timer revokes this grant.
+
+agy is outside the timer and this grant: each agy run needs its own grant (see [agy probes](#agy-probes)).
 
 ## Selection, decode and wiring tools
 
@@ -180,6 +246,8 @@ node scripts/hook-qualification/decode.mjs \
 
 The schema-1 report records each timed input's original `cwd`, total and padded byte counts, and normalized `kind`, `cwd`, `identity`, `facts` and `private` fields. An invalid decoded field, such as the padded relative `scratchpadDir`, is retained explicitly. A normalization exception produces an error entry and a nonzero exit. Use the decoded objects as the expected-event evidence; do not recreate the padding in another script.
 
+An agy timed input differs from its route template in one field. relay's agy adapter takes the subscribers' working directory from `workspacePaths[0]`, and a subscriber started in a directory that does not exist fails to spawn, so the shared `buildTimedInput` replaces the template's placeholder there (`/work/project`) with the run's working directory, the fixture's `cwd`, as it already does for `cwd`. The runner, `decode.mjs` and the contract probe all build inputs through it, so the decode report's `cwd` and decoded `cwd` for an agy route show the fixture directory, not the template's value. A live-versus-timed decode compares scalars by type, not value, so the substitution changes no decode verdict. Claude Code and Codex inputs are built as before.
+
 On each host, check its own manifests against its own frozen settings snapshot and hq checkout:
 
 ```sh
@@ -188,6 +256,8 @@ node scripts/hook-qualification/wiring.mjs \
 ```
 
 This verifies a nonempty manifest set, that the executing hostname equals each set's and manifest's recorded host, the snapshot digest, live and snapshot hooks-table identity, the installed package listing and subscriber config digests, and the relay entry's outer budget. It does not read or name the harness settings link, run git, or compare settings outside `hooks`; the recorded commit and blob appear in its `(info)` line as context. On a host this session cannot run on, run it read-only through the ordinary authorized SSH route. The settings-link `readlink -f` check, when required, is a separate operator command rather than part of this tool.
+
+For an agy manifest set, pass `--settings-root`, the repository the freezer read, instead of `--hq`, with the frozen agy hooks snapshot: `node scripts/hook-qualification/wiring.mjs --settings-root HQ_LOCAL_CHECKOUT --snapshot FROZEN_AGY_HOOKS AGY_BUNDLE/agy-manifest.json`. The tool reads the live agy file's one group, finds each event's deployed relay line, compares the live and snapshot group tables in place of the `hooks` table, and names `hq-local commit` in its `(info)` line. It runs `git rev-parse --show-toplevel` only to check that the root is its repository's top level.
 
 For the selection probe, use a private run directory for each side and mode. The `run` command writes the expected entries before starting the harness, replaces every command in the input settings' `hooks` table while preserving its event/group/matcher/timeout structure, and loads only that hook table into the scratch home. Plugin-provided hooks and non-hook settings are not part of this check. `live.mjs` supplies the shared private-home, stub-model and two-turn driver used by this probe and the other live qualification probes; callers provide the run label and arbitrary stub reply program (text, tool call or API error), not a selection `probe.json`, and may replace the default turns with a session program (a list of print turns, or one interactive session driven through bounded pane and payload waits). Do not add a selection-specific second driver.
 
@@ -324,12 +394,79 @@ A contract run judges each route's `outerFailure` cell from that route's own eve
 
 The verdict records these figures under `findings.outerFailure.events`, and each cell's evidence cites them.
 
+### agy probes
+
+The same `probes/cli.mjs` runs the agy probes with `--harness agy`, in interactive mode only: no agy probe has a print-mode program, so `--mode print` is refused. The tooling was built and tested against a fake agy only. No live agy has run with it, so every value listed under **Unconfirmed values** below is unconfirmed until the first live pilot.
+
+**Host-use grant.** No live agy is launched, whether a probe, a selection pilot or a contract run, without the user's separate, bounded host-use grant, asked for at that moment. The grant names the exact binary by its sha256 (the value the contract run takes as `--expect-binary-sha256`), each pilot, the counted contract run and the retry allowance. The tools, their tests and the proposed standing grant under [Timer units](#timer-units) do not grant it. The probe CLI and the selection run record the binary's path, sha256 and version in `probe.json` (`binary`) but do not compare them with the grant: check that digest against the granted one before relying on a pilot. The contract run enforces it.
+
+**Binary.** The binary is `--harness-bin`, else `$AGY_BIN`, else `~/.local/share/agy/agy`, the binary hq's launcher execs. `PATH` is never searched, because `agy` there is hq's launcher script, which can call host policy and budgeting tools; a file that is not an ELF executable is refused. The host environment is read only to find the binary.
+
+**Isolation.** Each run has the probe CLI's existing guarantees: it refuses unless only the loopback interface is visible, drives agy in a private tmux server, keeps relay state inside the run directory and checks for survivors and runs `relay reap` at the end. In addition:
+
+- The scratch `HOME` is the run's `home` directory and holds only `~/.gemini/antigravity-cli/settings.json` (`{"modelProvider": "gemini"}`) and the probe's hooks file at `~/.gemini/config/hooks.json`, in agy's one-group shape. The host's own `~/.gemini` is never read.
+- The environment is exactly `PATH=/usr/bin:/bin`, `HOME`, `LANG`, `TERM`, `RELAY_STATE_DIR`, a fixed fake `GEMINI_API_KEY` and `GOOGLE_GEMINI_BASE_URL`, so no credential, D-Bus address, `XDG_RUNTIME_DIR` or keyring is visible.
+- The model service is a loopback Gemini stand-in, `probes/gemini-stub.mjs`, on 127.0.0.1. It serves only `POST /v1beta/models/<model>:streamGenerateContent` as server-sent events and answers 404 to anything else, logging it. Every request body is saved under `requests/`. A request for the main model counts as a main request; any other, such as the title call, is auxiliary and kept out of the counts. No model charge can arise.
+- The hooks agy runs, the registry snapshot, `relay reap` and the child-record scan all read the same `RELAY_STATE_DIR`, which `probe.json` records as `stateDir`.
+
+**Relay entries.** Each probe's hooks file holds relay's SessionStart and Stop bindings with no matcher, each running the relay command `planHooks` writes for agy (relay's `hook --harness agy --outer-ms N --subscribers FILE EVENT`), moved into agy's entry shape, plus any native entries after them in the same group. A probe whose verdict reads relay's reply runs that command behind the capture shim, `probes/agy-capture.mjs`, which records each hook's stdin, reply, stderr and exit status under `capture/` and writes start and end lines to the run's `timeline.jsonl`, shared with the stand-in, so hook and model events are ordered. The outer probes and `preinvocation` run the `planHooks` command directly, so agy's timeout and the watcher's signal reach relay itself; `schedule` has no relay entry.
+
+```sh
+umask 077
+for PROBE in delivery stop-retry stop-fail-open stop-wake cancel outer-timeout outer-kill schedule preinvocation; do
+  bwrap --dev-bind / / --unshare-net --die-with-parent \
+    node scripts/hook-qualification/probes/cli.mjs run --harness agy --probe "$PROBE" \
+      --output "$RUNS/agy-$PROBE" --relay "$RELAY_CHECKOUT" --harness-bin "$AGY_BINARY"
+done
+node scripts/hook-qualification/probes/cli.mjs verdict "$RUNS"/agy-*
+```
+
+| Probe | Relay command | What it drives | What the verdict checks |
+| --- | --- | --- | --- |
+| `delivery` | capture shim | A 10,000-character SessionStart notice, a Stop guard that always allows and an observer on both kinds, over one turn. | The notice reached the first main request intact (its length is the delivered `contextLimit` evidence); both kinds reached the observer; every Stop reply was empty stdout with exit `0`, nothing re-fired and no main request followed the last Stop; the registry row `agy:<conversationId>` exists for agy. |
+| `stop-retry` | capture shim | A Stop guard that denies each first Stop (`executionNum` 0) with a reason `relay addressed get <ID>` carrying a fresh ID per denial, beside a native Stop recorder that replies with empty stdout, over two turns in one conversation. | One `retry Stop` check over both turns: each denial's marker was absent from every earlier main request and present in the immediately following one; Stop re-fired at `executionNum` 1 and was allowed, with exactly two Stops in the turn; the recorder saw both; one conversation throughout. |
+| `stop-fail-open` | capture shim | One turn per phase: the Stop guard's command is missing; the guard hangs past its 5 s `timeoutMs`; the guard denies once with an exact reason. | For the missing and timed-out guard, relay replied with empty stdout, exit `0` and a diagnostic on stderr, agy did not continue and Stop did not re-fire. For the denial, agy continued with the exact reason within 60 s. |
+| `stop-wake` | capture shim | One turn whose 10 s background `run_command` (approved once) leaves the turn busy; the guard denies only the wake Stop. | Stop arrived with `fullyIdle` false, then a wake Stop with `fullyIdle` true. Whether the denial continued the woken turn is recorded as a fact. |
+| `cancel` | capture shim | Escape while a main response is held, then Escape while a `run_command` runs; each phase watches 15 s for Stop. | Per phase, whether Stop arrived and its `terminationReason`, `executionNum` and `fullyIdle`. No Stop is a recorded fact; the check fails only when no Escape was sent. |
+| `outer-timeout` | direct | A hanging subscriber (30 s, `timeoutMs` 15000) as a SessionStart notice and a Stop guard, with each relay entry's handler `timeout` lowered to 3 s. | What agy did with the unreplied hook, per event (the next main request and its delay, or none); no subscriber lived past 5 s; nothing survived and reap reported no incident. |
+| `outer-kill` | direct | The same subscribers; a watcher sends `SIGTERM` to each relay hook process once it is 1 s old. | As `outer-timeout`, with a 3 s bound, plus the kills delivered. A kill counts for an event only when it reached the relay hook process. |
+| `schedule` | none | Two native hooks per event (SessionStart, Stop), each sleeping 2 s, with no relay entry. | Parallel or serial, per event. A mixed result is valid evidence; the check fails only when an event has no dispatch or one that cannot be read. |
+| `preinvocation` | direct | A native `PreInvocation` recorder replying with a fresh marker through `injectSteps` on every model call, over one turn with one `run_command` call, beside a relay observer. | Records whether `PreInvocation` fired before every main request (`invocationNum`, `initialNumSteps`), whether each marker reached the request it preceded or a later one, and whether earlier markers persisted. It fails only on more than one conversation, a main request whose text was not logged, or no main request. |
+
+The contract run uses `delivery`, `stop-retry`, `outer-timeout` and `outer-kill` (see [agy contract run](#agy-contract-run)). `stop-retry` supplies the Stop guard's `liveDelivery` and `nativeReply`, since `retryFlag` is `not-applicable` on agy. `stop-fail-open`, `stop-wake`, `cancel` and `preinvocation` record facts and fill no contract cell. `schedule` gates only the latency measurement: its per-event kinds go into the frozen manifests and `workload.json`'s `schedules.agy`.
+
+Before a counted contract run, run the selection program and its decode as pilots on the same binary, under the same grant:
+
+```sh
+bwrap --dev-bind / / --unshare-net --die-with-parent \
+  node scripts/hook-qualification/selection.mjs run --harness agy --settings SAVED_AGY_HOOKS \
+    --output "$RUNS/agy-selection" --side candidate --mode interactive --relay "$RELAY_CHECKOUT" --harness-bin "$AGY_BINARY"
+node scripts/hook-qualification/selection.mjs verdict --harness agy "$RUNS/agy-selection"
+node scripts/hook-qualification/decode.mjs --candidate "$RELAY_CHECKOUT" --workload scripts/hook-qualification/workload.json \
+  --live "$RUNS/agy-selection" --version V --mode interactive scripts/hook-qualification/agy-route-templates.json > decode-live-agy.json
+```
+
+`selection.mjs run --harness agy` takes no `--program` or `--sleep`, refuses unless only loopback is visible, and writes `conversations.json` (each conversation's window and `conversationId`) only once the session ends; the agy verdict takes no `--route`, `--version`, `--mode` or `--sleep`. These are the same steps the contract run takes for its selection and decode cells.
+
+**Unconfirmed values.** These come from earlier agy versions' recorded evidence or are the tooling's own choices. The first live pilot must confirm each; a wrong value is meant to fail the affected check or stop the run rather than pass it.
+
+- The base-URL variable agy reads, `GOOGLE_GEMINI_BASE_URL`, and the main model's name, `gemini-3.8-flash-low`. If agy reaches anything other than the stand-in, or refuses to start without a sign-in, the run fails.
+- The TUI: ready means any drawn pane after a 2 s settle, `/quit` ends the session, and the `run_command` approval prompt is matched by `run_command`, `run command`, `allow` or `approve` and accepted with Enter.
+- `run_command`'s argument names (`CommandLine`, `WaitMsBeforeAsync`, `toolSummary`) and its background behaviour with `WaitMsBeforeAsync` 500.
+- Turn timing: a turn is complete once a Stop's end has been followed by 10 s with no hook or model event, within 60 s.
+- That `/new` starts a new conversation whose first prompt fires SessionStart.
+- The `PreInvocation` reply shape, `injectSteps[].systemMessage.systemMessage`, recorded on agy 1.5.13.
+- The payloads in `agy-route-templates.json`, which are agy 1.4.12's recorded fields, including `workspacePaths[0]` as the working directory.
+- That agy's `--version` output gives the contract run and the probe the same dotted version.
+
 ### Manual probes
 
 These remain ordinary human-driven interactive sessions under the host-use grant that applies at the time.
 
 1. **agy injectSteps.** With the agy settings generator's SessionStart and PreInvocation routes and a notice marker, start a session and confirm the marker arrives as an injected system message; then run a second turn and confirm it is not repeated where the route should deliver once.
+   The agy `delivery` probe now covers first-request delivery: a SessionStart notice reaching the first main model request intact (and `preinvocation` records whether a `PreInvocation` reply reaches the request it precedes). The second turn's non-repeat stays manual.
 2. **agy multi-turn reset and wake.** Over several turns, with relay's agy Stop route installed through the generator, confirm `fullyIdle` and `executionNum` transitions reach relay's registry row as the native fields say, and that a wake after idle resumes the same conversation's row rather than creating another.
+   The agy probes now cover the transitions as the native payloads carry them: `stop-retry` shows `executionNum` 0 then 1 on a continued Stop, and `stop-wake` shows `fullyIdle` false then true across a wake (`cancel` records both after an Escape). The registry row after a wake stays manual.
 3. **Claude task provenance (Claude Code).** Launch from an empty scratch project with no ancestor `.claude` settings and no managed settings: `claude --setting-sources project,local --settings "$SCRATCH_SETTINGS"`, where the scratch settings hold only relay's SessionStart and PostModelSwitch routes (`node <checkout>/bin/relay.js hook --harness claude-code --subscribers <0600 file in a 0700 dir> <EVENT>`, with `RELAY_STATE_DIR` set to a private 0700 directory). Unset `TASKS_AGENT` and `TASKS_MODEL` in the launching shell. `/hooks` lists only user, project, local and plugin hooks, so it shows `0 with hooks` here: that proves no other provenance writer (such as ops `claude-provenance`) is loaded, while the private registry entry for the session proves relay's SessionStart route ran. Then run `printf '%s|%s|%s\n' "$TASKS_AGENT" "$TASKS_MODEL" "$CLAUDE_CODE_SESSION_ID"`, switch with `/model`, and run it again. Passed when the first shows `claude-code/<startup model>`, the second the new model with the same session ID, the session's env file (`~/.claude/session-env/<session>/sessionstart-hook-*.sh`) holds exactly one relay reader stanza and was not rewritten by the switch, and the scratchpad `tasks-model` (mode 0600) holds the new model. `CLAUDE_ENV_FILE` is visible to hooks, not to Bash commands. Observed on Claude Code 2.1.325, Linux, relay `8a46457a`.
 
 Record each probe's outcome on the contract cell it proves, citing the transcript or record, and keep the raw transcript out of the repository.
