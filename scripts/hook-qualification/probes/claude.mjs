@@ -65,14 +65,15 @@ export const PROBES = {
       { name: 'ss-notice', role: 'notice', kinds: ['session-start'], mode: ['notice', '10000', `SS${ctx.marker}`] },
       { name: 'ups-notice', role: 'notice', kinds: ['prompt'], mode: ['notice', '10000', `UPS${ctx.marker}`] },
       { name: 'ups-guard', role: 'guard', kinds: ['prompt'], mode: ['guard', 'blockme'] },
-      { name: 'pre-guard', role: 'guard', kinds: ['before-tool'], tools: ['Bash'], mode: ['guard', 'denyme'] },
+      { name: 'pre-guard', role: 'guard', kinds: ['before-tool'], tools: ['Bash'], mode: ['guard', 'denyme', '10000', `PRE${ctx.marker}`] },
       { name: 'stop-guard', role: 'guard', kinds: ['turn-end'], mode: ['guard', 'zzz-never'] },
       { name: 'obs', role: 'observer', kinds: ALL, mode: ['observe'] },
     ],
     replies: (/** @type {any} */ ctx) => [{ tool: 'Bash', input: { command: `touch allowme-${ctx.marker}.txt`, description: 'probe allow' } },
       { tool: 'Bash', input: { command: `touch denyme-${ctx.marker}.txt`, description: 'probe deny' } }, { text: 'probe turn done' }, { error: 400 }],
     expect: (/** @type {any} */ ctx) => ({
-      contexts: [{ label: 'SessionStart', marker: `SS${ctx.marker}`, size: 10000 }, { label: 'UserPromptSubmit', marker: `UPS${ctx.marker}`, size: 10000 }],
+      contexts: [{ label: 'SessionStart', marker: `SS${ctx.marker}`, size: 10000 }, { label: 'UserPromptSubmit', marker: `UPS${ctx.marker}`, size: 10000 },
+        { label: 'PreToolUse', marker: `PRE${ctx.marker}`, size: 10000 }],
       blocked: { prompt: `blockme please ${ctx.marker}` }, toolAllow: { file: `allowme-${ctx.marker}.txt` }, toolDeny: { word: 'denyme', file: `denyme-${ctx.marker}.txt` }, observed: ALL }),
     print: {
       args: ['--allowedTools', 'Bash'],
@@ -80,7 +81,8 @@ export const PROBES = {
         { prompt: `blockme please ${ctx.marker}`, resume: true, allowFailure: true },
         { prompt: `probe three ${ctx.marker}: fail this request`, resume: true, allowFailure: true }],
       expect: (/** @type {any} */ ctx) => ({
-        contexts: [{ label: 'SessionStart', marker: `SS${ctx.marker}`, size: 10000 }, { label: 'UserPromptSubmit', marker: `UPS${ctx.marker}`, size: 10000 }],
+        contexts: [{ label: 'SessionStart', marker: `SS${ctx.marker}`, size: 10000 }, { label: 'UserPromptSubmit', marker: `UPS${ctx.marker}`, size: 10000 },
+        { label: 'PreToolUse', marker: `PRE${ctx.marker}`, size: 10000 }],
         blocked: { prompt: `blockme please ${ctx.marker}` }, toolAllow: { file: `allowme-${ctx.marker}.txt` }, toolDeny: { word: 'denyme', file: `denyme-${ctx.marker}.txt` }, observed: PRINT }),
     },
     async flow(/** @type {any} */ ctx) {

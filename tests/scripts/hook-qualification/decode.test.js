@@ -153,6 +153,24 @@ test('decode.mjs --live fails a decoded field or entry shape the timed input lac
   assert.equal(decodeLive(dir, set, [invalid], ['UserPromptSubmit']).status, 0, 'an invalid live field the timed input carries is covered');
 });
 
+test('decode.mjs --live compares each matcher case with the manifest that times it', (t) => {
+  // Break caught: with one payload per route, no set could ever cover both PreToolUse cases.
+  const dir = scratch(t), set = sixSet(dir), run = liveRun(dir, 'interactive'), value = JSON.parse(readFileSync(set, 'utf8'));
+  const base = value.manifests.find((item) => item.event === 'PreToolUse');
+  const asked = { ...base, case: 'AskUserQuestion', payload: { ...base.payload, tool_name: 'AskUserQuestion', tool_input: { questions: [{ question: 'Q?', header: 'H', options: [{ label: 'A', description: 'a' }], multiSelect: false }] } }, padField: [] };
+  const compared = (manifests) => { writeFileSync(set, JSON.stringify({ ...value, manifests })); return decodeLive(dir, set, [run]); };
+  const both = compared([asked, base]);
+  assert.equal(both.status, 0, both.stderr || both.stdout);
+  const { results } = JSON.parse(both.stdout);
+  assert.deepEqual(results.map((item) => item.case), ['AskUserQuestion', undefined]);
+  for (const item of results) assert.deepEqual(item.live[0].cases.map((entry) => [entry.case, entry.timed, entry.ok]), [['AskUserQuestion', true, true], ['other', true, true]]);
+  const alone = compared([asked]);
+  assert.equal(alone.status, 1);
+  const cases = JSON.parse(alone.stdout).results[0].live[0].cases;
+  assert.deepEqual(cases.map((entry) => [entry.case, entry.timed, entry.ok]), [['AskUserQuestion', true, true], ['other', false, false]]);
+  assert.match(cases[1].problems[0], /no manifest times this case/);
+});
+
 test('decode.mjs --live leaves an unshown case or mismatched version unestablished', (t) => {
   // Break caught: print mode cannot show a Notification prompt, so its rows must not pass on absence.
   const dir = scratch(t), set = sixSet(dir), run = liveRun(dir, 'print', { mode: 'print', cases: ['prompt', 'bash', 'failure', 'end'] });

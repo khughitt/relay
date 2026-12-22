@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { statistics } from '../../../scripts/hook-qualification/statistics.mjs';
-import { validateManifest, checkAddition, checkNotices, checkRetainedWork, runBaseline, workLists } from '../../../scripts/hook-qualification/baseline.mjs';
+import { validateManifest, checkAddition, checkNotices, checkDeployedBranch, checkRetainedWork, presentsInDispatch, runBaseline, workLists } from '../../../scripts/hook-qualification/baseline.mjs';
 
 const range = (n, f) => Array.from({ length: n }, (_, i) => f(i));
 
@@ -66,7 +66,7 @@ const stopTarget = { harness: 'claude-code', event: 'Stop' };
 const stopBaseline = ['deployed-relay:familiar', 'claim-guard', 'harness-state-refresh'];
 const stopCandidate = ['candidate:familiar', 'candidate:tasks-claim-guard', 'candidate:harness-state-refresh'];
 
-test('only an already-relayed Claude Code Stop may declare the addressed guard as candidate-only work', () => {
+test('only an already-relayed Claude Code Stop may declare the addressed Stop guard as candidate-only work', () => {
   assert.equal(validateManifest(stopManifest(), stopTarget).candidateOnly, ADDITION);
   const refused = (over, pattern, target = stopTarget) => assert.throws(() => validateManifest(stopManifest(over), target), { code: 'BASELINE_INVALID', message: pattern }, JSON.stringify(over));
   refused({ candidateOnly: 'candidate:familiar' }, /candidateOnly/);
@@ -121,8 +121,56 @@ test('the declared addition is the exact last addressed Stop guard, and the depl
   refused({ candidate: candidate([familiar, claim, refresh, addressed(), { ...addressed(), name: 'second' }]) }, /guard second after|more than one/, 'a second addressed binding');
   refused({ deployed: [deployed, { schema: 2, subscribers: [observer('familiar'), addressed({ name: 'x' })] }] }, /deployed side already runs/, 'the deployed side has the guard');
   refused({ deployed: [{ schema: 2, subscribers: [guard('g', { argv: ['relay', 'addressed', 'stop'] })] }] }, /deployed side already runs/, 'the deployed side runs the command under another purpose');
+  // The notice route's form is the same guard; any other flag is not.
+  checkAddition(stopManifest(), { candidate: candidate([familiar, claim, refresh, addressed({ argv: ['relay', 'addressed', 'stop', '--include-notices'] })]), deployed: [deployed] });
+  refused({ candidate: candidate([familiar, claim, refresh, addressed({ argv: ['relay', 'addressed', 'stop', '--include-notices', 'x'] })]) }, /exact addressed Stop guard/, 'an extra argument');
   // A guard for another event after the addressed guard is not a competing Stop guard.
   checkAddition(stopManifest(), { candidate: candidate([familiar, claim, refresh, addressed(), guard('tool', { kinds: ['pre-tool'] })]), deployed: [deployed] });
+});
+
+test('an already-relayed Claude Code or Codex PreToolUse may declare the exact mid-turn notice guard', () => {
+  const CONTEXT = 'candidate:addressed-context';
+  const toolManifest = (over = {}) => stopManifest({ event: 'PreToolUse', candidateOnly: CONTEXT, replacementMap: [{ invocation: 'familiar', baseline: 'deployed-relay:familiar', candidate: 'candidate:familiar' }], ...over });
+  const guard = (over = {}) => ({ name: 'addressed-context', role: 'guard', kinds: ['before-tool'], nativeEvents: ['PreToolUse'], harnesses: ['claude-code'], argv: ['relay', 'addressed', 'context'], privateFields: [], timeoutMs: 750, purpose: 'addressed-delivery', ...over });
+  const later = { name: 'ops-guard', role: 'guard', kinds: ['before-tool'], argv: ['relay-fixture-guard'], timeoutMs: 1000 };
+  const configs = (over = {}, more = []) => ({ candidate: { schema: 3, searchPath: ['/f/bin'], subscribers: [guard(over), ...more] }, deployed: [{ schema: 2, subscribers: [] }] });
+  for (const harness of ['claude-code', 'codex']) {
+    const m = toolManifest({ harness });
+    assert.equal(validateManifest(m, { harness, event: 'PreToolUse' }).candidateOnly, CONTEXT);
+    assert.equal(presentsInDispatch(m), true);
+    // Unlike the Stop guard, dispatch runs it itself, so a later guard does not change what it does.
+    assert.equal(checkAddition(m, configs({ harnesses: [harness] }, [later])), 'addressed-context');
+  }
+  assert.equal(presentsInDispatch(stopManifest()), false);
+  const plain = toolManifest(); delete plain.candidateOnly;
+  assert.equal(presentsInDispatch(plain), false);
+  assert.throws(() => validateManifest(toolManifest({ harness: 'agy' }), { harness: 'agy', event: 'PreToolUse' }), { code: 'BASELINE_INVALID' });
+  assert.throws(() => validateManifest(toolManifest({ event: 'Stop' }), stopTarget), { message: /applies only to the Claude Code or Codex PreToolUse route/ });
+  // Break caught: a guard given private fields, or the Stop command, would run as a process instead.
+  for (const over of [{ privateFields: undefined }, { privateFields: ['toolInput'] }, { argv: ['relay', 'addressed', 'stop'] }, { harnesses: ['claude-code', 'codex'] }, { nativeEvents: undefined }, { purpose: undefined }]) {
+    assert.throws(() => checkAddition(toolManifest(), configs(over)), { message: /not the exact addressed PreToolUse guard/ }, JSON.stringify(over));
+  }
+});
+
+test('the deployed branch must run the bound relay on the bound config, in either written form', () => {
+  const words = ['@NODE@', '@DEPLOYED@', 'hook', '--harness', 'claude-code', '--outer-ms', '600000', '--subscribers', '@CONFIG@/deployed.json', 'Stop'];
+  const of = (argv, over = {}) => ({ harness: 'claude-code', event: 'Stop', baselineKind: 'deployed-relay-plus-native', deployed: { config: 'deployed.json', outerMs: 600000, ...over }, branches: [{ name: 'deployed-relay', role: 'deployed-relay', argv }] });
+  const positional = (list) => ['/bin/sh', '-c', '"$@"', 'relay', ...list], quoted = (list) => ['/bin/sh', '-c', list.map((word) => (word.startsWith('@') ? `'${word}'` : word)).join(' ')];
+  for (const form of [positional, quoted]) {
+    checkDeployedBranch(of(form(words)));
+    // Break caught: a branch naming another file times that file while the bound one's work is credited.
+    for (const [index, other] of [[8, '@FIXTURE@/config/decoy.json'], [8, '@CONFIG@/other.json'], [1, '/elsewhere/relay.js'], [4, 'codex'], [6, '20000'], [9, 'PreToolUse']]) {
+      assert.throws(() => checkDeployedBranch(of(form(words.with(index, other)))), { code: 'BASELINE_INVALID', message: /the deployed branch must run/ }, other);
+    }
+  }
+  for (const argv of [words, ['/bin/sh', '-c', 'sleep 1; "$@"', 'relay', ...words], ['/bin/sh', '-c', `sleep 1; ${quoted(words)[2]}`], [...quoted(words), 'x']]) assert.throws(() => checkDeployedBranch(of(argv)), { message: /the deployed branch must run/ }, argv.join(' '));
+  assert.throws(() => checkDeployedBranch(of(positional(words), { outerMs: undefined })), { message: /the deployed branch must run/ });
+  checkDeployedBranch({ ...of([]), baselineKind: 'native-only', branches: [] });
+});
+
+test('a manifest may name the one literal matcher case it times', () => {
+  assert.equal(validateManifest(stopManifest({ case: 'AskUserQuestion' }), stopTarget).case, 'AskUserQuestion');
+  for (const bad of ['', 'a|b', '../x', 7, null]) assert.throws(() => validateManifest(stopManifest({ case: bad }), stopTarget), { code: 'BASELINE_INVALID', message: /matcher case/ }, String(bad));
 });
 
 test('retained work lists come from the configurations and native branches actually run', () => {

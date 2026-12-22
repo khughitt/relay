@@ -1,9 +1,9 @@
 // Live-probe programs, one file for both kinds of caller:
-//   relay subscriber:  subscriber.mjs LOGDIR observe | guard WORD | notice SIZE MARKER [FILL] | hang SECONDS
+//   relay subscriber:  subscriber.mjs LOGDIR observe | guard WORD [SIZE MARKER] | notice SIZE MARKER [FILL] | hang SECONDS
 //                      | stopguard first|wake TIMELINE | stopguard exact TIMELINE REASON
-//     guard denies when its envelope mentions WORD and allows otherwise; notice returns SIZE characters
-//     (JavaScript string length) of context framed by BEGIN-MARKER and END-MARKER, filled with FILL
-//     (one UTF-16 unit, default c); hang never replies.
+//     guard denies when its envelope mentions WORD and allows otherwise, with SIZE characters of context when
+//     given; notice returns SIZE characters (JavaScript string length) of context framed by BEGIN-MARKER and
+//     END-MARKER, filled with FILL (one UTF-16 unit, default c); hang never replies.
 //     stopguard is the agy Stop guard, deciding on the envelope's event.facts executionNum and fullyIdle. Its
 //     policy: first denies every Stop at executionNum 0; wake denies only a Stop with fullyIdle true at
 //     executionNum 0; both reply with a fresh 8-byte hex ID as `relay addressed get <ID>`. exact denies the
@@ -52,6 +52,12 @@ function stopDecision(args, event) {
     conversationId: factValue(event?.identity)?.sessionId ?? null } };
 }
 
+/** SIZE characters of context framed by its marker. @param {string} size @param {string} marker @param {string} [fill] */
+const framed = (size, marker, fill = 'c') => {
+  const head = `BEGIN-${marker} `, tail = ` END-${marker}`;
+  return head + fill.repeat(Math.max(0, Number(size) - head.length - tail.length)) + tail;
+};
+
 const [logDir, mode, ...args] = process.argv.slice(2);
 const started = Date.now();
 let input = '';
@@ -95,12 +101,11 @@ process.stdin.on('end', () => {
   }
   writeFileSync(record, input || '{}', { mode: 0o600 });
   if (mode === 'guard') {
-    const word = args[0];
-    process.stdout.write(JSON.stringify(input.includes(word) ? { decision: 'deny', reason: `PROBE-DENY ${word} by the probe subscriber` } : { decision: 'allow' }));
+    const [word, size, marker] = args;
+    process.stdout.write(JSON.stringify(input.includes(word) ? { decision: 'deny', reason: `PROBE-DENY ${word} by the probe subscriber` }
+      : { decision: 'allow', ...(size === undefined ? {} : { context: framed(size, marker) }) }));
   } else if (mode === 'notice') {
-    const size = Number(args[0]), marker = args[1], fill = args[2] ?? 'c';
-    const head = `BEGIN-${marker} `, tail = ` END-${marker}`;
-    process.stdout.write(JSON.stringify({ context: head + fill.repeat(Math.max(0, size - head.length - tail.length)) + tail }));
+    process.stdout.write(JSON.stringify({ context: framed(args[0], args[1], args[2]) }));
   } else if (mode === 'hang') {
     setTimeout(() => {}, Number(args[0]) * 1000);
   } else if (mode === 'sleep') {

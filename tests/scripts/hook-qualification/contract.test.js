@@ -47,9 +47,9 @@ const outerCell = (probes, event = 'Stop') => liveCells({ harness: 'codex', labe
 function verdicts() {
   const kinds = Object.values(claude.KINDS).filter((kind) => !['needs-input', 'needs-approval'].includes(kind));
   return {
-    delivery: { passed: false, findings: { SessionStartContext: { size: 10000, outcome: 'intact' }, UserPromptSubmitContext: { size: 10000, outcome: 'missing' },
+    delivery: { passed: false, findings: { SessionStartContext: { size: 10000, outcome: 'intact' }, UserPromptSubmitContext: { size: 10000, outcome: 'missing' }, PreToolUseContext: { size: 10000, outcome: 'intact' },
       observed: { seen: kinds.filter((kind) => kind !== 'turn-error'), missing: ['turn-error'] } },
-    checks: [...ok, check('context SessionStart', 'passed'), check('context UserPromptSubmit', 'failed', 'no 10000-character context'), check('prompt blocked', 'passed'),
+    checks: [...ok, check('context SessionStart', 'passed'), check('context UserPromptSubmit', 'failed', 'no 10000-character context'), check('context PreToolUse', 'passed'), check('prompt blocked', 'passed'),
       check('tool allowed', 'passed'), check('tool denied', 'passed'), check('observers', 'failed', 'missing turn-error')] },
     'stop-retry': { passed: true, findings: {}, checks: [...ok, check('retry Stop', 'passed'), check('model requests', 'passed')] },
     'outer-timeout': { error: 'timed out waiting for turn done' },
@@ -89,6 +89,17 @@ test('one run writes cells of every status in one block, each judged on its own'
   assert.deepEqual(block.routes.find((route) => route.event === 'PreToolUse' && route.role === 'guard').cases, ['other']);
   assert.deepEqual([...new Set(block.routes.flatMap((route) => ['selection', 'decode', 'liveDelivery', 'retryFlag', 'outerFailure'].map((name) => route[name].status)))].sort(),
     ['drift', 'not-applicable', 'passed', 'unknown']);
+});
+
+test('a PreToolUse guard passes delivery only with its context, its allow and its refusal, and records that context limit', () => {
+  // Break caught: a guard whose record names no context limit can never qualify on an event that has a context channel.
+  const guard = (mutate = () => {}) => { const probes = verdicts(); mutate(probes.delivery); return liveCells({ harness: 'claude-code', label: 'x', probes, route: { event: 'PreToolUse', role: 'guard' }, kind: 'before-tool' }); };
+  const set = (name, status) => (delivery) => { delivery.checks.find((item) => item.name === name).status = status; };
+  assert.deepEqual([guard().liveDelivery.status, guard().contextLimit], ['passed', 10000]);
+  const clipped = guard((delivery) => { set('context PreToolUse', 'failed')(delivery); delivery.findings.PreToolUseContext.outcome = 'missing'; });
+  assert.deepEqual([clipped.liveDelivery.status, clipped.contextLimit], ['drift', null]);
+  for (const name of ['tool allowed', 'tool denied']) assert.equal(guard(set(name, 'failed')).liveDelivery.status, 'drift', name);
+  assert.equal(guard((delivery) => { delivery.checks = delivery.checks.filter((item) => item.name !== 'context PreToolUse'); }).liveDelivery.status, 'unknown', 'a run that never measured it');
 });
 
 test('an event no hanging subscriber exercised reads unknown, whatever else the run did', () => {
@@ -705,8 +716,8 @@ test('harnessSelection wires Codex installer bindings into passed, drift and unk
       },
     });
     const probes = {
-      delivery: { passed: true, findings: { SessionStartContext: { size: 10000, outcome: 'intact' }, UserPromptSubmitContext: { size: 10000, outcome: 'intact' },
-        observed: { seen: Object.values(codex.KINDS), missing: [] } }, checks: [...ok, check('context SessionStart', 'passed'), check('context UserPromptSubmit', 'passed'),
+      delivery: { passed: true, findings: { SessionStartContext: { size: 10000, outcome: 'intact' }, UserPromptSubmitContext: { size: 10000, outcome: 'intact' }, PreToolUseContext: { size: 10000, outcome: 'intact' },
+        observed: { seen: Object.values(codex.KINDS), missing: [] } }, checks: [...ok, check('context SessionStart', 'passed'), check('context UserPromptSubmit', 'passed'), check('context PreToolUse', 'passed'),
         check('prompt blocked', 'passed'), check('tool allowed', 'passed'), check('tool denied', 'passed'), check('observers', 'passed')] },
       'stop-retry': { passed: true, findings: {}, checks: [...ok, check('retry Stop', 'passed'), check('retry SubagentStop', 'passed'), check('model requests', 'passed')] },
       'outer-timeout': { error: 'skipped in fixture' },
@@ -746,6 +757,16 @@ test('harnessSelection wires Codex installer bindings into passed, drift and unk
   const withManifest = await runCodexFixture('with-manifest', { manifestSets: [manifestFile] });
   assert.equal(cell(withManifest, 'Stop', 'guard', 'decode').status, 'passed');
   assert.equal(cell(withManifest, 'PreToolUse', 'guard', 'decode').status, 'unknown', 'routes without a Codex manifest remain unknown');
+
+  // Each case is compared with the timed input that names it, whichever of the sets holds it; the first for a case wins.
+  const toolSet = (name, manifests) => { const file = join(manifestDir, name); writeFileSync(file, JSON.stringify({ schema: 1, host: 'host-a', manifests })); return file; };
+  const tool = (tool_name, tool_input, over = {}) => ({ harness: 'codex', event: 'PreToolUse', fixture: 'fixture', payload: { session_id: 'codex-thread-1', hook_event_name: 'PreToolUse', tool_name, tool_use_id: 'call_1', tool_input }, ...over });
+  const bash = toolSet('bash.json', [tool('Bash', { command: 'ls' }, { case: 'Bash' })]);
+  const partial = await runCodexFixture('bash-only', { manifestSets: [bash] });
+  assert.equal(cell(partial, 'PreToolUse', 'guard', 'decode').status, 'unknown', 'a case no manifest times is unknown, never drift');
+  const other = toolSet('other.json', [tool('Bash', { unlike: 1 }, { case: 'Bash' }), tool('spawn_agent', { message: 'x' })]);
+  const covered = await runCodexFixture('both-cases', { manifestSets: [bash, other] });
+  assert.equal(cell(covered, 'PreToolUse', 'guard', 'decode').status, 'passed', cell(covered, 'PreToolUse', 'guard', 'decode').evidence.join('; '));
 
   const cliDir = scratch(t), claudeOnly = join(cliDir, 'claude.json');
   writeFileSync(claudeOnly, JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: relayHook('Stop') }] }] } }));

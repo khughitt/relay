@@ -170,20 +170,28 @@ export async function harnessSelection({ harness, runDir, mode, version, binary,
   }
   const { normalizeHookEvent } = await import(pathToFileURL(join(checkout, 'src/adapters/hook-event.js')).href);
   const payloadBytes = JSON.parse(readFileSync(workload, 'utf8')).qualification.payloadBytes;
+  /** @type {Map<string, {manifest: any, timed: any}[]>} Each route's timed inputs, the first the sets name for each case. */
+  const inputs = new Map();
   for (const argument of manifestSets) {
     const at = argument.indexOf('='), file = resolve(at < 0 ? argument : argument.slice(0, at));
     const set = JSON.parse(readFileSync(file, 'utf8'));
     for (const manifest of set.manifests ?? [set]) {
-      if (manifest.harness !== harness || decoded.has(manifest.event) || !bindings.some((binding) => binding.event === manifest.event)) continue;
-      const out = runFor(manifest.event);
-      if (typeof out !== 'string') { decoded.set(manifest.event, out); continue; }
+      const held = inputs.get(manifest.event) ?? [];
+      if (manifest.harness !== harness || held.some((item) => item.manifest.case === manifest.case) || !bindings.some((binding) => binding.event === manifest.event)) continue;
       try {
         const fixture = at < 0 ? resolve(dirname(file), manifest.fixture) : resolve(argument.slice(at + 1));
         const built = buildTimedInput(manifest, { fixture, payloadBytes });
         const timed = decodedOf(normalizeHookEvent(manifest.harness, manifest.event, built.input, { invokingCwd: built.cwd }));
-        decoded.set(manifest.event, compareLive({ runDir: out, manifest, timed, version, mode, normalizeHookEvent }));
+        inputs.set(manifest.event, [...held, { manifest, timed }]);
       } catch (error) { decoded.set(manifest.event, { error: error instanceof Error ? error.message : String(error) }); }
     }
+  }
+  for (const [event, timed] of inputs) {
+    const out = runFor(event);
+    if (decoded.has(event)) continue;
+    if (typeof out !== 'string') { decoded.set(event, out); continue; }
+    try { decoded.set(event, compareLive({ runDir: out, inputs: timed, version, mode, normalizeHookEvent })); }
+    catch (error) { decoded.set(event, { error: error instanceof Error ? error.message : String(error) }); }
   }
   return {
     runs,

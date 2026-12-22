@@ -5,6 +5,7 @@
 // schedule and the event is timed from the first launch until the last branch has exited and its
 // process group is empty: a parallel event is its critical path, never a sum of branches.
 import { spawn } from 'node:child_process';
+import { commandWords } from './hook-settings.mjs';
 
 const KINDS = ['deployed-relay-plus-native', 'native-only'];
 /** @type {(message: string) => never} */
@@ -42,6 +43,7 @@ export function validateManifest(manifest, { harness, event }) {
   if (!manifest.candidate || !digest(manifest.candidate.configSha256)) fail('baseline manifest needs the candidate config digest');
   if (!Array.isArray(manifest.replacementMap) || manifest.replacementMap.length === 0
     || !manifest.replacementMap.every((/** @type {any} */ e) => e && text(e.invocation) && text(e.baseline) && text(e.candidate))) fail('baseline manifest needs a replacement map');
+  if (manifest.case !== undefined && (typeof manifest.case !== 'string' || !/^[A-Za-z0-9_]+$/.test(manifest.case))) fail('case must name one literal matcher case of the event');
   candidateAddition(manifest);
   declaredNotices(manifest);
   return manifest;
@@ -84,37 +86,73 @@ export function checkNotices(manifest, { candidate, deployed }) {
   });
 }
 
-/** The only invocation `candidateOnly` may declare: the addressed Stop guard, which the deployed route
- * has no policy for. Its cost is charged to the candidate, as that of new notices is (`candidateNotices`). */
-export const ADDRESSED_ADDITION = 'candidate:addressed-delivery';
+/**
+ * The invocations `candidateOnly` may declare: addressed guards, which the deployed route has no policy
+ * for. Each names the routes that may add it and the exact guard it is (docs/adapters.md, "Addressed
+ * notice routes"). `command` guards run as a process, which the fixture stands in for; dispatch runs an
+ * in-dispatch guard itself and starts no process, so its samples prove the notice it presented instead.
+ * Either way the cost is charged to the candidate, as that of new notices is (`candidateNotices`).
+ * @type {Readonly<Record<string, {route: string, harnesses: string[], event: string, kind: string, argvs: string[][], inDispatch: boolean}>>}
+ */
+const ADDITIONS = Object.freeze({
+  'candidate:addressed-delivery': { route: 'Claude Code Stop', harnesses: ['claude-code'], event: 'Stop', kind: 'turn-end',
+    argvs: [['relay', 'addressed', 'stop'], ['relay', 'addressed', 'stop', '--include-notices']], inDispatch: false },
+  'candidate:addressed-context': { route: 'Claude Code or Codex PreToolUse', harnesses: ['claude-code', 'codex'], event: 'PreToolUse', kind: 'before-tool',
+    argvs: [['relay', 'addressed', 'context']], inDispatch: true },
+});
 
 /**
  * The candidate-only invocation a manifest declares (`candidateOnly`), or null when it declares
- * none. Only an already-relayed Claude Code Stop may declare one, and only the addressed guard,
- * which no replacement map entry may also credit.
+ * none. Only an already-relayed route of the addition may declare it, and no replacement map entry may
+ * also credit it.
  * @param {any} manifest @returns {string|null}
  */
 export function candidateAddition(manifest) {
   if (!Object.hasOwn(manifest, 'candidateOnly')) return null;
-  if (manifest.candidateOnly !== ADDRESSED_ADDITION) fail(`candidateOnly may name only ${ADDRESSED_ADDITION}`);
-  if (manifest.harness !== 'claude-code' || manifest.event !== 'Stop') fail('candidateOnly applies only to the Claude Code Stop route');
+  const invocation = manifest.candidateOnly;
+  if (typeof invocation !== 'string' || !Object.hasOwn(ADDITIONS, invocation)) fail(`candidateOnly may name only ${Object.keys(ADDITIONS).join(' or ')}`);
+  const { route, harnesses, event } = ADDITIONS[invocation];
+  if (!harnesses.includes(manifest.harness) || manifest.event !== event) fail(`candidateOnly ${invocation} applies only to the ${route} route`);
   if (manifest.baselineKind !== 'deployed-relay-plus-native') fail('candidateOnly applies only to an already-relayed baseline');
   if (!Array.isArray(manifest.replacementMap)) fail('candidateOnly needs the replacement map that pairs every other invocation');
-  if (manifest.replacementMap.some((/** @type {any} */ e) => e?.candidate === ADDRESSED_ADDITION)) fail('the replacement map also credits the candidate-only invocation');
-  return ADDRESSED_ADDITION;
+  if (manifest.replacementMap.some((/** @type {any} */ e) => e?.candidate === invocation)) fail('the replacement map also credits the candidate-only invocation');
+  return invocation;
 }
 
-const ADDRESSED_ARGV = ['relay', 'addressed', 'stop'];
+/**
+ * Refuses a deployed baseline whose timed command is not the bound relay on the bound config: its branch must run
+ * exactly `@NODE@ @DEPLOYED@ hook ... --subscribers @CONFIG@/<deployed.config> EVENT`, as positional arguments of a
+ * bare `"$@"` or as one quoted command line. Otherwise another file's cost would be timed under this one's work.
+ * @param {any} manifest
+ */
+export function checkDeployedBranch({ harness, event, baselineKind, deployed, branches }) {
+  if (baselineKind !== 'deployed-relay-plus-native') return;
+  const expected = ['@NODE@', '@DEPLOYED@', 'hook', '--harness', harness, '--outer-ms', String(deployed.outerMs), '--subscribers', `@CONFIG@/${deployed.config}`, event];
+  const [shell, flag, script, ...rest] = branches.find((/** @type {any} */ b) => b.role === 'deployed-relay').argv;
+  let words = null;
+  if (shell === '/bin/sh' && flag === '-c' && script === '"$@"') words = rest.slice(1);
+  else if (shell === '/bin/sh' && flag === '-c' && rest.length === 0) try { words = commandWords(script); } catch { /* more than one plain command: refused below */ }
+  if (!same(words, expected)) fail(`${harness} ${event}: the deployed branch must run ${expected.join(' ')}`);
+}
+
+/** Whether dispatch presents the manifest's declared addition itself, with no subscriber process. @param {any} manifest */
+export function presentsInDispatch(manifest) {
+  const addition = candidateAddition(manifest);
+  return addition !== null && ADDITIONS[addition].inDispatch;
+}
+
 /** @param {any} s */
 const stopGuard = (s) => s.role === 'guard' && s.kinds.includes('turn-end') && (s.harnesses == null || s.harnesses.includes('claude-code'))
   && (s.nativeEvents == null || s.nativeEvents.includes('Stop'));
 /** @param {any} s */
 const runsAddressed = (s) => s.purpose === 'addressed-delivery' || (Array.isArray(s.argv) && s.argv[0] === 'relay' && s.argv[1] === 'addressed');
+/** @param {unknown} a @param {unknown} b */
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 /**
  * The subscriber a declared addition names, checked against the configurations themselves: the
- * candidate's schema-3 addressed Stop guard, exactly `relay addressed stop`, the last guard that
- * matches Claude Code Stop; no deployed configuration runs it. Returns its name, or null without a
+ * candidate's schema-3 addressed guard, exactly as ADDITIONS gives it, and at Stop the last guard that
+ * matches; no deployed configuration runs an addressed guard. Returns its name, or null without a
  * declaration.
  * @param {any} manifest @param {{candidate: {schema: number, subscribers: any[]}, deployed: {subscribers: any[]}[]}} configs
  * @returns {string|null}
@@ -122,16 +160,16 @@ const runsAddressed = (s) => s.purpose === 'addressed-delivery' || (Array.isArra
 export function checkAddition(manifest, { candidate, deployed }) {
   const addition = candidateAddition(manifest);
   if (addition === null) return null;
-  const name = addition.slice('candidate:'.length);
+  const { event, kind, argvs, inDispatch } = ADDITIONS[addition], name = addition.slice('candidate:'.length);
   if (candidate.schema !== 3) fail(`the candidate-only ${name} needs a schema 3 candidate config`);
   const index = candidate.subscribers.findIndex((s) => s.name === name);
   if (index === -1) fail(`the candidate config has no subscriber ${name}`);
   const guard = candidate.subscribers[index];
-  if (guard.purpose !== 'addressed-delivery' || guard.role !== 'guard' || JSON.stringify(guard.argv) !== JSON.stringify(ADDRESSED_ARGV)
-    || JSON.stringify(guard.kinds) !== '["turn-end"]' || JSON.stringify(guard.harnesses) !== '["claude-code"]' || JSON.stringify(guard.nativeEvents) !== '["Stop"]') {
-    fail(`candidate subscriber ${name} is not the exact addressed Stop guard (${ADDRESSED_ARGV.join(' ')})`);
+  if (guard.purpose !== 'addressed-delivery' || guard.role !== 'guard' || !argvs.some((argv) => same(guard.argv, argv)) || !same(guard.kinds, [kind])
+    || !same(guard.harnesses, [manifest.harness]) || !same(guard.nativeEvents, [event]) || (inDispatch && !same(guard.privateFields, []))) {
+    fail(`candidate subscriber ${name} is not the exact addressed ${event} guard (${argvs.map((argv) => argv.join(' ')).join(' or ')}${inDispatch ? ' with privateFields []' : ''})`);
   }
-  const later = candidate.subscribers.slice(index + 1).find(stopGuard);
+  const later = event === 'Stop' ? candidate.subscribers.slice(index + 1).find(stopGuard) : undefined;
   if (later) fail(`the candidate runs guard ${later.name} after ${name}; the addressed guard is the last Claude Code Stop guard`);
   if (candidate.subscribers.filter(runsAddressed).length !== 1) fail(`the candidate runs more than one addressed binding`);
   for (const config of deployed) {
