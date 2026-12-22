@@ -1,10 +1,11 @@
 // @ts-check
 // Guard command for the initial, completed Claude Code turn: presents queued questions, and opted-in broadcasts and notices.
 import { ADDRESS_BATCH, isAddressedAgentId } from '../../identity/addressed.js';
-import { holdFields, holdMember, isBroadcastPurpose, LOCAL_ISSUER } from '../../interaction/hold.js';
+import { holdMember, isBroadcastPurpose, LOCAL_ISSUER } from '../../interaction/hold.js';
 import { isDeepStrictEqual } from 'node:util';
-import { isUuid } from '../../interaction/message.js';
-import { ALLOW, allow, attemptFromGuard, escaped, noticeReason, validNotice } from './guard.js';
+import { holdFields, isUuid } from '../../interaction/shape.js';
+import { escaped, noticeReason, validNotice } from '../../interaction/notice-pointer.js';
+import { ALLOW, allow, attemptFromGuard } from './guard.js';
 
 /** @param {unknown} value @returns {value is import('../../types.js').AddressedPrompt[]} */
 function validRequests(value) {

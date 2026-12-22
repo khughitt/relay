@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { isAddressedAgentId, validateMember } from '../identity/addressed.js';
 import { validateHandle } from '../handle.js';
 import { relayError } from '../protocol.js';
-import { isUuid } from './message.js';
+import { holdFields, isUuid } from './shape.js';
 
 /** @typedef {import('../types.js').HoldEntry} Hold */
 /** @typedef {import('../types.js').AnyHold} AnyHold */
@@ -24,12 +24,6 @@ export const holdTime = (value) => typeof value === 'number' && Number.isSafeInt
 export const holdText = (value) => typeof value === 'string' && value !== '' && !/\p{Cc}/u.test(value) && Buffer.byteLength(value) <= HOLD_LIMITS.string;
 /** @param {unknown} value */
 const uuid = (value) => typeof value === 'string' && isUuid(value);
-/** @param {unknown} value @param {string} fields @returns {value is Record<string, any>} */
-export function holdFields(value, fields) {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const expected = fields.split(' ');
-  return Object.keys(value).length === expected.length && expected.every((key) => Object.hasOwn(value, key));
-}
 /** @param {unknown} value */
 export function holdMember(value) {
   if (!holdFields(value, 'agentId process') || !isDeepStrictEqual(value, validateMember(value)) || Buffer.byteLength(JSON.stringify(value)) > 1536) {

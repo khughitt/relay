@@ -4,8 +4,8 @@
 import { isDeepStrictEqual } from 'node:util';
 import { validateHandle } from '../handle.js';
 import { relayError } from '../protocol.js';
-import { holdFields, holdText, holdTime } from './hold.js';
-import { isUuid } from './message.js';
+import { holdText, holdTime } from './hold.js';
+import { holdFields, isUuid } from './shape.js';
 
 /** @typedef {import('../types.js').LaunchEntry} Launch */
 // log caps rows as holds do, so a flapping liveness probe cannot grow an entry.

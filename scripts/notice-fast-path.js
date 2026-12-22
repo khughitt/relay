@@ -3,17 +3,20 @@
 // End-to-end latency of the Claude Code PreToolUse notice presenter (records relay/docs/plans/
 // 2026-12-11-addressed-session-notices-plan.md, Task 10). Local processes only: no harness session, model or network.
 //
-//   node scripts/notice-fast-path.js [--samples N] [--warmup N] [--output FILE]
+//   node scripts/notice-fast-path.js --baseline RELAY_JS|native [--samples N] [--warmup N] [--output FILE]
 //
 // Times warm hook invocations, each launched the way a harness launches a hook (/bin/sh -c COMMAND, stdin the native
 // payload, timed from spawn to exit), in five configurations run in order:
-//   native       the harness's hook shell with no relay hook: the baseline the published bound is measured from;
-//   relay        the real relay hook with no presenter configured (the current route);
+//   baseline     what the host runs for this event today, named by --baseline: the absolute path of the deployed relay's
+//                CLI (bin/relay.js) for an event the deployment already relays, or `native` for a hook shell with no relay;
+//   relay        this tree's relay hook with no presenter configured;
 //   empty        the presenter configured, nothing pending;
 //   pending      the presenter configured, one fresh notice submitted outside each timed sample;
 //   unavailable  the presenter configured, the service stopped.
-// It reports p50 and p95 per configuration, judges the presenter configurations by their p95 delta from the native
-// path against the warm serial p95 bound in docs/adapters.md ("Route qualification"), and reports their delta from
+// With a deployed baseline every configuration, the baseline included, also runs one observer that does nothing, the
+// deployed composition's own work, so the paths compared do equal work apart from the presenter.
+// It reports p50 and p95 per configuration, judges the presenter configurations by their p95 delta from the
+// baseline against the warm serial p95 bound in docs/adapters.md ("Route qualification"), and reports their delta from
 // relay dispatch alone. The positive path counts the service's mid-turn attempts and the pointers the hook replies
 // carry, and refuses to report unless each timed sample ran the presenter once and emitted its notice's pointer.
 // Everything runs in a disposable state directory that is removed on exit. This process names itself `claude` in
@@ -22,8 +25,8 @@ import { spawn } from 'node:child_process';
 import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { cpus, loadavg, tmpdir, userInfo } from 'node:os';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { dirname, isAbsolute, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { createProcessOps, paths, readSnapshot } from '../src/index.js';
@@ -39,7 +42,7 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 /** The warm serial p95 bound over the baseline a relayed route must meet (docs/adapters.md, "Route qualification"). */
 export const P95_BOUND_MS = 100;
 export const CONFIGURATIONS = Object.freeze([
-  { name: 'native', label: 'native hook shell, no relay hook', judged: false, positive: false },
+  { name: 'baseline', label: 'the named baseline', judged: false, positive: false },
   { name: 'relay', label: 'relay dispatch, no presenter', judged: false, positive: false },
   { name: 'empty', label: 'presenter, nothing pending', judged: true, positive: false },
   { name: 'pending', label: 'presenter, one fresh notice per sample', judged: true, positive: true },
@@ -56,8 +59,8 @@ const round = (value) => Math.round(value * 1000) / 1000;
  *  finish: (name: string) => Promise<void>}} Runner */
 
 /** Run every configuration in order (warmup samples first, untimed and uncounted) and build the report.
- * @param {{runner: Runner, samples: number, warmup: number}} options */
-export async function measure({ runner, samples, warmup }) {
+ * @param {{runner: Runner, samples: number, warmup: number, baseline: string}} options */
+export async function measure({ runner, samples, warmup, baseline }) {
   if (!Number.isSafeInteger(samples) || samples < 1 || !Number.isSafeInteger(warmup) || warmup < 0) {
     throw failure('INVALID_INPUT', 'samples must be a positive integer and warmup a nonnegative integer');
   }
@@ -90,15 +93,15 @@ export async function measure({ runner, samples, warmup }) {
   /** @param {string} name @param {string} base */
   const delta = (name, base) => ({ p50: round(stats[name].p50 - stats[base].p50), p95: round(stats[name].p95 - stats[base].p95) });
   const configurations = CONFIGURATIONS.map(({ name, label, judged }) => {
-    const fromNative = name === 'native' ? null : delta(name, 'native');
+    const fromBaseline = name === 'baseline' ? null : delta(name, 'baseline');
     return {
       name, label, count: stats[name].count, p50: round(stats[name].p50), p95: round(stats[name].p95), max: round(stats[name].max),
-      fromNative, fromRelay: judged ? delta(name, 'relay') : null,
-      verdict: judged && fromNative ? (fromNative.p95 <= P95_BOUND_MS ? 'within' : 'over') : null,
+      fromBaseline, fromRelay: judged ? delta(name, 'relay') : null,
+      verdict: judged && fromBaseline ? (fromBaseline.p95 <= P95_BOUND_MS ? 'within' : 'over') : null,
       presenterRuns: results[name].presenterRuns, pointers: results[name].pointers, skips: results[name].skips,
     };
   });
-  return { samples, warmup, bound: { p95DeltaMs: P95_BOUND_MS, baseline: 'native' }, configurations,
+  return { samples, warmup, bound: { p95DeltaMs: P95_BOUND_MS, baseline }, configurations,
     verdict: configurations.some((c) => c.verdict === 'over') ? 'over' : 'within' };
 }
 
@@ -125,11 +128,23 @@ function runHook(command, env, input) {
   });
 }
 
+/** The baseline's subscriber file, in the schema the deployed release reads: schema 2 predates the search path and
+ * selected private fields.
+ * @param {string} cli the deployed relay's bin/relay.js
+ * @param {{observer: Record<string, unknown>, searchPath: string[]}} composition */
+async function deployedConfig(cli, { observer, searchPath }) {
+  const { SCHEMA } = await import(pathToFileURL(join(dirname(cli), '../src/subscribers.js')).href);
+  if (SCHEMA === 2) return { schema: 2, subscribers: [observer] };
+  if (SCHEMA === 3) return { schema: 3, searchPath, subscribers: [{ ...observer, privateFields: [] }] };
+  throw failure('INVALID_INPUT', `the deployed relay reads subscriber schema ${SCHEMA}, which this script does not write`);
+}
+
 /** A disposable relay state, service and sender binding, and a runner over the real hook binary. A setup failure
  * releases what it created before it is thrown.
- * @param {{tmp?: string, entry?: string}} [options] tmp holds the runner's own directory; entry is the relay CLI the hooks run
+ * @param {{tmp?: string, entry?: string, baseline: string}} options tmp holds the runner's own directory; entry is the
+ *  relay CLI the hooks run; baseline is the deployed relay's CLI, or `native`
  * @returns {Promise<Runner & {close: () => Promise<void>}>} */
-export async function createRunner({ tmp = tmpdir(), entry = join(ROOT, 'bin/relay.js') } = {}) {
+export async function createRunner({ tmp = tmpdir(), entry = join(ROOT, 'bin/relay.js'), baseline }) {
   const root = await mkdtemp(join(tmp, 'relay-notice-fast-path-'));
   /** @type {import('node:child_process').ChildProcess|null} */
   let sleeper = null;
@@ -154,14 +169,22 @@ export async function createRunner({ tmp = tmpdir(), entry = join(ROOT, 'bin/rel
     const searchPath = [bin, '/usr/bin', '/bin'];
     const presenter = { name: 'addressed', role: 'guard', purpose: 'addressed-delivery', kinds: ['before-tool'], harnesses: ['claude-code'],
       nativeEvents: ['PreToolUse'], argv: ['relay', 'addressed', 'context'], privateFields: [], timeoutMs: 3000 };
-    /** @type {Record<string, string>} */
-    const configs = { none: join(configDir, 'none.json'), presenter: join(configDir, 'presenter.json') };
-    await writeFile(configs.none, `${JSON.stringify({ schema: 3, searchPath, subscribers: [] })}\n`, { mode: 0o600 });
-    await writeFile(configs.presenter, `${JSON.stringify({ schema: 3, searchPath, subscribers: [presenter] })}\n`, { mode: 0o600 });
+    // The deployed composition's one PreToolUse subscriber, doing nothing.
+    const observer = { name: 'familiar', role: 'observer', registry: 'snapshot', kinds: ['before-tool'], harnesses: ['claude-code'],
+      argv: ['true'], timeoutMs: 2000 };
+    const shared = baseline === 'native' ? [] : [{ ...observer, privateFields: [] }];
+    const configs = { none: join(configDir, 'none.json'), presenter: join(configDir, 'presenter.json'), deployed: join(configDir, 'deployed.json') };
+    await writeFile(configs.none, `${JSON.stringify({ schema: 3, searchPath, subscribers: shared })}\n`, { mode: 0o600 });
+    await writeFile(configs.presenter, `${JSON.stringify({ schema: 3, searchPath, subscribers: [presenter, ...shared] })}\n`, { mode: 0o600 });
+    if (baseline !== 'native') await writeFile(configs.deployed, `${JSON.stringify(await deployedConfig(baseline, { observer, searchPath }))}\n`, { mode: 0o600 });
+    // The deployed relay keeps its own state, so neither release reads a registry the other wrote.
+    const deployedState = join(root, 'deployed-state');
+    await mkdir(deployedState, { mode: 0o700 });
     const hookEnv = { PATH: searchPath.join(':'), HOME: home, USER: userInfo().username, ...env };
-    /** @param {string} file */
-    const relayCommand = (file) => `${shellQuote(process.execPath)} ${shellQuote(entry)} hook --harness claude-code --outer-ms 60000 --subscribers ${shellQuote(file)} PreToolUse`;
-    const commands = /** @type {Record<string, string>} */ ({ native: ':', relay: relayCommand(configs.none), empty: relayCommand(configs.presenter),
+    /** @param {string} file @param {string} [cli] */
+    const relayCommand = (file, cli = entry) => `${shellQuote(process.execPath)} ${shellQuote(cli)} hook --harness claude-code --outer-ms 60000 --subscribers ${shellQuote(file)} PreToolUse`;
+    const commands = /** @type {Record<string, string>} */ ({
+      baseline: baseline === 'native' ? ':' : relayCommand(configs.deployed, baseline), relay: relayCommand(configs.none), empty: relayCommand(configs.presenter),
       pending: relayCommand(configs.presenter), unavailable: relayCommand(configs.presenter) });
     const sessionId = `notice-fast-path-${randomUUID()}`;
     const payload = JSON.stringify({ session_id: sessionId, cwd: root, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'true' } });
@@ -179,7 +202,7 @@ export async function createRunner({ tmp = tmpdir(), entry = join(ROOT, 'bin/rel
     const senderRow = /** @type {import('../src/types.js').Agent} */ (/** @type {unknown} */ ({ id: sender.agentId, harness: 'codex', sessionId: sender.agentId.slice('codex:'.length), scope: 'session', process: sender.process }));
     const { inbox } = await openInbox({ stateDir: relayPaths.stateDir, expectAnswers, processOps: ops, addressedAdmission: true, noticeAdmission: true,
       readAgents: async (timing) => ({ ...((await readSnapshot({ paths: relayPaths, ...timing }))?.agents ?? {}), [sender.agentId]: senderRow }) });
-    // Every presenter invocation makes exactly one mid-turn attempt: count them where the service receives them.
+    // Every mid-turn presentation makes exactly one attempt: count them where the service receives them.
     let attempts = 0;
     const attemptNotices = inbox.addressed.attemptNotices;
     /** @type {typeof attemptNotices} */
@@ -188,7 +211,7 @@ export async function createRunner({ tmp = tmpdir(), entry = join(ROOT, 'bin/rel
     const socketPath = servePaths(relayPaths.stateDir).socketPath;
     service = await serveSocket({ inbox, socketPath, processOps: ops, log: () => {} });
 
-    // One untimed hook publishes this session's registry row, which the presenter's binding check needs.
+    // One untimed hook publishes this session's registry row, which the service's binding check needs.
     const first = await runHook(relayCommand(configs.none), hookEnv, payload);
     if (first.code !== 0) throw failure('SAMPLE_FAILED', `registry publication hook exited ${first.code}: ${first.stderr.trim()}`);
     let current = '';
@@ -211,7 +234,7 @@ export async function createRunner({ tmp = tmpdir(), entry = join(ROOT, 'bin/rel
           id = notice.id;
         }
         const before = attempts;
-        const result = await runHook(commands[name], hookEnv, payload);
+        const result = await runHook(commands[name], name === 'baseline' ? { ...hookEnv, RELAY_STATE_DIR: deployedState } : hookEnv, payload);
         if (result.code !== 0 || result.signal) throw failure('SAMPLE_FAILED', `${name} sample ${index} exited ${result.code ?? result.signal}: ${result.stderr.trim()}`);
         if (/"permissionDecision"\s*:\s*"deny"|updatedInput/.test(result.stdout)) throw failure('SAMPLE_FAILED', `${name} sample ${index} changed the tool call: ${result.stdout}`);
         const skip = /ADDRESSED_DELIVERY_SKIPPED: PreToolUse (\w+)/.exec(result.stderr)?.[1] ?? null;
@@ -227,8 +250,8 @@ export async function createRunner({ tmp = tmpdir(), entry = join(ROOT, 'bin/rel
 }
 
 /** @param {string[]} argv */
-function parseArgs(argv) {
-  const options = { samples: 50, warmup: 5, output: /** @type {string|null} */ (null) };
+export function parseArgs(argv) {
+  const options = { samples: 50, warmup: 5, output: /** @type {string|null} */ (null), baseline: '' };
   for (let i = 0; i < argv.length; i++) {
     const [flag, value] = [argv[i], argv[i + 1]];
     if (flag === '--samples' || flag === '--warmup') {
@@ -236,23 +259,26 @@ function parseArgs(argv) {
       options[flag === '--samples' ? 'samples' : 'warmup'] = Number(value);
       i++;
     } else if (flag === '--output' && value) { options.output = value; i++; }
+    else if (flag === '--baseline' && value) { options.baseline = value; i++; }
     else throw failure('INVALID_INPUT', `unknown argument ${flag}`);
   }
+  if (options.baseline === '') throw failure('INVALID_INPUT', '--baseline needs the deployed relay CLI this host runs for the event, or native');
+  if (options.baseline !== 'native' && !isAbsolute(options.baseline)) throw failure('INVALID_INPUT', '--baseline must be native or an absolute path');
   return options;
 }
 
 /** @param {Awaited<ReturnType<typeof measure>>} report */
 function table(report) {
-  const rows = report.configurations.map((c) => [c.name, c.p50, c.p95, c.fromNative?.p95 ?? '', c.fromRelay?.p95 ?? '', c.verdict ?? '',
+  const rows = report.configurations.map((c) => [c.name, c.p50, c.p95, c.fromBaseline?.p95 ?? '', c.fromRelay?.p95 ?? '', c.verdict ?? '',
     c.presenterRuns, c.pointers, Object.entries(c.skips).map(([k, v]) => `${k} ${v}`).join(', ')].join(' | '));
-  return [`samples ${report.samples} (after ${report.warmup} warmup), bound p95 +${report.bound.p95DeltaMs} ms over native: ${report.verdict}`,
-    'configuration | p50 ms | p95 ms | p95 from native | p95 from relay | verdict | presenter runs | pointers | skips', ...rows].join('\n');
+  return [`samples ${report.samples} (after ${report.warmup} warmup), bound p95 +${report.bound.p95DeltaMs} ms over ${report.bound.baseline}: ${report.verdict}`,
+    'configuration | p50 ms | p95 ms | p95 from baseline | p95 from relay | verdict | presenter runs | pointers | skips', ...rows].join('\n');
 }
 
 async function main() {
   const options = parseArgs(process.argv.slice(2));
   if (process.platform !== 'linux') throw failure('UNSUPPORTED', 'the fake harness ancestor needs /proc (Linux)');
-  const runner = await createRunner();
+  const runner = await createRunner({ baseline: options.baseline });
   const stop = () => { runner.close().finally(() => process.exit(130)); };
   process.once('SIGINT', stop).once('SIGTERM', stop);
   try {
@@ -260,7 +286,7 @@ async function main() {
       commit: execFileSync('git', ['-C', ROOT, 'rev-parse', 'HEAD'], { encoding: 'utf8', env: { PATH: '/usr/bin:/bin' } }).trim(),
       dirty: execFileSync('git', ['-C', ROOT, 'status', '--porcelain'], { encoding: 'utf8', env: { PATH: '/usr/bin:/bin' } }).trim() !== '',
       startedAt: new Date().toISOString() };
-    const report = { ...host, ...(await measure({ runner, samples: options.samples, warmup: options.warmup })) };
+    const report = { ...host, ...(await measure({ runner, samples: options.samples, warmup: options.warmup, baseline: options.baseline })) };
     if (options.output) await writeFile(options.output, `${JSON.stringify(report, null, 2)}\n`);
     process.stdout.write(`${table(report)}\n`);
     return 0;

@@ -12,7 +12,11 @@
         "sessionId": "sess"
       }
     },
-    "facts": {},
+    "facts": {
+      "childId": {
+        "status": "missing"
+      }
+    },
     "tool": {
       "name": {
         "status": "valid",

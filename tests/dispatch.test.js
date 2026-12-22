@@ -315,7 +315,7 @@ test('observers get sanitized metadata after publication and cannot touch the re
   const seen = JSON.parse(await readFile(file, 'utf8')), snapshot = await readSnapshot({ paths: p });
   assert.deepEqual(seen, { schema: 2, type: 'event', subscriber: 'rec',
     event: { schema: 2, kind: 'before-tool', harness: 'claude-code', nativeEvent: 'PreToolUse', cwd: CWD,
-      identity: { status: 'valid', value: { agentId: 'claude-code:sess', sessionId: 'sess' } }, facts: {},
+      identity: { status: 'valid', value: { agentId: 'claude-code:sess', sessionId: 'sess' } }, facts: { childId: { status: 'missing' } },
       tool: { name: { status: 'valid', value: 'Bash' }, id: { status: 'missing' } }, private: {} },
     registry: { status: 'ready', generation: snapshot.generation, revision: 1 } });
   assert.equal(JSON.stringify(seen).includes('PRIVATE_COMMAND'), false);

@@ -254,9 +254,11 @@ mid-turn boundary and the `fallback` slot to the turn end. A slot is reserved
 durably before the reply that carries its pointer, so a caller that hangs up
 after sending its attempt still spends the slot. A second reservation of a spent slot
 is refused inside the service with `SLOT_USED`, and the notice is left out of
-that reply. No operation returns that code. Once both slots are spent,
-or the boundary a slot needs has no route, the notice waits for a manual
-read. Receipt or withdrawal stops both slots. A reservation needs fresh
+that reply. No operation returns that code. The `fallback` slot is the last
+presentation: once it is spent, an unused `push` slot is refused the same way,
+so the tool call that reads a notice shown at Stop does not show it again.
+After that, or when the boundary a slot needs has no route, the notice waits
+for a manual read. Receipt or withdrawal stops both slots. A reservation needs fresh
 `alive` evidence for both the recipient and the sender. An uncertain answer
 reserves nothing and the attempt returns no notices for that place. When an
 attempt finds the sender's exact binding `gone` or `replaced`, it records
@@ -265,7 +267,7 @@ That binding never returns, so the notice leaves both slots' eligibility for
 good. It stays pending: the recipient can still read and acknowledge it, and
 the sender or the local user can still withdraw it. The store keeps an
 in-memory index, by exact recipient binding and boundary, of pending notices
-whose slot for that boundary is unused and whose sender is not marked lost.
+whose slot for that boundary is still open and whose sender is not marked lost.
 An expired notice stays in it until the inbox clock writes its expiry, so a
 positive answer is a hint. A lookup that finds nothing never reads the
 registry or probes a process.

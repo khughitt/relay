@@ -82,7 +82,7 @@ Facts, by member (`small` text is at most 4096 bytes, ids 1024, paths 8192 and a
 | `terminationReason` | `terminationReason` | agy `Stop` | small text |
 | `executionNum` | `executionNum` | agy `Stop` | safe nonnegative integer |
 | `fullyIdle` | `fullyIdle` | agy `Stop` | boolean |
-| `childId` | `agent_id` | Claude `SubagentStart`, `SubagentStop` | id |
+| `childId` | `agent_id` | Claude `SubagentStart`, `SubagentStop`, `PreToolUse` | id; on `PreToolUse`, the subagent making the call, `missing` for the root agent |
 | `agentType` | `agent_type` | Claude, Codex `SubagentStart`, `SubagentStop` | small text; Claude's empty summarizer type is valid |
 | `model` | `model` | Claude, Codex `SessionStart` | small text |
 | `fromModel`, `toModel` | `from_model`, `to_model` | Claude `PostModelSwitch` | small text |
@@ -456,30 +456,48 @@ each notice with `relay addressed get ID`, treat it as an agent message, and
 acknowledge it with `relay addressed receive ID`.
 
 Presenters run after every mandatory guard and never change a mandatory
-outcome. After a mandatory denial or failure no presenter launches and no
+outcome. After a mandatory denial or failure nothing is presented and no
 slot is spent. Presenter context goes in a separate lowest-priority list. If
 it would push the combined context past `CONTEXT_LIMIT`, it is dropped whole
-with `ADDRESSED_CONTEXT_DROPPED: <name> <event>`. A mid-turn presenter never
-refuses a tool call or changes its input. A `deny` from it is recorded as
-`ADDRESSED_DELIVERY_FAILED: <name> <event> INVALID_REPLY`, and the tool call
-proceeds. A presenter that does not fit the remaining budget records
-`ADDRESSED_DELIVERY_FAILED: <name> <event> DEADLINE_EXCEEDED`. A presenter
-that cannot confirm the service or its binding allows silently with
-`ADDRESSED_LOOKUP_FAILED: <code>` on stderr.
+with `ADDRESSED_CONTEXT_DROPPED: <name> <event>`. A presenter that does not
+fit the remaining budget records
+`ADDRESSED_DELIVERY_FAILED: <name> <event> DEADLINE_EXCEEDED`.
 
-Before spawning a mid-turn presenter, dispatch asks the service in process
-(`agent.pending`) whether this exact binding has a notice whose push slot is
-unused. The lookup may spend only the budget the presenter's own run, startup
-and cleanup leave, and never more than 100 ms, the warm serial p95 bound over
-the baseline in [Route qualification](#route-qualification). An empty, unavailable or slower
-answer spawns nothing and records
-`ADDRESSED_DELIVERY_SKIPPED: <event> <empty|unavailable|deadline>`. The notice
-keeps its slots for the next tool call or the turn end. The Stop presenter is
-never gated by this lookup.
+**At Stop** the presenter is a command. It binds its session, makes one
+`agent.attempt` call and replies with the continuation reason. When it cannot
+confirm the service or its binding it allows with
+`ADDRESSED_LOOKUP_FAILED: <code>` on stderr, which dispatch records as
+`ADDRESSED_DELIVERY_FAILED: <name> <event> <code>`.
+
+**Mid-turn** dispatch presents the notice itself, because the tool call waits
+for it and a second relay process would use most of the latency bound. The
+subscriber entry selects the route by its `argv`, and dispatch starts no
+command for it. Dispatch asks the service (`agent.pending`) whether this exact
+binding has a notice whose push slot is open. The lookup may take at most
+100 ms, the warm serial p95 bound over the baseline in
+[Route qualification](#route-qualification). An empty, unavailable or slower
+answer reserves nothing and records
+`ADDRESSED_DELIVERY_SKIPPED: <event> <empty|unavailable|deadline>`, and the
+notice keeps its slots for the next tool call or the turn end. After a
+positive answer dispatch makes one `agent.attempt` call on the same
+connection. The service confirms the session and process against the registry
+before it reserves a slot. The lookup and the reservation together have the
+subscriber's `timeoutMs`. A reservation that is refused, malformed, late or
+cut off records `ADDRESSED_DELIVERY_FAILED: <name> <event> <code>`, with
+`UNCONFIRMED`, `INVALID_REPLY`, `DEADLINE` or `UNAVAILABLE` as its code. A
+mid-turn presentation can only add context: it never refuses a tool call or
+changes its input.
 
 A `PreToolUse` pointer reaches the model only after that tool call has run,
 one call later than a post-tool binding would show it. A session that makes
 no further tool call sees the pointer at Stop.
+
+A subagent's tool call never presents a notice, and dispatch makes no lookup
+for it. A Claude Code subagent's hook carries the root session's ID beside its
+own `childId`, so its context would reach the subagent and spend the root's
+slot. A Codex worker has its own agent ID and names its `root`, and a worker
+is never a notice recipient. The root agent gets the pointer at its own next
+tool call or Stop.
 
 No row is qualified, so status reports at most `route unconfirmed`. Codex
 recipients also report `blocked wait unsupported; turn-end unsupported`, and
@@ -487,7 +505,8 @@ other harnesses report `unsupported`. The remaining gaps and their owners:
 
 | Gap | Owner |
 | --- | --- |
-| Qualification records for the three rows, and installation identity so status can report `waiting for boundary` | relay-6ec765 |
+| Qualification records for the three rows | relay-6ec765 |
+| Installation identity, so status can report `waiting for boundary` | relay-2ff752 |
 | Post-tool binding (`PostToolUse` or `PostToolBatch`) once its transport meets the latency bound | relay-b24284 |
 | Codex turn-end fallback | relay-d79534 |
 | Serve-initiated busy routes for sessions blocked in a tool call or native wait (the blocked-wait incident, not solved here) | relay-a8d664 |

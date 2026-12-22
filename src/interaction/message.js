@@ -1,5 +1,6 @@
 // @ts-check
 import { relayError } from '../protocol.js';
+import { isUuid } from './shape.js';
 
 // The JSON Schema is the public contract; this module also checks its cross-field rules.
 export const MESSAGE_KINDS = Object.freeze(['question', 'answer', 'defer', 'withdrawal', 'notice']);
@@ -11,17 +12,12 @@ export const WITHDRAWAL_REASONS = Object.freeze(['asker', 'user', 'asker-gone', 
 
 const HARNESSES = ['claude-code', 'codex', 'opencode'];
 const ID = /^[a-z0-9][a-z0-9-]{0,31}$/;
-// Lowercase only: ids are compared exactly and name entry files, so two spellings of one UUID
-// would be two entries that overwrite each other on a case-insensitive filesystem.
-const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 /** @type {(message: string) => never} */
 const fail = (message) => { throw relayError('INVALID_MESSAGE', message); };
 /** @type {(message: string) => never} */
 const bad = (message) => { throw relayError('INVALID_ANSWER', message); };
 /** @param {unknown} v @returns {v is Record<string, any>} */
 const object = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
-/** @param {unknown} v */
-export const isUuid = (v) => typeof v === 'string' && UUID.test(v);
 /** @param {number} v */
 const ms = (v) => Number.isSafeInteger(v) && v >= 0;
 /** @param {string} v */
