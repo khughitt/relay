@@ -381,3 +381,60 @@ process.exitCode = r.status ?? 1;
   // The healthy samples are this relay's own.
   for (const name of ['warm', 'cold', 'concurrent']) for (const s of value.conditions[name].candidate) assert.equal(s.ok, true, `${name} candidate`);
 });
+
+test('a native-only manifest where nothing migrates allows an empty replacement map with candidateObservers and candidateBranches', async () => {
+  // Break caught (relay-41a213, review-spec-8 I1): Claude /clear had only retained lore on baseline and adds
+  // tasks notices, familiar observer and five notices on candidate with nothing migrating.
+  const { checkObservers } = await import('../../../scripts/hook-qualification/baseline.mjs');
+  const clearNotices = ['candidate:tasks-halt-notice', 'candidate:lore-stale-notice', 'candidate:git-index-repair', 'candidate:lore-profile-notice', 'candidate:mindful-capture-notice'];
+  const clearManifest = (over = {}) => manifest({
+    event: 'SessionStart', case: 'clear', baselineKind: 'native-only', deployed: undefined,
+    inventory: { relayedEvents: ['SessionStart'], relayedCases: { SessionStart: ['startup', 'resume'] } },
+    branches: [{ name: 'lore-checkout-rules', role: 'native', migrates: false, settingsEntry: 'lore', fixture: 'relay-fixture-native', argv: ['@FIXTURE@/bin/relay-fixture-native'] }],
+    candidateBranches: [{ name: 'tasks-notices', role: 'native', settingsEntry: 'tasks', fixture: 'relay-fixture-native', argv: ['@FIXTURE@/bin/relay-fixture-native'] }],
+    candidateObservers: ['candidate:familiar'],
+    candidateNotices: clearNotices,
+    replacementMap: [],
+    ...over,
+  });
+  const target = { harness: 'claude-code', event: 'SessionStart' };
+  const valid = validateManifest(clearManifest(), target);
+  assert.deepEqual(valid.replacementMap, []);
+  assert.deepEqual(valid.candidateObservers, ['candidate:familiar']);
+  assert.equal(valid.candidateBranches.length, 1);
+
+  const sub = (name, role = 'notice') => ({ name, role, ...(role === 'observer' ? { registry: 'snapshot' } : {}), kinds: ['session-start'], harnesses: ['claude-code'], argv: [`relay-fixture-${role}`], timeoutMs: 1000 });
+  const candidate = { schema: 3, searchPath: ['/w/bin', '/f/bin'], subscribers: [sub('familiar', 'observer'), ...clearNotices.map((n) => sub(n.slice('candidate:'.length)))] };
+  assert.deepEqual(checkObservers(valid, { candidate, deployed: [] }), ['familiar']);
+  assert.deepEqual(checkNotices(valid, { candidate, deployed: [] }), clearNotices.map((n) => n.slice('candidate:'.length)));
+  checkRetainedWork(valid, workLists({ deployed: null, candidate, native: [] }));
+
+  // Refusals: empty replacementMap on deployed-relay-plus-native, with migrating native, or with no declared additions.
+  assert.throws(() => validateManifest(manifest({ replacementMap: [] }), { harness: 'claude-code', event: 'PreToolUse' }), { code: 'BASELINE_INVALID', message: /replacement map/ });
+  assert.throws(() => validateManifest(clearManifest({ branches: [{ name: 'lore', role: 'native', migrates: true, argv: ['/bin/x'] }] }), target), { code: 'BASELINE_INVALID', message: /replacement map/ });
+  const bare = clearManifest(); delete bare.candidateObservers; delete bare.candidateNotices;
+  assert.throws(() => validateManifest(bare, target), { code: 'BASELINE_INVALID', message: /replacement map/ });
+
+  // Refusals on candidateObservers and candidateBranches.
+  for (const bad of [[], 'candidate:familiar', ['familiar'], ['candidate:familiar', 'candidate:familiar']]) {
+    assert.throws(() => validateManifest(clearManifest({ candidateObservers: bad }), target), { code: 'BASELINE_INVALID', message: /candidateObservers/ });
+  }
+  assert.throws(() => validateManifest(clearManifest({ candidateObservers: ['candidate:tasks-halt-notice'] }), target), { code: 'BASELINE_INVALID', message: /candidateNotices and candidateObservers/ });
+  assert.throws(() => checkObservers(valid, { candidate: { ...candidate, subscribers: [sub('familiar', 'notice')] }, deployed: [] }), { code: 'BASELINE_INVALID', message: /must have role observer/ });
+  assert.throws(() => checkObservers(valid, { candidate, deployed: [{ subscribers: [sub('familiar', 'observer')] }] }), { code: 'BASELINE_INVALID', message: /deployed side already runs familiar/ });
+  for (const bad of [[], [{ name: 'x', role: 'deployed-relay', argv: ['/bin/x'], fixture: 'relay-fixture-native' }],
+    [{ name: 'lore-checkout-rules', role: 'native', argv: ['/bin/x'], fixture: 'relay-fixture-native' }],
+    [{ name: 'tasks-notices', role: 'native', migrates: true, argv: ['/bin/x'], fixture: 'relay-fixture-native' }],
+    [{ name: 'tasks-notices', role: 'native', argv: ['/bin/x'] }]]) {
+    assert.throws(() => validateManifest(clearManifest({ candidateBranches: bad }), target), { code: 'BASELINE_INVALID', message: /candidateBranches/ }, JSON.stringify(bad));
+  }
+
+  // M1: malformed inventory (null or primitive) fails with BASELINE_INVALID rather than TypeError,
+  // and contradictory empty relayedCases for a relayed event is refused.
+  const { eventRelayed } = await import('../../../scripts/hook-qualification/baseline.mjs');
+  for (const badInventory of [null, 'SessionStart', 42, []]) {
+    assert.throws(() => validateManifest(clearManifest({ inventory: badInventory }), target), { code: 'BASELINE_INVALID' }, JSON.stringify(badInventory));
+  }
+  assert.throws(() => eventRelayed({ relayedEvents: ['SessionStart'], relayedCases: { SessionStart: [] } }, 'SessionStart', 'clear'), { code: 'BASELINE_INVALID', message: /relayedCases\.SessionStart/ });
+  assert.throws(() => validateManifest(clearManifest({ inventory: { relayedEvents: ['SessionStart'], relayedCases: { SessionStart: [] } } }), target), { code: 'BASELINE_INVALID', message: /relayedCases\.SessionStart/ });
+});

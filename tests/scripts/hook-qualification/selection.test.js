@@ -1072,3 +1072,101 @@ test('SessionStart clear verdict passes with one attributed clear on a new sessi
   writeFileSync(join(timed.runDir, 'debug-2.log'), timeoutLine.repeat(2));
   assert.equal(invoke(dirname(timed.runDir), ['verdict', '--sleep', '8', timed.runDir]).status, 0, 'two debug-2 timeouts cover resume and clear');
 });
+
+test('mapSelection passes both real old and new Claude SessionStart shapes (personal and work) across startup, resume and clear', (t) => {
+  // Break caught (relay-41a213, review-spec-8 I1): old personal /clear runs only lore while new adds tasks notices and
+  // relay, and tasks widens startup|resume -> startup|resume|clear. Work home similarly widens claude-profile.
+  const dir = scratch(t);
+  const compactCmd = "/usr/bin/env -u CLAUDE_ENV_FILE 'PATH=/home/u/.local/bin:/usr/bin:/bin' /usr/bin/python3 ~/lore/hooks/claude-profile";
+  const oldRelay = "'/usr/bin/node' '/opt/relay/v0.5.0/bin/relay.js' hook --harness claude-code --outer-ms 600000 --subscribers '/cfg/donor-2.json' SessionStart";
+  const newRelay = "'/usr/bin/node' '/opt/relay/v0.16.0/bin/relay.js' hook --harness claude-code --outer-ms 600000 --subscribers '/cfg/claude-v0.16.0.json' SessionStart";
+  const prep = (name, side, sessionStart) => {
+    const src = join(dir, `${name}.json`), runDir = join(dir, `${name}-run`);
+    writeJson(src, { hooks: { SessionStart: sessionStart } });
+    const res = invoke(dir, ['prepare', '--settings', src, '--output', runDir, '--side', side]);
+    assert.equal(res.status, 0, res.stderr);
+    return runDir;
+  };
+
+  // Personal home: old vs new.
+  const personalOld = prep('personal-old', 'baseline', [
+    { matcher: 'startup|resume|clear|compact', hooks: [{ type: 'command', timeout: 5, command: 'lore hook checkout-rules' }] },
+    { matcher: 'startup|resume', hooks: [{ type: 'command', timeout: 5, command: 'tasks notices --pretty' }] },
+    { matcher: 'startup|resume', hooks: [{ type: 'command', timeout: 600, command: oldRelay }] },
+  ]);
+  const personalNew = prep('personal-new', 'candidate', [
+    { matcher: 'startup|resume|clear|compact', hooks: [{ type: 'command', timeout: 5, command: 'lore hook checkout-rules' }] },
+    { matcher: 'startup|resume|clear', hooks: [{ type: 'command', timeout: 5, command: 'tasks notices --pretty' }] },
+    { matcher: 'startup|resume|clear', hooks: [{ type: 'command', timeout: 600, command: newRelay }] },
+    { matcher: 'compact', hooks: [{ type: 'command', timeout: 5, command: compactCmd }] },
+  ]);
+  const personalManifest = join(dir, 'personal-manifest.json');
+  const writePersonal = (clearOver = {}) => writeJson(personalManifest, { manifests: [
+    { harness: 'claude-code', event: 'SessionStart', baselineKind: 'deployed-relay-plus-native', branches: [
+      { name: 'lore-checkout-rules', role: 'native', migrates: false, settingsEntry: 'lore' },
+      { name: 'tasks-notices', role: 'native', migrates: false, settingsEntry: 'tasks' },
+      { name: 'deployed-relay', role: 'deployed-relay' },
+    ], replacementMap: [{ invocation: 'familiar', baseline: 'deployed-relay:familiar', candidate: 'candidate:familiar' }] },
+    { harness: 'claude-code', event: 'SessionStart', case: 'clear', baselineKind: 'native-only', branches: [
+      { name: 'lore-checkout-rules', role: 'native', migrates: false, settingsEntry: 'lore' },
+    ], candidateBranches: [
+      { name: 'tasks-notices', role: 'native', settingsEntry: 'tasks', fixture: 'relay-fixture-native', argv: ['@FIXTURE@/bin/relay-fixture-native'] },
+    ], replacementMap: [], ...clearOver },
+  ] });
+  writePersonal();
+  const mappedPersonal = invoke(dir, ['map', personalManifest, personalOld, personalNew, 'SessionStart']);
+  assert.equal(mappedPersonal.status, 0, mappedPersonal.stderr || mappedPersonal.stdout);
+  assert.match(mappedPersonal.stdout, /SessionStart \[clear\] baseline: .*lore=lore-checkout-rules PASS/);
+  assert.match(mappedPersonal.stdout, /SessionStart \[clear\] candidate: .*PASS/);
+  assert.match(mappedPersonal.stdout, /SessionStart \[startup\] candidate: .*PASS/);
+  assert.match(mappedPersonal.stdout, /SessionStart \[resume\] candidate: .*PASS/);
+
+  // Omitting candidateBranches on clear fails mapSelection (tasks is unaccounted on clear).
+  writePersonal({ candidateBranches: undefined });
+  assert.equal(invoke(dir, ['map', personalManifest, personalOld, personalNew, 'SessionStart']).status, 1);
+
+  // Widening a retained entry onto compact (outside bindingCases) or narrowing it fails mapSelection.
+  const badCompact = prep('personal-bad-compact', 'candidate', [
+    { matcher: 'startup|resume|clear|compact', hooks: [{ type: 'command', timeout: 5, command: 'lore hook checkout-rules' }] },
+    { matcher: 'startup|resume|clear|compact', hooks: [{ type: 'command', timeout: 5, command: 'tasks notices --pretty' }] },
+    { matcher: 'startup|resume|clear', hooks: [{ type: 'command', timeout: 600, command: newRelay }] },
+    { matcher: 'compact', hooks: [{ type: 'command', timeout: 5, command: compactCmd }] },
+  ]);
+  const badNarrow = prep('personal-bad-narrow', 'candidate', [
+    { matcher: 'startup|resume|clear', hooks: [{ type: 'command', timeout: 5, command: 'lore hook checkout-rules' }] },
+    { matcher: 'startup|resume|clear', hooks: [{ type: 'command', timeout: 5, command: 'tasks notices --pretty' }] },
+    { matcher: 'startup|resume|clear', hooks: [{ type: 'command', timeout: 600, command: newRelay }] },
+    { matcher: 'compact', hooks: [{ type: 'command', timeout: 5, command: compactCmd }] },
+  ]);
+  writePersonal();
+  assert.equal(invoke(dir, ['map', personalManifest, personalOld, badCompact, 'SessionStart']).status, 1, 'widening onto compact is outside bindingCases');
+  assert.equal(invoke(dir, ['map', personalManifest, personalOld, badNarrow, 'SessionStart']).status, 1, 'narrowing a retained matcher fails');
+
+  // Work home: old vs new (claude-profile has no explicit timeout and widens startup|resume -> startup|resume|clear; no tasks notices).
+  const workOld = prep('work-old', 'baseline', [
+    { matcher: 'startup|resume|clear|compact', hooks: [{ type: 'command', timeout: 5, command: 'lore hook checkout-rules' }] },
+    { matcher: 'startup|resume', hooks: [{ type: 'command', command: '~/lore/hooks/claude-profile' }] },
+    { matcher: 'startup|resume', hooks: [{ type: 'command', timeout: 600, command: oldRelay }] },
+  ]);
+  const workNew = prep('work-new', 'candidate', [
+    { matcher: 'startup|resume|clear|compact', hooks: [{ type: 'command', timeout: 5, command: 'lore hook checkout-rules' }] },
+    { matcher: 'startup|resume|clear', hooks: [{ type: 'command', command: '~/lore/hooks/claude-profile' }] },
+    { matcher: 'startup|resume|clear', hooks: [{ type: 'command', timeout: 600, command: newRelay }] },
+    { matcher: 'compact', hooks: [{ type: 'command', timeout: 5, command: compactCmd }] },
+  ]);
+  const workManifest = join(dir, 'work-manifest.json');
+  writeJson(workManifest, { manifests: [
+    { harness: 'claude-code', event: 'SessionStart', baselineKind: 'deployed-relay-plus-native', branches: [
+      { name: 'lore-checkout-rules', role: 'native', migrates: false, settingsEntry: 'lore' },
+      { name: 'claude-profile', role: 'native', migrates: false },
+      { name: 'deployed-relay', role: 'deployed-relay' },
+    ], replacementMap: [{ invocation: 'familiar', baseline: 'deployed-relay:familiar', candidate: 'candidate:familiar' }] },
+    { harness: 'claude-code', event: 'SessionStart', case: 'clear', baselineKind: 'native-only', branches: [
+      { name: 'lore-checkout-rules', role: 'native', migrates: false, settingsEntry: 'lore' },
+    ], candidateBranches: [
+      { name: 'claude-profile', role: 'native', fixture: 'relay-fixture-native', argv: ['@FIXTURE@/bin/relay-fixture-native'] },
+    ], replacementMap: [] },
+  ] });
+  const mappedWork = invoke(dir, ['map', workManifest, workOld, workNew, 'SessionStart']);
+  assert.equal(mappedWork.status, 0, mappedWork.stderr || mappedWork.stdout);
+});

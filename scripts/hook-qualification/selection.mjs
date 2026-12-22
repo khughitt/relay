@@ -414,29 +414,47 @@ export function mapSelection({ manifest, baselineRun, candidateRun, event }) {
       (mapping[name] ??= []).push(branch.name);
     }
     const retained = route.branches.filter((branch) => branch.role === 'native' && branch.migrates === false).map((branch) => branch.settingsEntry ?? branch.name.split('.')[0]);
+    const addedNative = (route.candidateBranches ?? []).map((branch) => branch.settingsEntry ?? branch.name.split('.')[0]);
     const branchNames = new Set(route.branches.map((branch) => branch.name));
     const missingReplacements = (route.replacementMap ?? []).map((item) => item.baseline)
       .filter((name) => typeof name === 'string' && !name.includes(':') && !branchNames.has(name));
-    return { mapping, retained, missingReplacements };
+    return { mapping, retained, addedNative, missingReplacements };
   };
   const unique = (list) => new Set(list.map((entry) => entry.command)).size === list.length;
   // Every matcher case the binding has: each must select exactly the entries accounted for by the branches of the
   // manifest that times it, the one naming the case or else the one naming none.
-  const cases = bindingCases(native, [...baselineAll, ...candidateAll], harness).map((item) => {
+  const allCases = bindingCases(native, [...baselineAll, ...candidateAll], harness);
+  const boundCaseNames = new Set(allCases.map((item) => item.name));
+  // A retained native hook keeps its exact command and timeout. Its matcher must match verbatim unless it widened
+  // strictly into additional literal cases covered by this route's binding (each verified on its own case).
+  const retainedMatcherOk = (beforeMatcher, afterMatcher) => {
+    if (isDeepStrictEqual(beforeMatcher, afterMatcher)) return true;
+    const beforeLits = matcherLiterals(beforeMatcher), afterLits = matcherLiterals(afterMatcher);
+    if (beforeLits === null || afterLits === null) return false;
+    const beforeSet = new Set(beforeLits), afterSet = new Set(afterLits);
+    return beforeLits.every((lit) => afterSet.has(lit)) && afterLits.every((lit) => beforeSet.has(lit) || boundCaseNames.has(lit));
+  };
+  const cases = allCases.map((item) => {
     const route = routes.find((entry) => entry.case === item.name) ?? routes.find((entry) => entry.case === undefined);
     requireThat(route, `${manifest}: no ${event} manifest times case ${item.name}`);
-    const { mapping, retained, missingReplacements } = accountOf(route);
+    const { mapping, retained, addedNative, missingReplacements } = accountOf(route);
     const baseline = baselineAll.filter((entry) => entrySelects(entry, item)), candidate = candidateAll.filter((entry) => entrySelects(entry, item));
     const baselineGood = same(baseline.map((entry) => entry.name), Object.keys(mapping)) && missingReplacements.length === 0 && unique(baseline);
     const retainedGood = retained.every((name) => {
       const before = baseline.filter((entry) => entry.name === name), after = candidate.filter((entry) => entry.name === name);
       return before.length === 1 && after.length === 1
-        && ['command', 'matcher', 'timeout'].every((key) => isDeepStrictEqual(before[0][key], after[0][key]));
+        && isDeepStrictEqual(before[0].command, after[0].command)
+        && isDeepStrictEqual(before[0].timeout, after[0].timeout)
+        && retainedMatcherOk(before[0].matcher, after[0].matcher);
     });
-    const candidateGood = same(candidate.map((entry) => entry.name), ['relay', ...retained]) && retainedGood && unique(candidate);
+    const addedGood = addedNative.every((name) => !retained.includes(name)
+      && baseline.every((entry) => entry.name !== name)
+      && candidate.filter((entry) => entry.name === name).length === 1);
+    const expectedCandidate = ['relay', ...retained, ...addedNative];
+    const candidateGood = same(candidate.map((entry) => entry.name), expectedCandidate) && retainedGood && addedGood && unique(candidate);
     return { case: item.name, ok: baselineGood && candidateGood,
       baseline: { entries: baseline, mapping, ok: baselineGood },
-      candidate: { entries: candidate, expected: ['relay', ...retained], ok: candidateGood } };
+      candidate: { entries: candidate, expected: expectedCandidate, ok: candidateGood } };
   });
   requireThat(cases.length > 0, `${event}: the binding has no matcher case`);
   return { ok: cases.every((item) => item.ok), candidateOnly, cases };

@@ -733,3 +733,58 @@ test('routes qualify independently: missing SubagentStop retry proof leaves Stop
   assert.equal(qualifyBinding(merged, routes[0], codex).event, 'Stop');
   assert.throws(() => qualifyBinding(merged, routes[1], codex), { code: 'UNQUALIFIED_ROUTE', message: /SubagentStop.*retryFlag is unknown/ });
 });
+
+test('the judge decides baselineKind per source via inventory.relayedCases and verifies candidateObservers and candidateBranches', () => {
+  // Break caught (relay-41a213, review-spec-8 I1): truthful event-wide inventory includes SessionStart, while
+  // SessionStart@clear was not relayed and must use native-only with new observer, notices and native branch charged to candidate.
+  const notices = ['candidate:tasks-halt-notice', 'candidate:lore-stale-notice', 'candidate:git-index-repair', 'candidate:lore-profile-notice', 'candidate:mindful-capture-notice'];
+  const clearResult = (host, runtime) => {
+    const r = result(host, runtime);
+    r.route = { harness: 'claude-code', event: 'SessionStart', case: 'clear', outerMs: 30000 };
+    r.deployedDigest = null;
+    r.manifest = {
+      schema: 1, host, harness: 'claude-code', version: '2.1.355', mode: 'interactive', event: 'SessionStart', case: 'clear',
+      baselineKind: 'native-only',
+      settings: { repository: 'hq', commit: '9'.repeat(40), path: 'harnesses/claude/settings.json', blob: '8'.repeat(40) },
+      inventory: { relayedEvents: ['SessionStart', 'Stop'], relayedCases: { SessionStart: ['startup', 'resume'] } },
+      schedule: { kind: 'parallel', evidence: 'https://code.claude.com/docs/en/hooks#hook-handler-fields' },
+      branches: [{ name: 'lore-checkout-rules', role: 'native', migrates: false, settingsEntry: 'lore', fixture: 'relay-fixture-native', argv: ['@FIXTURE@/bin/relay-fixture-native'] }],
+      candidateBranches: [{ name: 'tasks-notices', role: 'native', settingsEntry: 'tasks', fixture: 'relay-fixture-native', argv: ['@FIXTURE@/bin/relay-fixture-native'] }],
+      candidateObservers: ['candidate:familiar'],
+      candidateNotices: notices,
+      replacementMap: [],
+      candidate: { configSha256: 'c'.repeat(64) },
+    };
+    r.workLists = { baseline: [], candidate: ['candidate:familiar', ...notices] };
+    r.fixtures = { baseline: {}, candidate: { 'candidate:familiar': FIXTURE_WORK_SHA256, ...Object.fromEntries(notices.map((n) => [n, FIXTURE_WORK_SHA256])), 'tasks-notices': FIXTURE_WORK_SHA256 } };
+    r.observers = [{ invocation: 'candidate:familiar', subscriber: 'familiar', program: '/f/fixture/bin/relay-fixture-observer', sha256: 'd'.repeat(64), work: FIXTURE_WORK_SHA256 }];
+    r.notices = notices.map((invocation) => ({ invocation, subscriber: invocation.slice('candidate:'.length), program: '/f/fixture/bin/relay-fixture-notice', sha256: 'e'.repeat(64), work: FIXTURE_WORK_SHA256 }));
+    r.candidateBranches = [{ name: 'tasks-notices', fixture: 'relay-fixture-native', work: FIXTURE_WORK_SHA256 }];
+    delete r.conditions.noSubscriber.deployed;
+    for (const name of ['warm', 'cold', 'concurrent']) {
+      for (const s of r.conditions[name].baseline) { s.branches = [{ name: 'lore-checkout-rules', startedMs: 0, elapsedMs: s.elapsedMs }]; s.statuses = ['exited 0']; s.invocations = 0; }
+      for (const s of r.conditions[name].candidate) { s.invocations = 7; }
+    }
+    return r;
+  };
+  const pair = () => ['v22.23.2', 'v26.5.0'].map((rt) => clearResult('host-a', rt));
+  const pass = judge(pair(), workload);
+  assert.deepEqual(pass.failures, []);
+  assert.equal(pass.passed, true);
+  assert.ok(pass.evidence.every((line) => line.includes('claude-code SessionStart clear') && line.includes('baseline=native-only')));
+
+  for (const [name, mutate, pattern] of [
+    ['relayedCases includes clear on native-only', (s) => { s[0].manifest.inventory.relayedCases.SessionStart = ['startup', 'resume', 'clear']; }, /relays SessionStart.*clear.*native-only/],
+    ['relayedCases nonempty event missing from relayedEvents', (s) => { s[0].manifest.inventory.relayedEvents = ['Stop']; }, /inventory\.relayedCases/],
+    ['missing observer evidence', (s) => { delete s[0].observers; }, /observer metadata differs|candidate observer/],
+    ['wrong observer fixture work', (s) => { s[0].observers[0].work = '0'.repeat(64); s[1].observers[0].work = '0'.repeat(64); }, /candidate observer candidate:familiar/],
+    ['missing candidateBranch evidence', (s) => { delete s[0].candidateBranches; delete s[1].candidateBranches; }, /candidate native branch tasks-notices/],
+    ['wrong candidateBranch fixture work', (s) => { s[0].fixtures.candidate['tasks-notices'] = '0'.repeat(64); }, /candidate native branch tasks-notices/],
+  ]) {
+    const s = pair();
+    mutate(s);
+    const v = judge(s, workload);
+    assert.equal(v.passed, false, name);
+    assert.match(v.failures.join('\n'), pattern, name);
+  }
+});

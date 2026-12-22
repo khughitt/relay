@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { matchSubscribers, validateSubscribers } from '../../src/subscribers.js';
 import { agyGroup, bridgeLine, deployedAgyRelayBinding } from './agy-hooks.mjs';
-import { checkAddition, checkNotices, checkRetainedWork, validateManifest, workLists } from './baseline.mjs';
+import { checkAddition, checkNotices, checkObservers, checkRetainedWork, validateManifest, workLists } from './baseline.mjs';
 import { renderTemplate } from './candidate-config.mjs';
 import { packageFiles, packageListing } from './deployment.mjs';
 import { commandWords, parseRelayHookCommand, sameHooksTable } from './hook-settings.mjs';
@@ -174,8 +174,9 @@ async function freeze(options) {
     const native = manifest.branches.filter((b) => b.role === 'native' && b.migrates !== false).map((b) => b.name);
     // A declared addition is the candidate's exact addressed guard and runs nowhere on the observed deployment.
     checkAddition(manifest, { candidate: candidateFixture, deployed: [liveConfig, deployedFixture] });
-    // Each declared candidate notice is a candidate notice that the observed deployment does not run.
+    // Each declared candidate notice or observer is a candidate subscriber that the observed deployment does not run.
     checkNotices(manifest, { candidate: candidateFixture, deployed: [liveConfig, deployedFixture] });
+    checkObservers(manifest, { candidate: candidateFixture, deployed: [liveConfig, deployedFixture] });
     checkRetainedWork(manifest, workLists({ deployed: deployedFixture, candidate: candidateFixture, native }));
 
     const configSha256 = sha(rawConfig);
@@ -360,6 +361,7 @@ async function freezeAgy(options) {
       manifest.branches = ordered.map(({ name }) => name === 'deployed-relay' ? { ...branches.get(name), argv: relayArgv } : branches.get(name));
       const native = manifest.branches.filter((b) => b.role === 'native' && b.migrates !== false).map((b) => b.name);
       checkNotices(manifest, { candidate: candidateFixture, deployed: [liveConfig, deployedFixture] });
+      checkObservers(manifest, { candidate: candidateFixture, deployed: [liveConfig, deployedFixture] });
       checkRetainedWork(manifest, workLists({ deployed: deployedFixture, candidate: candidateFixture, native }));
       checkBridgePairs(manifest, ordered, selected);
       manifest.candidate = { config: candidateName, configSha256: sha(fixtureBytes), sourceConfigSha256: configDigest };
