@@ -29,12 +29,8 @@ import { dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
-import { createProcessOps, paths, readSnapshot } from '../src/index.js';
-import { openInbox } from '../src/serve/inbox.js';
-import { serveSocket } from '../src/serve/socket.js';
-import { servePaths } from '../src/serve/socket-path.js';
-import { expectAnswers } from '../src/routes/index.js';
 import { isEntry } from './hook-qualification/entry.mjs';
+import { openNoticeService } from './hook-qualification/notice-service.mjs';
 import { statistics } from './hook-qualification/statistics.mjs';
 import { assertHarnessAncestor, becomeHarness, hookSessionPid } from './hook-qualification/run.mjs';
 
@@ -146,24 +142,17 @@ async function deployedConfig(cli, { observer, searchPath }) {
  * @returns {Promise<Runner & {close: () => Promise<void>}>} */
 export async function createRunner({ tmp = tmpdir(), entry = join(ROOT, 'bin/relay.js'), baseline }) {
   const root = await mkdtemp(join(tmp, 'relay-notice-fast-path-'));
-  /** @type {import('node:child_process').ChildProcess|null} */
-  let sleeper = null;
-  /** @type {{close: () => Promise<void>}|null} */
+  /** @type {Awaited<ReturnType<typeof openNoticeService>>|null} */
   let service = null;
   // Releases whatever setup created so far; close and a failed setup both end here.
   const release = async () => {
     await service?.close(); service = null;
-    if (sleeper !== null && sleeper.exitCode === null && sleeper.signalCode === null) {
-      const exited = new Promise((resolve) => sleeper?.once('exit', resolve));
-      sleeper.kill(); await exited;
-    }
     await rm(root, { recursive: true, force: true });
   };
   try {
     const env = { RELAY_STATE_DIR: join(root, 'state') }, configDir = join(root, 'config');
-    const relayPaths = paths(env);
     const bin = join(root, 'bin'), home = join(root, 'home');
-    for (const dir of [relayPaths.stateDir, configDir, bin, home]) await mkdir(dir, { recursive: true, mode: 0o700 });
+    for (const dir of [env.RELAY_STATE_DIR, configDir, bin, home]) await mkdir(dir, { recursive: true, mode: 0o700 });
     await symlink(entry, join(bin, 'relay'));
     await symlink(process.execPath, join(bin, 'node'));
     const searchPath = [bin, '/usr/bin', '/bin'];
@@ -189,29 +178,12 @@ export async function createRunner({ tmp = tmpdir(), entry = join(ROOT, 'bin/rel
     const sessionId = `notice-fast-path-${randomUUID()}`;
     const payload = JSON.stringify({ session_id: sessionId, cwd: root, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'true' } });
 
-    // Hooks resolve this process as their Claude Code session; the sender is a sleeper this runner owns.
+    // Hooks resolve this process as their Claude Code session, the recipient the service presents to.
     becomeHarness('claude-code');
     assertHarnessAncestor(hookSessionPid({ candidate: ROOT, harness: 'claude-code' }));
-    const ops = createProcessOps();
-    /** @param {number|undefined} pid @returns {import('../src/types.js').Handle} */
-    const handle = (pid) => (pid === undefined ? null : ops.handleOf(pid)) ?? (() => { throw failure('SAMPLE_FAILED', `no process handle for ${pid}`); })();
-    const recipient = { agentId: `claude-code:${sessionId}`, process: handle(process.pid) };
-    sleeper = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 3600000)'], { stdio: 'ignore' });
-    const sender = { agentId: `codex:notice-fast-path-sender-${randomUUID()}`, process: handle(sleeper.pid) };
-    // The service's registry view adds the sender's row; only its identity and process are read for bindings.
-    const senderRow = /** @type {import('../src/types.js').Agent} */ (/** @type {unknown} */ ({ id: sender.agentId, harness: 'codex', sessionId: sender.agentId.slice('codex:'.length), scope: 'session', process: sender.process }));
-    const { inbox } = await openInbox({ stateDir: relayPaths.stateDir, expectAnswers, processOps: ops, addressedAdmission: true, noticeAdmission: true,
-      readAgents: async (timing) => ({ ...((await readSnapshot({ paths: relayPaths, ...timing }))?.agents ?? {}), [sender.agentId]: senderRow }) });
-    // Every mid-turn presentation makes exactly one attempt: count them where the service receives them.
-    let attempts = 0;
-    const attemptNotices = inbox.addressed.attemptNotices;
-    /** @type {typeof attemptNotices} */
-    const counted = (actor, boundary, ...rest) => { if (boundary === 'mid-turn') attempts++; return attemptNotices(actor, boundary, ...rest); };
-    inbox.addressed.attemptNotices = counted;
-    const socketPath = servePaths(relayPaths.stateDir).socketPath;
-    service = await serveSocket({ inbox, socketPath, processOps: ops, log: () => {} });
+    service = await openNoticeService({ relay: ROOT, stateDir: env.RELAY_STATE_DIR, harness: 'claude-code', sessionId });
 
-    // One untimed hook publishes this session's registry row, which the service's binding check needs.
+    // One untimed hook publishes this session's registry row, so every timed call finds a published session.
     const first = await runHook(relayCommand(configs.none), hookEnv, payload);
     if (first.code !== 0) throw failure('SAMPLE_FAILED', `registry publication hook exited ${first.code}: ${first.stderr.trim()}`);
     let current = '';
@@ -221,24 +193,12 @@ export async function createRunner({ tmp = tmpdir(), entry = join(ROOT, 'bin/rel
         if (name === 'unavailable' && service) { await service.close(); service = null; }
       },
       sample: async (name, index) => {
-        /** @type {string|null} */
-        let id = null;
-        if (name === 'pending') {
-          const now = Date.now();
-          const notice = { schema: 1, id: randomUUID(), kind: 'notice', correlationId: '', from: { kind: 'agent', agentId: sender.agentId },
-            to: { kind: 'agent', agentId: recipient.agentId }, createdAt: now, context: { project: null, taskId: null, cwd: root },
-            body: { expiresAt: now + 600_000, title: 'fast path', text: `sample ${index}`, level: 'info' } };
-          notice.correlationId = notice.id;
-          const submitted = await inbox.addressed.submit(sender, recipient, notice);
-          if (submitted.error) throw failure('SAMPLE_FAILED', `notice submit refused: ${submitted.error.code}`);
-          id = notice.id;
-        }
-        const before = attempts;
+        const id = name === 'pending' && service ? await service.submit() : null, before = service?.attempts() ?? 0;
         const result = await runHook(commands[name], name === 'baseline' ? { ...hookEnv, RELAY_STATE_DIR: deployedState } : hookEnv, payload);
         if (result.code !== 0 || result.signal) throw failure('SAMPLE_FAILED', `${name} sample ${index} exited ${result.code ?? result.signal}: ${result.stderr.trim()}`);
         if (/"permissionDecision"\s*:\s*"deny"|updatedInput/.test(result.stdout)) throw failure('SAMPLE_FAILED', `${name} sample ${index} changed the tool call: ${result.stdout}`);
         const skip = /ADDRESSED_DELIVERY_SKIPPED: PreToolUse (\w+)/.exec(result.stderr)?.[1] ?? null;
-        return { ms: result.ms, presenterRuns: attempts - before, pointer: id !== null && result.stdout.includes(id), skip };
+        return { ms: result.ms, presenterRuns: (service?.attempts() ?? 0) - before, pointer: id !== null && result.stdout.includes(id), skip };
       },
       finish: async (name) => { if (name !== current) throw failure('INVALID_INPUT', `finish ${name} while ${current} runs`); },
       close: release,

@@ -92,13 +92,15 @@ function livePayloads(runDir, event) {
 }
 
 /**
- * Compare one selection run's live payloads for the manifest's route with its decoded timed input, per matcher case of
- * the route's binding. The harness is the manifest's (else the run's); for agy the version is the recorded binary's and
- * every payload of the route's event, from each conversation, falls in case `all`.
- * @param {{runDir: string, manifest: any, timed: any, version: string, mode: string, normalizeHookEvent: Function}} options
+ * Compare one selection run's live payloads for one route with its decoded timed inputs, per matcher case of the
+ * route's binding. A case is compared with the manifest that names it (`case`), else with the one that names none. The
+ * harness is the manifests' (else the run's); for agy the version is the recorded binary's and every payload of the
+ * route's event, from each conversation, falls in case `all`.
+ * @param {{runDir: string, inputs: {manifest: any, timed: any}[], version: string, mode: string, normalizeHookEvent: Function}} options
+ *  inputs holds each manifest of the route with its decoded timed input
  */
-export function compareLive({ runDir, manifest, timed, version, mode, normalizeHookEvent }) {
-  const probe = JSON.parse(readFileSync(join(runDir, 'probe.json'), 'utf8'));
+export function compareLive({ runDir, inputs, version, mode, normalizeHookEvent }) {
+  const probe = JSON.parse(readFileSync(join(runDir, 'probe.json'), 'utf8')), [{ manifest }] = inputs;
   const harness = manifest.harness ?? probe.harness ?? 'claude-code';
   const route = routeOf(manifest.event, harness);
   const recorded = recordedVersion(runDir, harness);
@@ -111,16 +113,18 @@ export function compareLive({ runDir, manifest, timed, version, mode, normalizeH
     const item = caseOf(route, cases, payload.value);
     if (item) byCase.get(item.name)?.push(payload);
   }
-  // The benchmark times one payload per route; only its case has a timed input to compare live payloads with.
-  const timedCase = caseOf(route, cases, manifest.payload)?.name ?? null;
   const results = [...byCase].map(([name, payloads]) => {
+    // Each manifest times one payload; only that payload's case has a timed input to compare live payloads with.
+    const input = inputs.find((item) => item.manifest.case === name) ?? inputs.find((item) => item.manifest.case === undefined);
+    const timedCase = input ? caseOf(route, cases, input.manifest.payload)?.name ?? null : null;
     /** @type {string[]} */
     const problems = payloads.length ? [] : ['case not shown'], notes = [];
     for (const payload of payloads) {
+      if (!input) { problems.push(`${payload.file}: no manifest times this case`); continue; }
       try {
         const cwd = isAbsolute(payload.value?.cwd ?? '') ? payload.value.cwd : work;
         const decoded = decodedOf(normalizeHookEvent(manifest.harness, manifest.event, payload.raw, { invokingCwd: cwd }));
-        const found = coverage(decoded, timed);
+        const found = coverage(decoded, input.timed);
         problems.push(...found.problems.map((problem) => `${payload.file}: ${problem}`));
         notes.push(...found.notes.map((note) => `${payload.file}: ${note}`));
       } catch (error) {
@@ -133,6 +137,9 @@ export function compareLive({ runDir, manifest, timed, version, mode, normalizeH
   return { runDir, version: recorded, mode: probe.mode ?? null, versionOk, modeOk,
     ok: versionOk && modeOk && results.every((item) => item.ok), cases: results };
 }
+
+/** @param {unknown} error */
+const errorOf = (error) => ({ error: { code: /** @type {any} */ (error).code ?? null, message: /** @type {Error} */ (error).message } });
 
 async function main() {
   const { values, positionals } = parseArgs({ allowPositionals: true, options: {
@@ -159,28 +166,35 @@ async function main() {
     const set = JSON.parse(readFileSync(file, 'utf8'));
     const manifests = set.manifests ?? [set];
     requireThat(Array.isArray(manifests) && manifests.length > 0, `${file}: the manifest set names no routes`);
+    /** @type {{manifest: any, timed: any, result: any}[]} */
+    const inputs = [];
     for (const manifest of manifests) {
       if (routes !== null && !routes.includes(manifest.event)) continue;
       const fixture = originalFixture === null ? resolve(dirname(file), manifest.fixture) : resolve(originalFixture);
       const built = buildTimedInput(manifest, { fixture, payloadBytes });
       /** @type {any} */
       const result = {
-        host: manifest.host ?? set.host, event: manifest.event, cwd: built.cwd,
+        host: manifest.host ?? set.host, event: manifest.event, ...(manifest.case === undefined ? {} : { case: manifest.case }), cwd: built.cwd,
         bytes: Buffer.byteLength(built.input), padField: built.padField, paddedBytes: built.paddedBytes,
       };
       try {
         const event = normalizeHookEvent(manifest.harness, manifest.event, built.input, { invokingCwd: built.cwd });
         result.decoded = { kind: event.kind, cwd: event.cwd, identity: event.identity, facts: event.facts, private: event.private };
-        if (values.live) {
-          result.live = values.live.map((runDir) => compareLive({ runDir: resolve(runDir), manifest, timed: decodedOf(event),
-            version: /** @type {string} */ (values.version), mode: /** @type {string} */ (values.mode), normalizeHookEvent }));
-          if (!result.live.every((/** @type {any} */ item) => item.ok)) failed = true;
-        }
+        inputs.push({ manifest, timed: decodedOf(event), result });
       } catch (error) {
         failed = true;
-        result.decoded = { error: { code: /** @type {any} */ (error).code ?? null, message: /** @type {Error} */ (error).message } };
+        result.decoded = errorOf(error);
       }
       results.push(result);
+    }
+    for (const { manifest, result } of values.live ? inputs : []) {
+      // Every manifest of a route reports the whole route, so a case only one of them times is never a gap in the other.
+      const route = inputs.filter((item) => item.manifest.event === manifest.event && item.manifest.harness === manifest.harness);
+      try {
+        result.live = /** @type {string[]} */ (values.live).map((runDir) => compareLive({ runDir: resolve(runDir), inputs: route,
+          version: /** @type {string} */ (values.version), mode: /** @type {string} */ (values.mode), normalizeHookEvent }));
+        if (!result.live.every((/** @type {any} */ item) => item.ok)) failed = true;
+      } catch (error) { failed = true; result.decoded = errorOf(error); }
     }
   }
   requireThat(results.length > 0, 'no manifest matched --route');

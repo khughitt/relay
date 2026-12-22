@@ -519,6 +519,17 @@ test('the per-case mapping accounts for each route\'s timed branches and keeps t
   assert.match(pre.stdout, /SOME FAIL/);
   const idle = invoke(dirname(baseline), ['map', manifest, baseline, candidate, 'Notification:idle_prompt']).stdout;
   assert.match(idle, /\[idle_prompt\] baseline: entries \[\{"name":"relay","timeout":600,"matcher":"idle_prompt"/);
+  // A manifest that times the AskUserQuestion case keeps the ask hook as a branch of its own, and the pair covers the route.
+  const base = set.manifests.find((item) => item.event === 'PreToolUse');
+  const asked = { ...base, case: 'AskUserQuestion', branches: [...base.branches, { name: 'ask', role: 'native', migrates: false, settingsEntry: 'relay-ask' }] };
+  const mapped = (...cases) => { writeJson(manifest, { ...set, manifests: cases }); return invoke(dirname(baseline), ['map', manifest, baseline, candidate, 'PreToolUse']); };
+  const both = mapped(base, asked);
+  assert.equal(both.status, 0, both.stderr || both.stdout);
+  assert.match(both.stdout, /PreToolUse \[AskUserQuestion\] baseline: .* relay-ask=ask PASS/);
+  const alone = mapped(asked);
+  assert.equal(alone.status, 2);
+  assert.match(alone.stderr, /no PreToolUse manifest times case other/);
+  assert.match(mapped(base, { ...asked, candidateOnly: 'candidate:addressed-context' }).stderr, /declare different candidate-only invocations/);
   set.manifests[0].branches = set.manifests[0].branches.filter((branch) => branch.name !== 'turn-pause');
   writeJson(manifest, set);
   const lost = invoke(dirname(baseline), ['map', manifest, baseline, candidate, 'UserPromptSubmit']);

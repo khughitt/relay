@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveExecutable } from '../../../src/executable.js';
-import { CANDIDATE_HOOK_PATH, renderCandidate, selectPrograms } from '../../../scripts/hook-qualification/candidate-config.mjs';
+import { CANDIDATE_HOOK_PATH, renderTemplate, selectPrograms } from '../../../scripts/hook-qualification/candidate-config.mjs';
 import { ADDRESSED_MARKER, ADDRESSED_WORK_SHA256, FIXTURE_WORK_SHA256 } from '../../../scripts/hook-qualification/fixture-programs.mjs';
 import { judge } from '../../../scripts/hook-qualification/judge.mjs';
 
@@ -20,16 +20,16 @@ const places = { work: '/w/route', fixture: '/f/fixture' };
 
 test('both placeholders render in the search path and nothing else changes', () => {
   const text = `${JSON.stringify(template())}\n`;
-  assert.equal(renderCandidate(text, places), `${JSON.stringify(template({ searchPath: ['/w/route/bin', '/f/fixture/bin', '/usr/bin', '/bin'] }), null, 2)}\n`);
+  assert.equal(renderTemplate(text, places), `${JSON.stringify(template({ searchPath: ['/w/route/bin', '/f/fixture/bin', '/usr/bin', '/bin'] }), null, 2)}\n`);
   const plain = template({ searchPath: ['/usr/bin', '/bin'] });
-  assert.deepEqual(JSON.parse(renderCandidate(JSON.stringify(plain), places)), plain);
+  assert.deepEqual(JSON.parse(renderTemplate(JSON.stringify(plain), places)), plain);
 });
 
 test('a placeholder anywhere else is refused', () => {
   for (const bad of [template({ searchPath: ['@FIXTURE@/other'] }), template({ searchPath: ['@FIXTURE@'] }), template({ searchPath: ['@WORK@/bin/'] }),
     template({ subscribers: [subscriber('@WORK@', 'relay-fixture-observer')] }), template({ subscribers: [subscriber('o', 'relay-fixture-observer', { argv: ['relay-fixture-observer', '@FIXTURE@/bin'] })] }),
     template({ note: '@WORK@/bin' })]) {
-    assert.throws(() => renderCandidate(JSON.stringify(bad), places), { message: /candidate template: unexpected placeholder .*@(WORK|FIXTURE)@/ }, JSON.stringify(bad));
+    assert.throws(() => renderTemplate(JSON.stringify(bad), places), { message: /subscriber template: unexpected placeholder .*@(WORK|FIXTURE)@/ }, JSON.stringify(bad));
   }
 });
 
@@ -158,44 +158,59 @@ test('the addressed stand-in is selected as relay from the fixture, and a substi
   await assert.rejects(f.select(f.config(addressed)), { message: /selects .*work\/bin\/relay, not the prepared program/ });
 });
 
-test('the addressed stand-in runs only as relay addressed stop and marks its one note', onLinux, (t) => {
+test('the addressed stand-in runs only as relay addressed stop, with or without notices, and marks its one note', onLinux, (t) => {
   const f = prepared(t), notes = join(f.root, 'notes');
   const run = (...args) => spawnSync(join(f.fixtureBin, 'relay'), args, { input: '{}', encoding: 'utf8', env: { PATH: '/usr/bin:/bin', RELAY_PILOT_PPID_FILE: notes } });
-  for (const bad of [[], ['addressed'], ['addressed', 'stop', 'x'], ['stop', 'addressed']]) assert.equal(run(...bad).status, 64, bad.join(' '));
+  for (const bad of [[], ['addressed'], ['addressed', 'stop', 'x'], ['stop', 'addressed'], ['addressed', 'stop', ''], ['addressed', 'stop', '--include-notices', 'x'], ['addressed:stop']]) assert.equal(run(...bad).status, 64, bad.join(' '));
   assert.equal(existsSync(notes), false, 'a refused invocation notes nothing');
-  const r = run('addressed', 'stop');
-  assert.deepEqual([r.status, r.stdout], [0, '{"decision":"allow"}']);
+  for (const args of [['addressed', 'stop'], ['addressed', 'stop', '--include-notices']]) {
+    const r = run(...args);
+    assert.deepEqual([r.status, r.stdout], [0, '{"decision":"allow"}'], r.stderr);
+  }
   const lines = readFileSync(notes, 'utf8').trim().split('\n');
-  assert.equal(lines.length, 1);
-  assert.match(lines[0], new RegExp(`^${ADDRESSED_MARKER} \\d+ `));
+  assert.equal(lines.length, 2);
+  for (const line of lines) assert.match(line, new RegExp(`^${ADDRESSED_MARKER} \\d+ `));
 });
 
-// A relayed Claude Code Stop route against a test-owned stand-in for the deployed relay, which runs
-// its schema-2 subscribers by name from PATH, as the deployed relay does.
-const DEPLOYED_RELAY = `import { spawnSync } from 'node:child_process';
+// A relayed Claude Code Stop route against a test-owned stand-in for the deployed relay. One that reads
+// schema 2 runs its subscribers by name from PATH, and one that reads schema 3 through the config's search
+// path alone, as the deployed relays do; its package exports the loader and resolver a schema-3 relay has.
+const deployedRelay = (schema) => `import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 const input = readFileSync(0);
 const config = JSON.parse(readFileSync(process.argv[process.argv.indexOf('--subscribers') + 1], 'utf8'));
-if (config.schema !== 2) { process.stderr.write('deployed stand-in reads schema 2\\n'); process.exit(2); }
-for (const s of config.subscribers) if (spawnSync(s.argv[0], s.argv.slice(1), { input, stdio: ['pipe', 'ignore', 'inherit'] }).status !== 0) process.exit(1);
+if (config.schema !== ${schema}) { process.stderr.write('deployed stand-in reads schema ${schema}\\n'); process.exit(2); }
+const env = ${schema === 3 ? "{ ...process.env, PATH: config.searchPath.join(':') }" : 'process.env'};
+for (const s of config.subscribers) if (spawnSync(s.argv[0], s.argv.slice(1), { input, env, stdio: ['pipe', 'ignore', 'inherit'] }).status !== 0) process.exit(1);
 `;
+const deployedSources = (schema) => schema === 3
+  ? { 'src/index.js': `import { dirname } from 'node:path';
+import { loadSubscribers as load } from ${JSON.stringify(new URL('../../../src/index.js', import.meta.url).href)};
+// The loader relay 0.13.0 exports, which checks the directory its caller names.
+export const loadSubscribers = async ({ configDir, subscribersPath }) => {
+  if (configDir !== dirname(subscribersPath)) throw new Error(\`\${subscribersPath} must be in a 0700 directory\`);
+  return load({ subscribersPath });
+};\n`,
+    'src/executable.js': `export { resolveExecutable } from ${JSON.stringify(new URL('../../../src/executable.js', import.meta.url).href)};\n` }
+  : { 'src/index.js': 'export {};\n' };
 const stopSubscriber = (name, command, over = {}) => ({ name, role: 'observer', registry: 'snapshot', harnesses: ['claude-code'], kinds: ['turn-end'], argv: [command], timeoutMs: 1000, ...over });
 const addressedGuard = { name: 'addressed-delivery', role: 'guard', harnesses: ['claude-code'], kinds: ['turn-end'], nativeEvents: ['Stop'], argv: ['relay', 'addressed', 'stop'], timeoutMs: 750, purpose: 'addressed-delivery' };
 const donorStandIns = [stopSubscriber('familiar', 'relay-fixture-observer'), stopSubscriber('tasks-claim-guard', 'relay-fixture-guard', { role: 'guard', registry: undefined }),
   stopSubscriber('harness-state-refresh', 'relay-fixture-observer', { registry: 'occurrence' })];
-function stopRoute(f, { subscribers = [...donorStandIns, addressedGuard], declare = true, deployedSchema = 2, strayLink = false, harness = 'claude-code', event = 'Stop', kind = 'turn-end', extra = {} } = {}) {
+function stopRoute(f, { subscribers = [...donorStandIns, addressedGuard], declare = true, deployedSchema = 2, deployedSearchPath = template().searchPath, strayLink = false, harness = 'claude-code', event = 'Stop', kind = 'turn-end', natives = ['claim-guard', 'harness-state-refresh'], extra = {} } = {}) {
   const config = join(f.root, 'fixture', 'config'), out = join(f.root, 'out'), deployed = join(f.root, 'deployed');
   const write = (file, value) => { writeFileSync(file, `${JSON.stringify(value)}\n`, { mode: 0o600 }); return createHash('sha256').update(readFileSync(file)).digest('hex'); };
   for (const dir of ['bin', 'src']) mkdirSync(join(deployed, dir), { recursive: true });
   writeFileSync(join(deployed, 'package.json'), '{"type":"module","version":"0.0.0-stand-in"}\n');
-  writeFileSync(join(deployed, 'bin', 'relay.js'), DEPLOYED_RELAY);
-  writeFileSync(join(deployed, 'src', 'index.js'), 'export {};\n');
+  writeFileSync(join(deployed, 'bin', 'relay.js'), deployedRelay(deployedSchema));
+  const sources = deployedSources(deployedSchema);
+  for (const [file, text] of Object.entries(sources)) writeFileSync(join(deployed, file), text);
   if (strayLink) symlinkSync('index.js', join(deployed, 'src', 'linked.js'));
-  const fileList = ['package.json', 'bin/relay.js', 'src/index.js'].map((p) => `${createHash('sha256').update(readFileSync(join(deployed, p))).digest('hex')}  ${p}\n`).join('');
+  const fileList = ['package.json', 'bin/relay.js', ...Object.keys(sources)].map((p) => `${createHash('sha256').update(readFileSync(join(deployed, p))).digest('hex')}  ${p}\n`).join('');
   writeFileSync(join(f.root, 'deployed-files.sha256'), fileList);
-  const deployedConfig = { schema: deployedSchema, ...(deployedSchema === 3 ? { searchPath: ['/usr/bin'] } : {}), subscribers: [stopSubscriber('familiar', 'relay-fixture-observer', { harnesses: [harness], kinds: [kind] })] };
+  const deployedConfig = { schema: deployedSchema, ...(deployedSchema === 3 ? { searchPath: deployedSearchPath } : {}), subscribers: [stopSubscriber('familiar', 'relay-fixture-observer', { harnesses: [harness], kinds: [kind], ...(deployedSchema === 3 ? { privateFields: [] } : {}) })] };
   const configSha256 = write(join(config, 'deployed-stop.json'), deployedConfig);
-  write(join(config, 'deployed-empty.json'), { schema: 2, subscribers: [] });
+  write(join(config, 'deployed-empty.json'), { schema: deployedSchema, ...(deployedSchema === 3 ? { searchPath: [] } : {}), subscribers: [] });
   write(join(config, 'candidate-empty.json'), { schema: 3, searchPath: [], subscribers: [] });
   const candidateSha256 = write(join(config, 'candidate-stop.json'), template({ subscribers }));
   const native = (name, migrates = true) => ({ name, role: 'native', migrates, fixture: 'relay-fixture-native',
@@ -206,7 +221,7 @@ function stopRoute(f, { subscribers = [...donorStandIns, addressedGuard], declar
     deployed: { version: '0.0.0-stand-in', relayEntry: join(deployed, 'bin', 'relay.js'), packageSha256: createHash('sha256').update(fileList).digest('hex'), configSha256,
       config: 'deployed-stop.json', fileList: 'deployed-files.sha256', outerMs: 600000 },
     candidate: { config: 'candidate-stop.json', configSha256: candidateSha256 }, ...(declare ? { candidateOnly: 'candidate:addressed-delivery' } : {}),
-    branches: [native('claim-guard'), native('harness-state-refresh'), { name: 'deployed-relay', role: 'deployed-relay',
+    branches: [...natives.map((name) => native(name)), { name: 'deployed-relay', role: 'deployed-relay',
       argv: ['/bin/sh', '-c', `'@NODE@' '@DEPLOYED@' hook --harness ${harness} --outer-ms 600000 --subscribers '@CONFIG@/deployed-stop.json' ${event}`] }, native('turn-pause', false)],
     replacementMap: [{ invocation: 'familiar', baseline: 'deployed-relay:familiar', candidate: 'candidate:familiar' },
       { invocation: 'claim-guard', baseline: 'claim-guard', candidate: 'candidate:tasks-claim-guard' },
@@ -216,7 +231,8 @@ function stopRoute(f, { subscribers = [...donorStandIns, addressedGuard], declar
   const r = spawnSync(process.execPath, [runner, '--candidate', fileURLToPath(new URL('../../..', import.meta.url)), '--baseline-manifest', join(f.root, 'set.json'),
     '--workload', fileURLToPath(new URL('../../../scripts/hook-qualification/workload.json', import.meta.url)), '--output', out, '--pilot'],
   { encoding: 'utf8', env: { PATH: '/usr/bin:/bin', HOME: f.root, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
-  return { r, result: join(out, `${harness}-${event}`, `${process.version}-pilot.json`), state: join(out, `${harness}-${event}`, `${process.version}-pilot`, 'state') };
+  const dir = join(out, `${harness}-${event}${extra.case ? `_${extra.case}` : ''}`);
+  return { r, result: join(dir, `${process.version}-pilot.json`), state: join(dir, `${process.version}-pilot`, 'state') };
 }
 
 test('a declared addressed guard runs once in every timed candidate sample and never in the baseline', onLinux, (t) => {
@@ -304,7 +320,7 @@ test('the runner refuses an addition it cannot account for before any condition 
     [{ declare: false }, /unmapped candidate:addressed-delivery/],
     [{ subscribers: donorStandIns }, /the candidate config has no subscriber addressed-delivery/],
     [{ subscribers: [{ ...addressedGuard, timeoutMs: 750 }, donorStandIns[0], { ...donorStandIns[1], role: 'observer', registry: 'snapshot' }, donorStandIns[2]] }, /failure probes would replace the addressed guard/],
-    [{ deployedSchema: 3 }, /deployed subscriber config of schema 3/],
+    [{ deployedSchema: 3, deployedSearchPath: ['/usr/bin'] }, /relay-fixture-observer/],
   ];
   for (const [options, pattern] of cases) {
     await t.test(String(pattern), (tt) => {
@@ -316,4 +332,62 @@ test('the runner refuses an addition it cannot account for before any condition 
       assert.equal(existsSync(state), false, 'no condition ran');
     });
   }
+});
+
+test('a deployed relay that reads schema 3 runs, and is credited with, the program its own search path selects', onLinux, (t) => {
+  const f = prepared(t);
+  const { r, result } = stopRoute(f, { deployedSchema: 3 });
+  assert.equal(existsSync(result), true, r.stdout + r.stderr);
+  assert.match(r.stdout, /pilot: every condition ran once and cleaned up/, r.stdout);
+  const value = JSON.parse(readFileSync(result, 'utf8'));
+  for (const name of ['warm', 'cold', 'concurrent']) for (const s of value.conditions[name].baseline) assert.deepEqual([s.ok, s.invocations], [true, 3], name);
+  const observer = f.programs['relay-fixture-observer'];
+  assert.deepEqual(value.deployedConfig.selected, { familiar: { path: join(f.fixtureBin, 'relay-fixture-observer'), sha256: observer.sha256, work: FIXTURE_WORK_SHA256 } });
+  assert.equal(value.fixtures.baseline['deployed-relay:familiar'], FIXTURE_WORK_SHA256);
+  // Break caught: a decoy earlier on the deployed search path would run while the fixture's work is credited.
+  const g = prepared(t), decoys = join(g.root, 'decoys');
+  mkdirSync(decoys); writeFileSync(join(decoys, 'relay-fixture-observer'), '#!/bin/sh\ncat >/dev/null\n', { mode: 0o755 });
+  const refused = stopRoute(g, { deployedSchema: 3, deployedSearchPath: [decoys, ...template().searchPath] });
+  assert.equal(refused.r.status, 1);
+  assert.match(refused.r.stderr, new RegExp(`deployed subscriber familiar selects ${join(decoys, 'relay-fixture-observer')}, not the prepared program`));
+  assert.equal(existsSync(refused.state), false, 'no condition ran');
+});
+
+// A PreToolUse route whose candidate adds the mid-turn notice presenter to the deployed observer.
+const contextGuard = (harness) => ({ name: 'addressed-context', role: 'guard', harnesses: [harness], kinds: ['before-tool'], nativeEvents: ['PreToolUse'],
+  argv: ['relay', 'addressed', 'context'], privateFields: [], timeoutMs: 750, purpose: 'addressed-delivery' });
+const toolRoute = (f, { harness = 'claude-code', guard = contextGuard(harness), extra = {}, ...options } = {}) => stopRoute(f, { harness, event: 'PreToolUse', kind: 'before-tool', natives: [], declare: false,
+  subscribers: [stopSubscriber('familiar', 'relay-fixture-observer', { harnesses: [harness], kinds: ['before-tool'] }), guard], ...options,
+  extra: { candidateOnly: 'candidate:addressed-context', payload: { session_id: 'qualification-PreToolUse', hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'ls' } },
+    replacementMap: [{ invocation: 'familiar', baseline: 'deployed-relay:familiar', candidate: 'candidate:familiar' }], ...extra } });
+
+for (const [harness, deployedSchema] of [['claude-code', 2], ['codex', 3]]) test(`${harness}: every timed PreToolUse call presents its own notice, and a batch shares one`, onLinux, (t) => {
+  const f = prepared(t);
+  const { r, result, state } = toolRoute(f, { harness, deployedSchema });
+  assert.equal(existsSync(result), true, r.stdout + r.stderr);
+  assert.match(r.stdout, /pilot: every condition ran once and cleaned up/, r.stdout);
+  const value = JSON.parse(readFileSync(result, 'utf8'));
+  for (const name of ['warm', 'cold']) {
+    for (const s of value.conditions[name].candidate) assert.deepEqual([s.ok, s.invocations, s.presented, s.stderr], [true, 1, 1, ''], `${name} candidate`);
+    for (const s of value.conditions[name].baseline) assert.deepEqual([s.ok, s.invocations, s.presented], [true, 1, undefined], `${name} baseline`);
+  }
+  const batch = value.conditions.concurrent.candidate;
+  assert.deepEqual([batch.length, batch.filter((s) => s.presented === 1).length, batch.every((s) => s.ok)], [4, 1, true]);
+  assert.deepEqual(value.addition, { invocation: 'candidate:addressed-context', subscriber: 'addressed-context', inDispatch: true });
+  assert.equal(Object.hasOwn(value.fixtures.candidate, 'candidate:addressed-context'), false, 'no fixture work is credited to it');
+  assert.equal(existsSync(join(state, 'warm-candidate')), true, 'the state behind the short path is in the output directory');
+  const failures = judge([value], workload).failures.join('\n');
+  assert.match(failures, /needs a Node 22 and a development runtime run/);
+  assert.doesNotMatch(failures, /addressed|presented|failure diagnostic|fixture work/);
+});
+
+test('a set may time one matcher case of a route beside its other cases', onLinux, async (t) => {
+  const ask = { session_id: 'qualification-PreToolUse', hook_event_name: 'PreToolUse', tool_name: 'AskUserQuestion', tool_input: { questions: [] } };
+  const { r, result } = toolRoute(prepared(t), { extra: { case: 'AskUserQuestion', payload: ask } });
+  assert.equal(existsSync(result), true, r.stdout + r.stderr);
+  assert.equal(JSON.parse(readFileSync(result, 'utf8')).route.case, 'AskUserQuestion');
+  // Break caught: a case label over another tool's payload would qualify a case nobody timed.
+  const wrong = toolRoute(prepared(t), { extra: { case: 'AskUserQuestion' } });
+  assert.match(wrong.r.stderr, /claude-code:PreToolUse@AskUserQuestion: the payload is not of the manifest's matcher case/);
+  assert.equal(existsSync(wrong.result), false);
 });

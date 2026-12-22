@@ -14,7 +14,7 @@
 import { readFileSync } from 'node:fs';
 import { isEntry } from './entry.mjs';
 import { statistics } from './statistics.mjs';
-import { validateManifest, checkRetainedWork } from './baseline.mjs';
+import { validateManifest, checkRetainedWork, presentsInDispatch } from './baseline.mjs';
 import { ADDRESSED_WORK_SHA256, FIXTURE_WORK_SHA256 } from './fixture-programs.mjs';
 
 /** @param {string} runtime */
@@ -38,8 +38,8 @@ export function judge(samples, workload) {
   let complete = true;
   const incomplete = (/** @type {string} */ message) => { complete = false; failures.push(message); };
   if (!Array.isArray(samples) || samples.length === 0) return { passed: false, complete: false, failures: ['no results'], rows, evidence };
-  const route = samples[0].route, label = `${route?.harness} ${route?.event}`;
-  if (samples.some((r) => r.route?.harness !== route.harness || r.route?.event !== route.event || r.route?.outerMs !== route.outerMs)) incomplete('results are for more than one route');
+  const route = samples[0].route, label = `${route?.harness} ${route?.event}${route?.case === undefined ? '' : ` ${route.case}`}`;
+  if (samples.some((r) => r.route?.harness !== route.harness || r.route?.event !== route.event || r.route?.case !== route.case || r.route?.outerMs !== route.outerMs)) incomplete('results are for more than one route');
   if (samples.some((r) => r.mode !== 'measure')) incomplete('pilot results exercise one case per condition and never qualify');
   // One clean candidate, one config, one set of fixtures, everywhere.
   const commits = new Set(samples.map((r) => r.candidate?.commit));
@@ -67,6 +67,7 @@ export function judge(samples, workload) {
     let manifest;
     try { manifest = validateManifest(r.manifest, { harness: route.harness, event: route.event }); }
     catch (error) { failures.push(`${where}: ${/** @type {Error} */ (error).message}`); continue; }
+    if (manifest.case !== route.case) failures.push(`${where}: the result is for case ${route.case ?? 'none'} but its manifest times ${manifest.case ?? 'none'}`);
     if (manifest.host !== r.host) failures.push(`${where}: the baseline manifest is for ${manifest.host}; each host freezes its own deployment`);
     const ancestor = r.harnessAncestor;
     if (!Number.isInteger(ancestor?.pid) || ancestor.resolved !== ancestor.pid) failures.push(`${where}: the harness ancestor check is ${ancestor ? `failed (hooks resolved session ${ancestor.resolved ?? 'none'}, not the route process ${ancestor.pid})` : 'missing'}`);
@@ -80,7 +81,8 @@ export function judge(samples, workload) {
       const base = r.fixtures?.baseline?.[entry.baseline], cand = r.fixtures?.candidate?.[entry.candidate];
       if (!base || base !== cand) failures.push(`${where}: ${entry.invocation} runs different fixture work on the two sides`);
     }
-    if (manifest.candidateOnly !== undefined) judgeAddition(r, where, manifest.candidateOnly, failures);
+    if (presentsInDispatch(manifest)) judgePresentation(r, where, manifest.candidateOnly, c.concurrent.batchSize, failures);
+    else if (manifest.candidateOnly !== undefined) judgeAddition(r, where, manifest.candidateOnly, failures);
     for (const notice of manifest.candidateNotices ?? []) judgeNotice(r, where, notice, failures);
     judgeConditions(r, where, manifest, c, failures, incomplete, rows);
     const warm = r.conditions?.warm;
@@ -103,7 +105,7 @@ function judgeConditions(r, where, manifest, c, failures, incomplete, rows) {
   const sound = (/** @type {string} */ name, /** @type {any[]} */ list, /** @type {boolean} */ candidate) => {
     if (list.some((s) => !s.ok)) failures.push(`${where}: ${name} has failed calls; none may be excluded`);
     if (list.some((s) => s.survivors?.length)) failures.push(`${where}: ${name} left surviving processes`);
-    if (candidate && list.some((s) => s.stderr)) failures.push(`${where}: a ${name} dispatch printed a failure diagnostic`);
+    if (candidate && list.some((s) => failureDiagnostic(name.split(' ', 1)[0], s))) failures.push(`${where}: a ${name} dispatch printed a failure diagnostic`);
   };
   /** The gated comparison of one condition: each side's samples, their deltas and the absolute bound. */
   const compare = (/** @type {string} */ name, /** @type {any} */ pair, /** @type {number} */ n, /** @type {any} */ bounds) => {
@@ -180,6 +182,38 @@ function judgeAddition(r, where, addition, failures) {
       if (off.length) failures.push(`${where}: ${off.length} ${name} ${side} sample(s) did not run the addressed guard ${runs === 1 ? 'exactly once' : 'zero times'} (observed ${[...new Set(off.map((/** @type {any} */ s) => s.addressedInvocations ?? 'none'))].join(', ')})`);
     }
   }
+}
+
+/** The whole stderr of a call that found its session's notice already taken by a parallel call. */
+const NOTHING_LEFT = /^(ADDRESSED_DELIVERY_SKIPPED: \S+ empty|ADDRESSED_DELIVERY_FAILED: \S+ \S+ NOT_RESERVED)\n$/;
+
+/**
+ * A candidate sample's failure diagnostic, or null: anything it printed, except by a concurrent call on a route that
+ * presents notices, which says so when another call of its batch took the one notice they share.
+ * @param {string} condition @param {{stderr?: string, presented?: number}} sample @returns {string|null}
+ */
+export function failureDiagnostic(condition, { stderr, presented }) {
+  if (!stderr || (condition === 'concurrent' && presented === 0 && NOTHING_LEFT.test(stderr))) return null;
+  return stderr;
+}
+
+/**
+ * The evidence of an addition dispatch presents itself: the reply of every warm and cold candidate call carried the one
+ * notice submitted for it, and exactly one call of each concurrent batch carried the batch's, so the presentation's cost
+ * is inside the candidate durations the unchanged gates judge.
+ * @param {any} r @param {string} where @param {string} addition @param {number} batchSize @param {string[]} failures
+ */
+function judgePresentation(r, where, addition, batchSize, failures) {
+  if (r.addition?.invocation !== addition || r.addition.inDispatch !== true) failures.push(`${where}: the candidate-only ${addition} has no evidence that dispatch presented it`);
+  if (r.fixtures?.candidate?.[addition] !== undefined) failures.push(`${where}: the candidate-only ${addition} is credited with fixture work, but dispatch runs no program for it`);
+  for (const name of ['warm', 'cold']) {
+    const off = (r.conditions?.[name]?.candidate ?? []).filter((/** @type {any} */ s) => s.presented !== 1);
+    if (off.length) failures.push(`${where}: ${off.length} ${name} candidate sample(s) did not present their notice`);
+  }
+  const calls = r.conditions?.concurrent?.candidate ?? [];
+  let off = 0;
+  for (let i = 0; i < calls.length; i += batchSize) if (calls.slice(i, i + batchSize).reduce((/** @type {number} */ n, /** @type {any} */ s) => n + (s.presented ?? NaN), 0) !== 1) off++;
+  if (off) failures.push(`${where}: ${off} concurrent batch(es) did not present their one notice exactly once`);
 }
 
 /**

@@ -213,6 +213,50 @@ test('the judge refuses addition evidence that is absent, doubled, mismatched or
   assert.match(incomplete.failures.join('\n'), /host-b needs a Node 22 and a development runtime run/);
 });
 
+// A PreToolUse route whose declared addition dispatch presents itself: no program runs for it, and each reply shows
+// the notice it carried.
+const CONTEXT = 'candidate:addressed-context', SKIPPED = 'ADDRESSED_DELIVERY_SKIPPED: claude-code:qualification empty\n';
+function presentedResult(host, runtime) {
+  const r = result(host, runtime);
+  r.manifest = { ...r.manifest, candidateOnly: CONTEXT };
+  r.workLists.candidate = [...r.workLists.candidate, CONTEXT];
+  r.addition = { invocation: CONTEXT, subscriber: 'addressed-context', inDispatch: true };
+  for (const name of ['warm', 'cold']) for (const s of r.conditions[name].candidate) s.presented = 1;
+  // One call of each batch presents the notice the batch shares; the others report that nothing was left.
+  r.conditions.concurrent.candidate.forEach((s, i) => Object.assign(s, i % 4 === 2 ? { presented: 1 } : { presented: 0, stderr: SKIPPED }));
+  return r;
+}
+
+test('a route whose addition dispatch presents passes only when every call shows its own notice', () => {
+  const judged = (mutate = () => {}) => { const samples = ['v22.23.2', 'v26.5.0'].map((runtime) => presentedResult('host-a', runtime)); mutate(samples); return judge(samples, workload); };
+  assert.deepEqual(judged().failures, []);
+  assert.equal(judged().passed, true);
+  const cases = [
+    [([r]) => { delete r.addition; }, /no evidence that dispatch presented it/],
+    [([r]) => { r.addition.inDispatch = false; }, /no evidence that dispatch presented it/],
+    [([r]) => { r.fixtures.candidate[CONTEXT] = SCRIPT; }, /credited with fixture work/],
+    [([r]) => { r.conditions.warm.candidate[3].presented = 0; }, /1 warm candidate sample\(s\) did not present their notice/],
+    [([r]) => { delete r.conditions.cold.candidate[3].presented; }, /1 cold candidate sample\(s\) did not present their notice/],
+    [([r]) => { r.conditions.concurrent.candidate[2].presented = 0; }, /1 concurrent batch\(es\) did not present/],
+    [([r]) => { r.conditions.concurrent.candidate[0].presented = 1; }, /1 concurrent batch\(es\) did not present/],
+    // A notice presented twice in one batch and never in the next is two faults, not an even total.
+    [([r]) => { r.conditions.concurrent.candidate[0].presented = 1; r.conditions.concurrent.candidate[6].presented = 0; }, /2 concurrent batch\(es\) did not present/],
+    [([r]) => { r.conditions.warm.candidate[0].stderr = SKIPPED; }, /a warm candidate dispatch printed a failure diagnostic/],
+    [([r]) => { r.conditions.concurrent.candidate[2].stderr = SKIPPED; }, /a concurrent candidate dispatch printed a failure diagnostic/],
+    [([r]) => { r.conditions.concurrent.candidate[0].stderr = `${SKIPPED}HOOK_FAILED: x\n`; }, /a concurrent candidate dispatch printed a failure diagnostic/],
+    [([r]) => { r.conditions.concurrent.candidate[0].stderr = 'ADDRESSED_DELIVERY_FAILED: claude-code:q SERVICE_UNAVAILABLE\n'; }, /a concurrent candidate dispatch printed a failure diagnostic/],
+  ];
+  for (const [mutate, pattern] of cases) assert.match(judged(mutate).failures.join('\n'), pattern);
+});
+
+test('results for one matcher case are judged as that case, apart from the route\'s other cases', () => {
+  const asked = () => oneHost().map((r) => ({ ...r, route: { ...r.route, case: 'AskUserQuestion' }, manifest: { ...r.manifest, case: 'AskUserQuestion' } }));
+  assert.equal(judge(asked(), workload).passed, true);
+  const [first, second] = oneHost();
+  assert.match(judge([asked()[0], second], workload).failures.join('\n'), /results are for more than one route/);
+  assert.match(judge([{ ...first, manifest: { ...first.manifest, case: 'AskUserQuestion' } }, second], workload).failures.join('\n'), /for case none but its manifest times AskUserQuestion/);
+});
+
 // Codex SessionStart at the hq cutover: three paired invocations and three declared candidate
 // notices with no deployed counterpart, each running the standard fixture work.
 const NOTICES = ['candidate:tasks-halt-notice', 'candidate:lore-stale-notice', 'candidate:git-index-repair'];

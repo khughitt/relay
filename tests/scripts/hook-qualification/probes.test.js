@@ -23,12 +23,17 @@ test('the probe program answers as a guard, a notice and a native recorder, and 
   const envelope = (text) => JSON.stringify({ event: { kind: 'prompt', nativeEvent: 'UserPromptSubmit' }, private: { prompt: text } });
   assert.deepEqual(JSON.parse(sub(logs, ['guard', 'blockme'], envelope('please blockme')).stdout), { decision: 'deny', reason: 'PROBE-DENY blockme by the probe subscriber' });
   assert.deepEqual(JSON.parse(sub(logs, ['guard', 'blockme'], envelope('harmless')).stdout), { decision: 'allow' });
+  // A guard given a size allows with that much context, and its refusal carries none.
+  const allowed = JSON.parse(sub(logs, ['guard', 'denyme', '10000', 'PREabc'], envelope('harmless')).stdout);
+  assert.deepEqual([allowed.decision, allowed.context.length], ['allow', 10000]);
+  assert.match(allowed.context, /^BEGIN-PREabc c+ END-PREabc$/);
+  assert.deepEqual(Object.keys(JSON.parse(sub(logs, ['guard', 'denyme', '10000', 'PREabc'], envelope('denyme')).stdout)), ['decision', 'reason']);
   const notice = JSON.parse(sub(logs, ['notice', '10000', 'SSabc'], envelope('x')).stdout).context;
   assert.equal(notice.length, 10000);
   assert.match(notice, /^BEGIN-SSabc c+ END-SSabc$/);
   assert.equal(sub(logs, ['native', 'Stop'], JSON.stringify({ hook_event_name: 'Stop', stop_hook_active: true })).status, 0);
   const files = readdirSync(logs);
-  assert.equal(files.filter((file) => /-guard-prompt-UserPromptSubmit\.json$/.test(file)).length, 2);
+  assert.equal(files.filter((file) => /-guard-prompt-UserPromptSubmit\.json$/.test(file)).length, 4);
   assert.equal(files.filter((file) => /-native-Stop-Stop\.json$/.test(file)).length, 1);
 });
 

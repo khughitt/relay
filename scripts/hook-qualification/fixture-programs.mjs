@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 const WORK = 'cat >/dev/null\nIFS= read -r parent < /proc/$PPID/cmdline\necho "$PPID $parent" >> "$RELAY_PILOT_PPID_FILE"\n';
 /** The first word of the addressed stand-in's note, which no other program's note starts with. */
 export const ADDRESSED_MARKER = 'addressed-delivery';
-const ADDRESSED_WORK = `[ "$#" -eq 2 ] && [ "$1" = addressed ] && [ "$2" = stop ] || { echo 'relay fixture: expected addressed stop' >&2; exit 64; }
+const ADDRESSED_WORK = `case "$#:$1:$2:$3" in 2:addressed:stop:|3:addressed:stop:--include-notices) ;; *) echo 'relay fixture: expected addressed stop' >&2; exit 64 ;; esac
 cat >/dev/null\nIFS= read -r parent < /proc/$PPID/cmdline\necho "${ADDRESSED_MARKER} $PPID $parent" >> "$RELAY_PILOT_PPID_FILE"\n`;
 const ALLOW = `printf '{"decision":"allow"}'\n`;
 

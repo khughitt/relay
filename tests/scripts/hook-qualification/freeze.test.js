@@ -7,14 +7,14 @@ import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { validateManifest } from '../../../scripts/hook-qualification/baseline.mjs';
-import { renderCandidate } from '../../../scripts/hook-qualification/candidate-config.mjs';
+import { renderTemplate } from '../../../scripts/hook-qualification/candidate-config.mjs';
 import { loadSubscribers } from '../../../src/subscribers.js';
 
 const freezer = fileURLToPath(new URL('../../../scripts/hook-qualification/freeze.mjs', import.meta.url));
 const runner = fileURLToPath(new URL('../../../scripts/hook-qualification/run.mjs', import.meta.url));
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
-function setup(t, event, kind, matcher, nativeHooks) {
+function setup(t, event, kind, matcher, nativeHooks, { deployedSchema = 2 } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'relay-freeze-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const repo = join(root, 'hq');
@@ -43,18 +43,23 @@ function setup(t, event, kind, matcher, nativeHooks) {
   const entry = join(installed, 'bin', 'relay.js');
   writeFileSync(entry, '/* deployed CLI */');
   writeFileSync(join(installed, 'src', 'fixture', 'index.js'), '/* deployed module */');
-  // The deployed relay judges its own side: this stub reads schema 2 whatever the checkout reads.
+  // The deployed relay judges its own side: this stub reads one schema, whatever the checkout reads.
   writeFileSync(join(installed, 'src', 'index.js'), `
-export function validateSubscribers(v) { if (v.schema !== 2) throw new Error('deployed relay reads schema 2'); return v; }
+import { isAbsolute } from 'node:path';
+export function validateSubscribers(v) {
+  if (v.schema !== ${deployedSchema}) throw new Error('deployed relay reads schema ${deployedSchema}');
+  if (v.schema === 3 && !v.searchPath.every((entry) => isAbsolute(entry))) throw new Error('searchPath needs absolute directories');
+  return v;
+}
 export const matchSubscribers = (config, { kind }) => config.subscribers.filter((s) => s.kinds.includes(kind));
 `);
   write(join(installed, 'package.json'), { version: '0.5.0', type: 'module' });
 
   const subscriber = (name) => ({ name, role: 'observer', registry: 'snapshot', kinds: [kind], argv: ['relay-fixture-observer'], timeoutMs: 1000 });
-  const config = (names) => ({ schema: 2, subscribers: names.map(subscriber) });
   const candidateConfig = (names) => ({ schema: 3, searchPath: ['@WORK@/bin', '@FIXTURE@/bin', '/usr/bin', '/bin'], subscribers: names.map(subscriber) });
+  const config = (names) => (deployedSchema === 3 ? candidateConfig(names) : { schema: 2, subscribers: names.map(subscriber) });
   const liveConfig = join(root, 'installed subscribers.json');
-  const configSha = write(liveConfig, config(['familiar']));
+  const configSha = write(liveConfig, { ...config(['familiar']), ...(deployedSchema === 3 ? { searchPath: ['/usr/bin'] } : {}) });
   const relay = { command: `'/usr/bin/node' '${entry}' hook --harness claude-code --outer-ms 60000 --subscribers '${liveConfig}' ${event}`, timeout: 60 };
   const hooks = [nativeHooks[0][0], relay, ...nativeHooks.slice(1).map(([command]) => command)]
     .map((hook) => ({ type: 'command', ...(typeof hook === 'string' ? { command: hook } : hook) }));
@@ -133,7 +138,7 @@ for (const [event, kind, matcher, nativeHooks] of [['Stop', 'turn-end', undefine
       await assert.rejects(loadSubscribers({ subscribersPath: join(configs, config) }), { code: 'INVALID_CONFIG', message: /searchPath\[0\]/ });
       const rendered = join(f.root, 'rendered', config);
       mkdirSync(join(f.root, 'rendered'), { recursive: true, mode: 0o700 });
-      writeFileSync(rendered, renderCandidate(text, { work: '/work', fixture: '/fixture' }), { mode: 0o600 });
+      writeFileSync(rendered, renderTemplate(text, { work: '/work', fixture: '/fixture' }), { mode: 0o600 });
       assert.equal((await loadSubscribers({ subscribersPath: rendered })).searchPath[0], '/work/bin');
     }
     assert.equal(manifest.candidate.configSha256, sha(readFileSync(join(configs, 'candidate.json'))));
@@ -141,6 +146,17 @@ for (const [event, kind, matcher, nativeHooks] of [['Stop', 'turn-end', undefine
     assert.deepEqual(readFileSync(file), bytes);
   });
 }
+
+test('freezes the template a deployed relay that reads schema 3 is measured with, checked as that relay would load it', (t) => {
+  // Break caught: the deployed template read raw gives its relay the runner's placeholder directories, which it refuses.
+  const f = setup(t, 'Stop', 'turn-end', undefined, stop, { deployedSchema: 3 });
+  const result = f.freeze();
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(readFileSync(join(f.output, 'fixture', 'config', f.deployedName), 'utf8'), readFileSync(join(f.root, f.deployedName), 'utf8'));
+  const other = setup(t, 'Stop', 'turn-end', undefined, stop, { deployedSchema: 3 });
+  other.write(join(other.root, other.deployedName), { schema: 2, subscribers: [] });
+  assert.match(other.freeze().stderr, /deployed relay reads schema 3/);
+});
 
 test('freezes settings that changed outside the hooks table, recording the checkout only as context', (t) => {
   // Break caught: requiring a clean checkout or the frozen identity's commit refuses a changed effort level.
@@ -580,7 +596,7 @@ test('agy: each derived fixture holds exactly its event subscribers, in file ord
     }
     // The runner renders the template per run; the rendered copy loads.
     const rendered = join(f.root, `rendered-${manifest.candidate.config}`);
-    writeFileSync(rendered, renderCandidate(text, { work: join(f.root, 'work'), fixture: join(f.output, 'fixture') }), { mode: 0o600 });
+    writeFileSync(rendered, renderTemplate(text, { work: join(f.root, 'work'), fixture: join(f.output, 'fixture') }), { mode: 0o600 });
     assert.deepEqual((await loadSubscribers({ subscribersPath: rendered })).subscribers.map((s) => s.name), expected[manifest.event]);
   }
 });
@@ -591,7 +607,7 @@ test('agy: the SessionStart manifest passes checkRetainedWork with three paired 
   assert.equal(f.freeze().status, 0);
   const [manifest] = frozenSet(f).set.manifests;
   const configs = join(f.output, 'fixture', 'config');
-  const candidate = JSON.parse(renderCandidate(readFileSync(join(configs, manifest.candidate.config), 'utf8'), { work: '/work', fixture: '/fixture' }));
+  const candidate = JSON.parse(renderTemplate(readFileSync(join(configs, manifest.candidate.config), 'utf8'), { work: '/work', fixture: '/fixture' }));
   const deployed = JSON.parse(readFileSync(join(configs, manifest.deployed.config), 'utf8'));
   const native = manifest.branches.filter((b) => b.role === 'native' && b.migrates !== false).map((b) => b.name);
   const lists = workLists({ deployed, candidate, native });

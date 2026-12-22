@@ -97,16 +97,17 @@ function outerFailure(label, probes, event) {
 function delivery(label, probes, { event, role }, kind) {
   const nativeEvent = event.split(':', 1)[0], result = probes.delivery;
   if (role === 'observer') return { finding: observed(label, result, kind), contextLimit: null };
-  // A UserPromptSubmit guard replies through the same context channel the notice measured.
-  if (role === 'notice' || (role === 'guard' && nativeEvent === 'UserPromptSubmit')) {
-    const context = ['SessionStart', 'UserPromptSubmit'].includes(nativeEvent) ? fromChecks(label, 'delivery', result, [`context ${nativeEvent}`])
+  // A UserPromptSubmit guard replies through the same context channel the notice measured; the PreToolUse guard's own
+  // allow carries the context measured there.
+  const decided = { UserPromptSubmit: ['prompt blocked'], PreToolUse: ['tool allowed', 'tool denied'] }[nativeEvent];
+  if (role === 'notice' || (role === 'guard' && decided)) {
+    const context = ['SessionStart', 'UserPromptSubmit', 'PreToolUse'].includes(nativeEvent) ? fromChecks(label, 'delivery', result, [`context ${nativeEvent}`])
       : unknown(`${label}: the delivery probe measures no ${nativeEvent} context`);
     const found = result && !('error' in result) ? result.findings[`${nativeEvent}Context`] : undefined;
     const contextLimit = context.status === 'passed' && found?.outcome === 'intact' ? found.size : null;
     if (role === 'notice') return { finding: context, contextLimit };
-    return { finding: combine([context, fromChecks(label, 'delivery', result, ['prompt blocked'])]), contextLimit };
+    return { finding: combine([context, fromChecks(label, 'delivery', result, /** @type {string[]} */ (decided))]), contextLimit };
   }
-  if (role === 'guard' && nativeEvent === 'PreToolUse') return { finding: fromChecks(label, 'delivery', result, ['tool allowed', 'tool denied']), contextLimit: null };
   if (role === 'guard' && ['Stop', 'SubagentStop'].includes(nativeEvent)) return { finding: fromChecks(label, 'stop-retry', probes['stop-retry'], [`retry ${nativeEvent}`]), contextLimit: null };
   return { finding: unknown(`${label}: no live probe exercises a ${role} on ${event}`), contextLimit: null };
 }

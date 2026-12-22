@@ -352,27 +352,35 @@ function entryName(expectedEntry, routeKey) {
 const same = (left, right) => JSON.stringify([...left].sort()) === JSON.stringify([...right].sort());
 
 export function mapSelection({ manifest, baselineRun, candidateRun, event }) {
-  const set = readJson(manifest), route = (set.manifests ?? [set]).find((item) => item.event === event);
-  requireThat(route, `${manifest}: no ${event} manifest`);
-  const harness = route.harness ?? 'claude-code';
+  const set = readJson(manifest), routes = (set.manifests ?? [set]).filter((item) => item.event === event);
+  requireThat(routes.length > 0, `${manifest}: no ${event} manifest`);
+  const harness = routes[0].harness ?? 'claude-code';
   const native = routeOf(event, harness);
   // A declared addition runs inside the candidate relay's own entry, so it adds no settings entry.
-  const candidateOnly = candidateAddition(route);
+  const [candidateOnly, ...others] = new Set(routes.map((route) => candidateAddition(route)));
+  requireThat(others.length === 0, `${manifest}: the ${event} manifests declare different candidate-only invocations`);
   const entries = (run) => (readJson(join(run, 'expected-entries.json'))[native.event] ?? []).map((item) => ({
     name: entryName(item, event), timeout: item.timeout ?? null, matcher: item.matcher ?? null, command: item.command }));
   const baselineAll = entries(baselineRun), candidateAll = entries(candidateRun);
-  const mapping = {};
-  for (const branch of route.branches) {
-    const name = branch.role === 'deployed-relay' ? 'relay' : branch.settingsEntry ?? branch.name.split('.')[0];
-    (mapping[name] ??= []).push(branch.name);
-  }
-  const retained = route.branches.filter((branch) => branch.role === 'native' && branch.migrates === false).map((branch) => branch.settingsEntry ?? branch.name.split('.')[0]);
-  const branchNames = new Set(route.branches.map((branch) => branch.name));
-  const missingReplacements = (route.replacementMap ?? []).map((item) => item.baseline)
-    .filter((name) => typeof name === 'string' && !name.includes(':') && !branchNames.has(name));
+  const accountOf = (route) => {
+    const mapping = {};
+    for (const branch of route.branches) {
+      const name = branch.role === 'deployed-relay' ? 'relay' : branch.settingsEntry ?? branch.name.split('.')[0];
+      (mapping[name] ??= []).push(branch.name);
+    }
+    const retained = route.branches.filter((branch) => branch.role === 'native' && branch.migrates === false).map((branch) => branch.settingsEntry ?? branch.name.split('.')[0]);
+    const branchNames = new Set(route.branches.map((branch) => branch.name));
+    const missingReplacements = (route.replacementMap ?? []).map((item) => item.baseline)
+      .filter((name) => typeof name === 'string' && !name.includes(':') && !branchNames.has(name));
+    return { mapping, retained, missingReplacements };
+  };
   const unique = (list) => new Set(list.map((entry) => entry.command)).size === list.length;
-  // Every matcher case the binding has: each must select exactly the entries the timed branches account for.
+  // Every matcher case the binding has: each must select exactly the entries accounted for by the branches of the
+  // manifest that times it, the one naming the case or else the one naming none.
   const cases = bindingCases(native, [...baselineAll, ...candidateAll], harness).map((item) => {
+    const route = routes.find((entry) => entry.case === item.name) ?? routes.find((entry) => entry.case === undefined);
+    requireThat(route, `${manifest}: no ${event} manifest times case ${item.name}`);
+    const { mapping, retained, missingReplacements } = accountOf(route);
     const baseline = baselineAll.filter((entry) => entrySelects(entry, item)), candidate = candidateAll.filter((entry) => entrySelects(entry, item));
     const baselineGood = same(baseline.map((entry) => entry.name), Object.keys(mapping)) && missingReplacements.length === 0 && unique(baseline);
     const retainedGood = retained.every((name) => {

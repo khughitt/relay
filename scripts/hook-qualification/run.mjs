@@ -4,7 +4,7 @@
 //
 //   node run.mjs --prepare --output DIR
 //       write the qualification fixture programs once and print their digests
-//   node run.mjs --candidate DIR --baseline-manifest FILE --workload FILE --output DIR (--pilot|--measure) [--route HARNESS:EVENT]...
+//   node run.mjs --candidate DIR --baseline-manifest FILE --workload FILE --output DIR (--pilot|--measure) [--route HARNESS:EVENT[@CASE]]...
 //       run every condition of the frozen table for each selected route of a host's manifest set
 //
 // --pilot runs one case of every condition, to validate cleanup and results before a measurement;
@@ -16,16 +16,18 @@
 // per platform). --route selects routes, never their workload.
 import { spawnSync, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { cpus } from 'node:os';
+import { cpus, tmpdir } from 'node:os';
 import { isEntry } from './entry.mjs';
 import { statistics } from './statistics.mjs';
-import { validateManifest, checkAddition, checkNotices, checkRetainedWork, runBaseline, workLists } from './baseline.mjs';
-import { judge } from './judge.mjs';
+import { validateManifest, checkAddition, checkNotices, checkRetainedWork, presentsInDispatch, runBaseline, workLists } from './baseline.mjs';
+import { failureDiagnostic, judge } from './judge.mjs';
 import { packageFiles } from './deployment.mjs';
-import { CANDIDATE_HOOK_PATH, renderCandidate, selectPrograms } from './candidate-config.mjs';
+import { CANDIDATE_HOOK_PATH, renderTemplate, selectPrograms } from './candidate-config.mjs';
+import { routeOf } from './hook-settings.mjs';
+import { openNoticeService } from './notice-service.mjs';
 import { ADDRESSED_MARKER, digestOf, fixturePrograms, programText } from './fixture-programs.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -188,13 +190,19 @@ function manifestsOf(file) {
     if (!Array.isArray(m.inventory?.relayedEvents)) refuse(`${m.harness} ${m.event}: the manifest needs inventory.relayedEvents from the deployed settings`);
     if (typeof m.fixture !== 'string' || typeof m.candidate.config !== 'string' || m.payload === null || typeof m.payload !== 'object') refuse(`${m.harness} ${m.event}: the manifest needs fixture, candidate.config and payload`);
     if (m.baselineKind === 'deployed-relay-plus-native' && typeof m.deployed.config !== 'string') refuse(`${m.harness} ${m.event}: a deployed baseline needs deployed.config`);
+    if (m.case !== undefined) {
+      const { field } = routeOf(m.event, m.harness);
+      if (field === null || m.payload[field] !== m.case) refuse(`${routeKey(m)}: the payload is not of the manifest's matcher case`);
+    }
   }
+  const keys = manifests.map(routeKey), repeated = keys.find((key, index) => keys.indexOf(key) !== index);
+  if (repeated !== undefined) refuse(`the manifest set names ${repeated} twice`);
   return manifests;
 }
+/** One route, or one matcher case of a route whose other cases another manifest times. @param {any} m */
+const routeKey = (m) => `${m.harness}:${m.event}${m.case === undefined ? '' : `@${m.case}`}`;
 /** @param {any} m */
-const routeKey = (m) => `${m.harness}:${m.event}`;
-/** @param {any} m */
-const routeDir = (m) => `${m.harness}-${m.event.replace(/[^A-Za-z0-9_-]/g, '_')}`;
+const routeDir = (m) => routeKey(m).replace(':', '-').replace(/[^A-Za-z0-9_-]/g, '_');
 
 /**
  * The deployed package, checked file by file against its frozen `sha256  path` list (package.json,
@@ -237,7 +245,7 @@ async function runRoute(options) {
   const candidateTemplate = join(fixtureConfig, manifest.candidate.config);
   if (sha(candidateTemplate) !== manifest.candidate.configSha256) refuse(`${options.one}: the candidate config changed since the manifest was frozen`);
   const relayed = manifest.baselineKind === 'deployed-relay-plus-native';
-  const deployedConfig = relayed ? join(fixtureConfig, manifest.deployed.config) : null;
+  const deployedTemplate = relayed ? join(fixtureConfig, manifest.deployed.config) : null;
   const deployedDigest = relayed ? deployedDigestOf(manifest, setDir) : null;
   const work = join(out, routeDir(manifest), `${runtime}${pilot ? '-pilot' : ''}`);
   rmSync(work, { recursive: true, force: true });
@@ -245,7 +253,12 @@ async function runRoute(options) {
   for (const dir of [home, notes, workBin]) mkdirSync(dir, { recursive: true });
   mkdirSync(workConfig, { recursive: true, mode: 0o700 });
   let counter = 0;
-  const stateDir = (/** @type {string} */ name) => { const dir = join(work, 'state', name); mkdirSync(dir, { recursive: true, mode: 0o700 }); return dir; };
+  // Where dispatch presents a notice itself, every timed candidate call gets a real service in its state directory
+  // and one fresh notice. A socket path is short by rule, so these routes name their state through a short link.
+  const presents = presentsInDispatch(manifest), states = join(work, 'state');
+  const alias = presents ? mkdtempSync(join(tmpdir(), 'rq-')) : null, stateRoot = alias === null ? states : join(alias, 's');
+  if (alias !== null) { mkdirSync(states, { recursive: true, mode: 0o700 }); symlinkSync(states, stateRoot); process.once('exit', () => rmSync(alias, { recursive: true, force: true })); }
+  const stateDir = (/** @type {string} */ name) => { const dir = join(stateRoot, name); mkdirSync(dir, { recursive: true, mode: 0o700 }); return dir; };
   const env = (/** @type {string} */ state) => { const n = ++counter; return { PATH: `${workBin}:${fixtureBin}:/usr/bin:/bin`, HOME: home, RELAY_STATE_DIR: state,
     XDG_CONFIG_HOME: join(home, '.config'), XDG_STATE_HOME: join(home, '.local/state'), RELAY_PILOT_PPID_FILE: join(notes, `${n}.ppid`), RELAY_QUAL_GRANDCHILD_FILE: join(notes, `${n}.grandchild`) }; };
   // The branches that run the candidate relay. They alone are launched without the fixture on PATH:
@@ -253,7 +266,10 @@ async function runRoute(options) {
   const candidateBranches = ['candidate-relay', 'candidate-empty', 'candidate-speculative', 'candidate-start-probe', 'speculative-start-probe'];
   const withCandidate = (/** @type {NodeJS.ProcessEnv} */ e) => ({ env: e, branchEnv: Object.fromEntries(candidateBranches.map((name) => [name, { ...e, PATH: CANDIDATE_HOOK_PATH }])) });
   const lines = (/** @type {string} */ file) => existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean) : [];
-  const vars = { '@NODE@': node, '@FIXTURE@': fixture, '@DEPLOYED@': relayed ? manifest.deployed.relayEntry : '', '@CONFIG@': fixtureConfig, '@CANDIDATE@': candidate };
+  // A deployed relay that reads schema 3 finds its programs through its config's search path, so it runs a copy
+  // rendered for this host, as the candidate does; one that reads schema 2 finds them on the fixture's PATH.
+  const deployedSearches = deployedTemplate !== null && JSON.parse(readFileSync(deployedTemplate, 'utf8')).schema === 3;
+  const vars = { '@NODE@': node, '@FIXTURE@': fixture, '@DEPLOYED@': relayed ? manifest.deployed.relayEntry : '', '@CONFIG@': deployedSearches ? workConfig : fixtureConfig, '@CANDIDATE@': candidate };
   const substitute = (/** @type {string} */ value) => Object.entries(vars).reduce((s, [k, v]) => s.replaceAll(k, v), value);
   const baselineBranches = manifest.branches.map((/** @type {any} */ b) => ({ ...b, argv: b.argv.map(substitute) }));
   const hook = (/** @type {string} */ entry, /** @type {string} */ config, /** @type {number} */ outer, /** @type {string} */ preload = '') =>
@@ -279,22 +295,29 @@ async function runRoute(options) {
   const baselineEvent = { ...manifest, branches: baselineBranches };
   // Work each side runs, from the configurations themselves, and the fixture body each invocation runs.
   const configOf = (/** @type {string} */ file) => JSON.parse(readFileSync(file, 'utf8'));
-  const { loadSubscribers } = await import(pathToFileURL(join(candidate, 'src/index.js')).href);
-  const { resolveExecutable } = await import(pathToFileURL(join(candidate, 'src/executable.js')).href);
-  /** This host's copy of a frozen candidate config, which the candidate's own loader must accept. @param {string} template */
-  const measured = async (template) => {
-    const file = join(workConfig, `measured-${basename(template)}`);
-    writeFileSync(file, renderCandidate(readFileSync(template, 'utf8'), { work, fixture }), { mode: 0o600 });
-    await loadSubscribers({ subscribersPath: file });
+  /** One relay's own subscriber loader and program resolver. @param {string} root */
+  const readerOf = async (root) => {
+    const [{ loadSubscribers }, { resolveExecutable }] = await Promise.all(['src/index.js', 'src/executable.js'].map((file) => import(pathToFileURL(join(root, file)).href)));
+    return { loadSubscribers, resolveExecutable };
+  };
+  const candidateReader = await readerOf(candidate);
+  /** This host's copy of a frozen template, which the relay that runs it must accept. @param {string} template @param {string} name @param {{loadSubscribers: Function}} reader */
+  const measured = async (template, name = `measured-${basename(template)}`, reader = candidateReader) => {
+    const file = join(workConfig, name);
+    writeFileSync(file, renderTemplate(readFileSync(template, 'utf8'), { work, fixture }), { mode: 0o600 });
+    // Relays through 0.14.0 also ask their caller for the directory; later ones find it from the file.
+    await reader.loadSubscribers({ subscribersPath: file, configDir: workConfig });
     return file;
   };
   const candidateConfig = await measured(candidateTemplate);
   const emptyCandidate = await measured(join(fixtureConfig, manifest.noSubscriber?.candidate ?? 'candidate-empty.json'));
   const speculative = manifest.noSubscriber?.speculative ? await measured(join(fixtureConfig, manifest.noSubscriber.speculative)) : null;
+  const deployedReader = deployedSearches ? await readerOf(dirname(dirname(manifest.deployed.relayEntry))) : null;
+  // The baseline branch names this copy through @CONFIG@, so it keeps the template's name.
+  const deployedConfig = deployedTemplate !== null && deployedReader !== null ? await measured(deployedTemplate, manifest.deployed.config, deployedReader) : deployedTemplate;
+  const emptyDeployedTemplate = relayed ? join(fixtureConfig, manifest.noSubscriber?.deployed ?? 'deployed-empty.json') : null;
+  const emptyDeployed = emptyDeployedTemplate !== null && deployedReader !== null ? await measured(emptyDeployedTemplate, undefined, deployedReader) : emptyDeployedTemplate;
   const deployedSubscribers = deployedConfig ? configOf(deployedConfig) : null, candidateSubscribers = configOf(candidateConfig);
-  // The runner binds only the candidate's resolver: a deployed schema-3 file could select another
-  // program than the fixture's while the fixture's work is credited, so it is refused, not measured.
-  if (deployedSubscribers?.schema === 3) refuse(`${options.one}: the deployed subscriber config of schema 3 selects programs through a resolver this runner does not bind`);
   const migrating = baselineBranches.filter((/** @type {any} */ b) => b.role === 'native' && b.migrates !== false);
   const lists = workLists({ deployed: deployedSubscribers, candidate: candidateSubscribers, native: migrating.map((/** @type {any} */ b) => b.name) });
   const addition = checkAddition(manifest, { candidate: candidateSubscribers, deployed: deployedSubscribers ? [deployedSubscribers] : [] });
@@ -321,29 +344,37 @@ async function runRoute(options) {
   const hangConfig = derived('timeout.json', { argv: ['relay-fixture-hang'], timeoutMs: q.timeoutMs });
   writeFileSync(join(workBin, 'relay-fixture-hang'), programText(fixturePrograms(q.contextChars)['relay-fixture-hang']), { mode: 0o755 });
   // Before anything is measured, every candidate config selects the prepared programs or the run stops.
-  const select = (/** @type {string} */ file, /** @type {string[]} */ missing = []) => selectPrograms(configOf(file), { resolveExecutable, programs, fixtureBin, workBin, missing });
+  const select = (/** @type {string} */ file, /** @type {string[]} */ missing = []) => selectPrograms(configOf(file), { resolveExecutable: candidateReader.resolveExecutable, programs, fixtureBin, workBin, missing });
   const selected = await select(candidateConfig);
   for (const file of [emptyCandidate, hangConfig, ...(speculative ? [speculative] : [])]) await select(file);
   await select(missingConfig, [target.name]);
+  const deployedSelected = deployedReader === null ? null
+    : await selectPrograms(deployedSubscribers, { resolveExecutable: deployedReader.resolveExecutable, programs, fixtureBin, workBin, side: 'deployed' });
   const fixtures = {
-    baseline: Object.fromEntries([...(deployedSubscribers?.subscribers ?? []).map((/** @type {any} */ s) => [`deployed-relay:${s.name}`, programOf(s.argv[0])]),
+    baseline: Object.fromEntries([...(deployedSubscribers?.subscribers ?? []).map((/** @type {any} */ s) => [`deployed-relay:${s.name}`, deployedSelected === null ? programOf(s.argv[0]) : deployedSelected[s.name].work]),
       ...migrating.map((/** @type {any} */ b) => [b.name, b.fixture ? programOf(b.fixture) : null])]),
-    candidate: Object.fromEntries(Object.entries(selected).map(([name, program]) => [`candidate:${name}`, program.work])),
+    // An addition dispatch presents itself runs no program, so it has no fixture work.
+    candidate: Object.fromEntries(Object.entries(selected).filter(([name]) => !(presents && name === addition)).map(([name, program]) => [`candidate:${name}`, program.work])),
   };
-  const expected = { baseline: lists.baseline.length, candidate: lists.candidate.length };
-  // With a declared addition, each timed sample also counts the addressed stand-in's own notes:
-  // one per healthy candidate occurrence, none on the baseline.
+  const expected = { baseline: lists.baseline.length, candidate: lists.candidate.length - (presents ? 1 : 0) };
+  // With a declared addition that runs as a command, each timed sample also counts the addressed
+  // stand-in's own notes: one per healthy candidate occurrence, none on the baseline.
   const additionNotes = { baseline: 0, candidate: 1 };
   // A native payload of the declared size for this event, built once for the runner and decoder replay.
   const { cwd, input: payload } = buildTimedInput(manifest, { fixture, payloadBytes: q.payloadBytes });
-  /** @param {any} m @param {string} state @param {'baseline'|'candidate'} side */
-  const sample = async (m, state, side) => {
+  /** The notice service of one state directory, or null on a route that presents none. @param {string} state */
+  const serviceIn = async (state) => presents ? openNoticeService({ relay: candidate, stateDir: state, harness, sessionId: manifest.payload.session_id }) : null;
+  /** One timed call. On a route that presents notices it records how many of the notices waiting for it, `waiting`, its
+   * reply carries: `presented` must be `waiting.length` on a call alone, and is left to its batch when others share them.
+   * @param {any} m @param {string} state @param {'baseline'|'candidate'} side @param {{waiting?: string[], shared?: boolean}} [notices] */
+  const sample = async (m, state, side, { waiting = [], shared = false } = {}) => {
     const e = env(state), r = await runBaseline(m, { event, input: payload, ...withCandidate(e), cwd, capture: true });
     const seen = lines(e.RELAY_PILOT_PPID_FILE), relay = r.branches.find((b) => b.name === 'candidate-relay');
-    const addressed = addition === null ? null : seen.filter((line) => line.startsWith(`${ADDRESSED_MARKER} `)).length;
+    const addressed = addition === null || presents ? null : seen.filter((line) => line.startsWith(`${ADDRESSED_MARKER} `)).length;
+    const presented = presents && side === 'candidate' ? waiting.filter((id) => r.branches.some((b) => b.stdout?.includes(id))).length : null;
     return { elapsedMs: r.elapsedMs, ok: r.statuses.every((s) => s === 'exited 0') && r.survivors.length === 0 && seen.length === expected[side]
-      && (addressed === null || addressed === additionNotes[side]),
-      statuses: r.statuses, survivors: r.survivors, invocations: seen.length, ...(addressed === null ? {} : { addressedInvocations: addressed }),
+      && (addressed === null || addressed === additionNotes[side]) && (presented === null || shared || presented === waiting.length),
+      statuses: r.statuses, survivors: r.survivors, invocations: seen.length, ...(addressed === null ? {} : { addressedInvocations: addressed }), ...(presented === null ? {} : { presented }),
       stderr: side === 'candidate' ? relay?.stderr ?? '' : '', stateDir: state,
       branches: r.branches.map(({ name, startedMs, elapsedMs }) => ({ name, startedMs, elapsedMs })) };
   };
@@ -374,17 +405,24 @@ async function runRoute(options) {
   // Warm serial: one runtime directory per side, interleaved samples after excluded warmups.
   const warmBase = stateDir('warm-baseline'), warmCand = stateDir('warm-candidate');
   conditions.warm = { baseline: [], candidate: [] };
-  for (let i = 0; i < counts.warmups + counts.warm; i++) {
-    const b = await sample(baselineEvent, warmBase, 'baseline'), c = await sample(candidateEvent, warmCand, 'candidate');
-    if (i >= counts.warmups) { conditions.warm.baseline.push(b); conditions.warm.candidate.push(c); }
-  }
+  const warmService = await serviceIn(warmCand);
+  /** One fresh notice for the next candidate call, submitted outside its time. @param {Awaited<ReturnType<typeof serviceIn>>} service */
+  const fresh = async (service) => ({ waiting: service === null ? [] : [await service.submit()] });
+  try {
+    for (let i = 0; i < counts.warmups + counts.warm; i++) {
+      const b = await sample(baselineEvent, warmBase, 'baseline'), c = await sample(candidateEvent, warmCand, 'candidate', await fresh(warmService));
+      if (i >= counts.warmups) { conditions.warm.baseline.push(b); conditions.warm.candidate.push(c); }
+    }
+  } finally { await warmService?.close(); }
   loadLog.warm = load();
 
   // Fresh-process cold: every sample a new process and its own runtime directory.
   conditions.cold = { baseline: [], candidate: [] };
   for (let i = 0; i < counts.cold; i++) {
     conditions.cold.baseline.push(await sample(baselineEvent, stateDir(`cold-baseline-${i}`), 'baseline'));
-    conditions.cold.candidate.push(await sample(candidateEvent, stateDir(`cold-candidate-${i}`), 'candidate'));
+    const state = stateDir(`cold-candidate-${i}`), service = await serviceIn(state);
+    try { conditions.cold.candidate.push(await sample(candidateEvent, state, 'candidate', await fresh(service))); }
+    finally { await service?.close(); }
   }
   loadLog.cold = load();
 
@@ -429,16 +467,20 @@ async function runRoute(options) {
   // Concurrent: batches of calls at once per side, sharing that side's registry.
   const batchSize = q.conditions.concurrent.batchSize, concBase = stateDir('concurrent-baseline'), concCand = stateDir('concurrent-candidate');
   conditions.concurrent = { baseline: [], candidate: [], lostOccurrences: 0 };
-  for (let i = 0; i < counts.batches; i++) {
-    conditions.concurrent.baseline.push(...await Promise.all(Array.from({ length: batchSize }, () => sample(baselineEvent, concBase, 'baseline'))));
-    const batch = await Promise.all(Array.from({ length: batchSize }, () => sample(candidateEvent, concCand, 'candidate')));
-    conditions.concurrent.lostOccurrences += batch.reduce((n, s) => n + Math.max(0, expected.candidate - s.invocations), 0);
-    conditions.concurrent.candidate.push(...batch);
-  }
+  const concService = await serviceIn(concCand);
+  try {
+    for (let i = 0; i < counts.batches; i++) {
+      conditions.concurrent.baseline.push(...await Promise.all(Array.from({ length: batchSize }, () => sample(baselineEvent, concBase, 'baseline'))));
+      // One notice for the whole batch, as parallel tool calls of one session find it: one call presents it.
+      const notices = { ...await fresh(concService), shared: true };
+      const batch = await Promise.all(Array.from({ length: batchSize }, () => sample(candidateEvent, concCand, 'candidate', notices)));
+      conditions.concurrent.lostOccurrences += batch.reduce((n, s) => n + Math.max(0, expected.candidate - s.invocations), 0);
+      conditions.concurrent.candidate.push(...batch);
+    }
+  } finally { await concService?.close(); }
   loadLog.concurrent = load();
 
   // No-subscriber relay paths and the direct native reader: required diagnostics, never gated.
-  const emptyDeployed = relayed ? join(fixtureConfig, manifest.noSubscriber?.deployed ?? 'deployed-empty.json') : null;
   const none = /** @type {any} */ ({ candidate: [], native: [], failures: [], starts: {} });
   if (relayed) none.deployed = [];
   if (speculative) none.speculative = [];
@@ -470,12 +512,14 @@ async function runRoute(options) {
   loadLog.end = load();
 
   const result = {
-    schema: 1, mode: pilot ? 'pilot' : 'measure', route: { harness, event, outerMs }, host: execFileSync('uname', ['-n'], { encoding: 'utf8' }).trim(), runtime, node, timeoutMs: q.timeoutMs,
+    schema: 1, mode: pilot ? 'pilot' : 'measure', route: { harness, event, ...(manifest.case === undefined ? {} : { case: manifest.case }), outerMs }, host: execFileSync('uname', ['-n'], { encoding: 'utf8' }).trim(), runtime, node, timeoutMs: q.timeoutMs,
     cpus: cpus().length, load: loadLog, harnessAncestor,
     candidate: { path: candidate, commit: git(candidate, ['rev-parse', 'HEAD']), dirty: git(candidate, ['status', '--porcelain', '--untracked-files=no']).length > 0,
       entry: join(candidate, 'bin/relay.js'), configSha256: manifest.candidate.configSha256, measuredConfigSha256: sha(candidateConfig), selected },
     manifest, manifestSetSha256: sha(setFile), workloadSha256: sha(workloadFile), deployedDigest, workLists: lists, fixtures,
-    ...(addition === null ? {} : { addition: { invocation: manifest.candidateOnly, subscriber: addition, program: selected[addition].path, sha256: selected[addition].sha256, work: selected[addition].work } }),
+    ...(deployedSelected === null ? {} : { deployedConfig: { measuredConfigSha256: sha(/** @type {string} */ (deployedConfig)), selected: deployedSelected } }),
+    ...(presents ? { addition: { invocation: manifest.candidateOnly, subscriber: addition, inDispatch: true } } : {}),
+    ...(addition === null || presents ? {} : { addition: { invocation: manifest.candidateOnly, subscriber: addition, program: selected[addition].path, sha256: selected[addition].sha256, work: selected[addition].work } }),
     ...(notices.length === 0 ? {} : { notices: notices.map((name) => ({ invocation: `candidate:${name}`, subscriber: name, program: selected[name].path, sha256: selected[name].sha256, work: selected[name].work })) }),
     derivedConfigs: { missing: sha(missingConfig), timeout: sha(hangConfig) }, payloadBytes: Buffer.byteLength(payload), conditions,
     label: 'synthetic transport evidence: fixture bodies stand in for policy commands, whose own cost is replayed before each policy cutover',
@@ -490,11 +534,13 @@ async function runRoute(options) {
 function pilotProblems(result) {
   const k = result.conditions, problems = [];
   const each = (/** @type {string} */ name, /** @type {any[]} */ list) => { for (const s of list) if (!s.ok || s.survivors?.length) problems.push(`${name}: ${JSON.stringify(s).slice(0, 400)}`); };
-  for (const name of ['warm', 'cold', 'concurrent']) { each(`${name} baseline`, k[name].baseline); each(`${name} candidate`, k[name].candidate); for (const s of k[name].candidate) if (s.stderr) problems.push(`${name} candidate diagnostic: ${s.stderr.slice(0, 300)}`); }
+  for (const name of ['warm', 'cold', 'concurrent']) { each(`${name} baseline`, k[name].baseline); each(`${name} candidate`, k[name].candidate); for (const s of k[name].candidate) if (failureDiagnostic(name, s)) problems.push(`${name} candidate diagnostic: ${s.stderr.slice(0, 300)}`); }
   each('missing first command', k.missing); each('timeout with grandchild', k.timeout);
   for (const s of k.missing) if (s.observed !== s.expected || s.fallback) problems.push(`missing first command: expected ${s.expected}, observed ${s.observed}${s.fallback ? ', with fallback' : ''}`);
   for (const s of k.timeout) if (s.cleanup !== 'complete') problems.push('timeout with grandchild: cleanup incomplete');
   for (const s of k.timeout) if ('expected' in s && s.observed !== s.expected) problems.push(`timeout with grandchild: expected ${s.expected}, observed ${s.observed}`);
+  const shared = k.concurrent.candidate.reduce((/** @type {number} */ n, /** @type {any} */ s) => n + (s.presented ?? 0), 0);
+  if (result.addition?.inDispatch && shared !== 1) problems.push(`concurrent: ${shared} calls presented the batch's one notice`);
   if (k.concurrent.lostOccurrences) problems.push(`concurrent: ${k.concurrent.lostOccurrences} lost occurrence(s)`);
   for (const s of k.supervisorAlone) if (s.cleanup !== 'complete') problems.push('supervisor-alone cleanup incomplete');
   if (k.noSubscriber.failures.length) problems.push(`no-subscriber: ${JSON.stringify(k.noSubscriber.failures).slice(0, 400)}`);
@@ -507,7 +553,7 @@ function pilotProblems(result) {
 function table(result) {
   const k = result.conditions;
   const show = (/** @type {string} */ name, /** @type {number[]} */ v) => v.length ? `  ${name.padEnd(30)} ${Object.entries(statistics(v)).map(([key, x]) => `${key} ${typeof x === 'number' ? x.toFixed(1) : x}`).join('  ')}` : `  ${name}: no samples`;
-  return [`${result.route.harness} ${result.route.event} (outer ${result.route.outerMs} ms) on ${result.host}, ${result.runtime}, ${result.mode}; candidate ${result.candidate.commit}${result.candidate.dirty ? ' (dirty)' : ''}; baseline ${result.manifest.baselineKind}`,
+  return [`${result.route.harness} ${result.route.event}${result.route.case ? ` ${result.route.case}` : ''} (outer ${result.route.outerMs} ms) on ${result.host}, ${result.runtime}, ${result.mode}; candidate ${result.candidate.commit}${result.candidate.dirty ? ' (dirty)' : ''}; baseline ${result.manifest.baselineKind}`,
     show('supervisor-alone combined', k.supervisorAlone.map((/** @type {any} */ s) => s.combinedMs)),
     ...['warm', 'cold', 'concurrent'].flatMap((name) => [show(`${name} baseline`, k[name].baseline.map((/** @type {any} */ s) => s.elapsedMs)), show(`${name} candidate`, k[name].candidate.map((/** @type {any} */ s) => s.elapsedMs))]),
     show('missing first command', k.missing.map((/** @type {any} */ s) => s.elapsedMs)), show('timeout with grandchild', k.timeout.map((/** @type {any} */ s) => s.elapsedMs)),
