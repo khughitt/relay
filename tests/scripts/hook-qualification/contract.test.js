@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readStore, recordCutovers, storePath, updateStore } from '../../../src/qualification/index.js';
 import { bindingsFor } from '../../../src/install/hooks.js';
@@ -992,6 +992,23 @@ test('run hands the probe --selection-input and --expect-binary-sha256 beside th
   assert.equal(verdict(), before, 'a changed saved copy leaves the wiring verdict');
   rmSync(saved);
   assert.equal(verdict(), before, 'a removed saved copy leaves the wiring verdict');
+});
+
+test('run resolves the relative paths it is given before the probe starts in its own run directory', async (t) => {
+  // Break caught: the runbook's relative --manifest-set looked up inside the run directory, which used up a granted live attempt.
+  const { dir, env, argv, network, binary, live, saved } = agyRunFixture(t);
+  const here = (file) => relative(process.cwd(), file), workload = writeJson(join(dir, 'workload.json'), {});
+  let words = [];
+  const attempt = async (host, run) => {
+    words = host.command({ ...run, runDir: join(dir, 'run') });
+    return { launched: true, attempt: 'fixture', outcome: 'failed-to-run', reason: 'fixture' };
+  };
+  const given = argv({ 'selection-input': here(saved), settings: `agy=${here(live)}`, 'manifest-set': here(TEMPLATES), 'harness-bin': here(binary), workload: here(workload) });
+  await main([...given, '--manifest-set', `${here(TEMPLATES)}=${here(saved)}`], { env, network, versionOf: fakeVersion, attempt });
+  const after = (flag) => words.flatMap((word, index) => (word === flag ? [words[index + 1]] : []));
+  assert.deepEqual([after('--selection-input'), after('--settings'), after('--manifest-set'), after('--workload')],
+    [[saved], [`agy=${live}`], [TEMPLATES, `${TEMPLATES}=${saved}`], [workload]]);
+  assert.deepEqual(after('--harness-bin'), [realpathSync(binary)]);
 });
 
 test('an agy drift alarm names the live file, is listed by alarms, and recovered clears it once the live file no longer wires the route, never running PATH\'s agy', async (t) => {
