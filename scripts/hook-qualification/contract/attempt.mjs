@@ -12,11 +12,12 @@ import { countedAttempts, eligibility, finishAttempt, MAX_ATTEMPTS, reserveAttem
 import { endSurvivors, pruneRuns, runDirOf, runsRoot, supervise } from './supervisor.mjs';
 
 /**
- * Everything a pass or run takes from its host, injected so tests run without a harness.
+ * Everything a pass or run takes from its host, injected so tests run without a harness. `settingsFiles` gives the
+ * files a harness's wiring is judged over (alarms.mjs wiringFiles): agy's are only those declared agy=FILE.
  * @typedef {{env: NodeJS.ProcessEnv, now: () => Date, pid: number, processOps: import('./attempts.mjs').ProcessView,
  *   command: (run: {harness: string, mode: string, version: string, binary: string, runDir: string}) => string[],
  *   childEnv: (runDir: string) => Record<string, string>, deadlineMs: number, proc: string,
- *   notify: (notice: import('./alarms.mjs').Notice) => boolean, settingsFiles: (store: import("../../../src/types.js").ContractStore) => string[],
+ *   notify: (notice: import('./alarms.mjs').Notice) => boolean, settingsFiles: (store: import("../../../src/types.js").ContractStore, harness: string) => string[],
  *   readSettings: (file: string) => string, committed: (harness: string) => any, platform: string, log: (line: string) => void,
  *   hostname: string, outsideHome: (file: string) => boolean, promoteTo: Record<string, string>}} Host
  */
@@ -34,7 +35,7 @@ export async function raiseAlarms(host, { harness, version, mode, preflight, att
   await updateStore(file, harness, (store) => {
     if (block && attempt) {
       for (const alarm of driftAlarms({ harness, block, attempt, now })) {
-        const wiring = wiringOf(harness, /** @type {string} */ (alarm.event), host.settingsFiles(store), host.readSettings);
+        const wiring = wiringOf(harness, /** @type {string} */ (alarm.event), host.settingsFiles(store, harness), host.readSettings);
         alarm.files = wiring.filter((entry) => entry.wired !== false).map((entry) => entry.file);
         alarm.text = driftText(alarm, wiring, store.cutovers);
         if (upsertAlarm(store, alarm)) fresh.push(alarm);

@@ -343,6 +343,105 @@ test('a route refuses when its hooks would resolve no session or another one', a
   assert.throws(() => assertHarnessAncestor(7, 41), /hooks would resolve session 7, not this route's fake harness process 41/);
 });
 
+// agy (plan Task 9): on agy Stop the failure conditions replace the guard, chosen by role, and
+// expect relay's fail-open reply; every other route keeps replacing its first subscriber.
+const runApi = await import('../../../scripts/hook-qualification/run.mjs');
+const { adapterFor } = await import('../../../src/adapters/index.js');
+const roleOf = (name, role) => ({ name, role, ...(role === 'observer' ? { registry: 'snapshot' } : {}), argv: [`relay-fixture-${role}`], timeoutMs: 1000 });
+
+test('on agy Stop the failure target is the one guard wherever it sits, and a Stop with no guard or two is refused', () => {
+  const { failureTarget } = runApi;
+  const observer = roleOf('familiar', 'observer'), guard = roleOf('claim-guard', 'guard');
+  assert.equal(failureTarget({ harness: 'agy', event: 'Stop', subscribers: [observer, guard] }), 1, 'the observer first and the guard second: the guard');
+  assert.equal(failureTarget({ harness: 'agy', event: 'Stop', subscribers: [guard, observer] }), 0);
+  for (const [name, subscribers, pattern] of [
+    ['no guard', [observer], /agy Stop: the failure conditions replace the one subscriber with role guard; the candidate config has none/],
+    ['no subscriber', [], /agy Stop: .*has none/],
+    ['two guards', [observer, guard, roleOf('second', 'guard')], /agy Stop: .*has 2 \(claim-guard, second\)/],
+  ]) assert.throws(() => failureTarget({ harness: 'agy', event: 'Stop', subscribers }), { code: 'QUALIFICATION_INPUT', message: pattern }, name);
+  // agy SessionStart, Claude Code and Codex keep the first subscriber, guard or not.
+  assert.equal(failureTarget({ harness: 'agy', event: 'SessionStart', subscribers: [observer, roleOf('lore', 'notice'), roleOf('mindful', 'notice')] }), 0);
+  for (const harness of ['claude-code', 'codex']) for (const event of ['Stop', 'SessionStart', 'PreToolUse:Bash']) {
+    assert.equal(failureTarget({ harness, event, subscribers: [observer, guard, roleOf('second', 'guard')] }), 0, `${harness} ${event}`);
+    assert.equal(failureTarget({ harness, event, subscribers: [observer] }), 0, `${harness} ${event} without a guard`);
+  }
+});
+
+test('agy Stop expects the fail-open reply under the failure conditions and a continue reply is a failure', () => {
+  const { failureExpectation, failureReplyKind } = runApi;
+  const agy = adapterFor('agy');
+  assert.equal(failureExpectation({ harness: 'agy', event: 'Stop', role: 'guard', refusable: true }), 'fail-open');
+  // agy SessionStart keeps the existing expectation: a failing observer still lets the reply through.
+  assert.equal(failureExpectation({ harness: 'agy', event: 'SessionStart', role: 'observer', refusable: false }), 'allow');
+  assert.equal(failureExpectation({ harness: 'claude-code', event: 'Stop', role: 'guard', refusable: true }), 'refusal');
+  assert.equal(failureExpectation({ harness: 'codex', event: 'Stop', role: 'observer', refusable: true }), 'allow');
+  const kind = (event, { stdout, stderr, exitCode }) => failureReplyKind({ adapter: agy, harness: 'agy', event, stdout, stderr, exit: exitCode });
+  const diagnostic = 'relay: EXECUTABLE_NOT_FOUND: relay-qualification-missing\n';
+  assert.equal(kind('Stop', { stdout: '', stderr: diagnostic, exitCode: 0 }), 'fail-open');
+  const resumed = agy.encodeReply('Stop', { decision: 'deny', reason: 'relay refused: EXECUTABLE_NOT_FOUND: relay-qualification-missing' });
+  assert.match(resumed.stdout, /"decision":"continue"/);
+  assert.equal(kind('Stop', resumed), 'refusal', 'a continue reply is a refusal, never the fail-open reply');
+  assert.notEqual(kind('Stop', resumed), failureExpectation({ harness: 'agy', event: 'Stop', role: 'guard', refusable: true }));
+  assert.equal(kind('Stop', { stdout: '', stderr: '', exitCode: 0 }), 'allow', 'no diagnostic is not the fail-open reply');
+  assert.equal(kind('Stop', { stdout: '', stderr: diagnostic, exitCode: 1 }), 'other');
+  // The existing classification elsewhere is unchanged: a Claude Code Stop refusal, and an agy SessionStart context reply.
+  const claude = adapterFor('claude-code'), block = claude.encodeReply('Stop', { decision: 'deny', reason: 'relay refused' });
+  assert.equal(failureReplyKind({ adapter: claude, harness: 'claude-code', event: 'Stop', stdout: block.stdout, stderr: block.stderr, exit: block.exitCode }), 'refusal');
+  assert.equal(failureReplyKind({ adapter: claude, harness: 'claude-code', event: 'Stop', stdout: '', stderr: diagnostic, exit: 0 }), 'allow');
+  assert.equal(kind('SessionStart', agy.encodeReply('SessionStart', { decision: 'allow', context: 'n' })), 'allow');
+});
+
+test('an agy result whose failure condition continued the turn is judged unhealthy', () => {
+  const agyWorkload = structuredClone(workload);
+  agyWorkload.qualification.schedules.agy = { kind: 'parallel', evidence: 'test-only schedule' };
+  const agyResults = () => oneHost().map((r) => {
+    Object.assign(r.route, { harness: 'agy', event: 'Stop' }); Object.assign(r.manifest, { harness: 'agy', event: 'Stop' });
+    for (const s of r.conditions.missing) Object.assign(s, { expected: 'fail-open', observed: 'fail-open' });
+    for (const s of r.conditions.timeout) Object.assign(s, { expected: 'fail-open', observed: 'fail-open' });
+    return r;
+  });
+  assert.deepEqual(judge(agyResults(), agyWorkload).failures, []);
+  const continued = agyResults(); continued[0].conditions.missing[0].observed = 'refusal';
+  assert.match(judge(continued, agyWorkload).failures.join('\n'), /missing first command did not fail as its role requires/);
+  const timedOut = agyResults(); Object.assign(timedOut[1].conditions.timeout[0], { observed: 'refusal', ok: false });
+  assert.equal(judge(timedOut, agyWorkload).passed, false);
+});
+
+test('an agy timed input runs in the fixture working directory, and other harnesses\' inputs are unchanged', async () => {
+  const { mkdtempSync, mkdirSync, rmSync } = await import('node:fs');
+  const { createHash } = await import('node:crypto');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { buildTimedInput } = runApi;
+  const { normalizeHookEvent } = await import('../../../src/adapters/hook-event.js');
+  const templatesUrl = new URL('../../../scripts/hook-qualification/agy-route-templates.json', import.meta.url);
+  const templateSha = () => createHash('sha256').update(readFileSync(templatesUrl)).digest('hex');
+  const before = templateSha(), templates = JSON.parse(readFileSync(templatesUrl, 'utf8'));
+  const fixture = mkdtempSync(join(tmpdir(), 'relay-agy-input-'));
+  try {
+    mkdirSync(join(fixture, 'cwd'));
+    for (const manifest of templates.manifests) {
+      const frozen = structuredClone(manifest);
+      const built = buildTimedInput(manifest, { fixture, payloadBytes: q.payloadBytes });
+      const input = JSON.parse(built.input);
+      assert.equal(built.cwd, join(fixture, 'cwd'), manifest.event);
+      assert.deepEqual(input.workspacePaths, [join(fixture, 'cwd')], `${manifest.event}: the run's existing fixture directory`);
+      assert.equal(normalizeHookEvent('agy', manifest.event, built.input, { invokingCwd: '/invoking' }).cwd, join(fixture, 'cwd'), `${manifest.event}: relay decodes the fixture directory`);
+      assert.equal(Buffer.byteLength(built.input), q.payloadBytes, `${manifest.event}: still padded to the workload size`);
+      assert.deepEqual(manifest, frozen, `${manifest.event}: the template manifest is not changed`);
+    }
+    assert.equal(templateSha(), before, 'the route templates are unchanged');
+    // Claude Code and Codex inputs are byte for byte what they were, a workspacePaths field included.
+    const payload = { session_id: 's', hook_event_name: 'Stop', workspacePaths: ['/work/project'] };
+    for (const harness of ['claude-code', 'codex']) {
+      assert.equal(buildTimedInput({ harness, payload }, { fixture, payloadBytes: q.payloadBytes }).input, JSON.stringify({ cwd: join(fixture, 'cwd'), ...payload }), harness);
+      const padded = buildTimedInput({ harness, payload, padField: ['hook_event_name'] }, { fixture, payloadBytes: 200 });
+      assert.equal(padded.input, JSON.stringify({ cwd: join(fixture, 'cwd'), ...payload, hook_event_name: 'x'.repeat(padded.paddedBytes) }), `${harness} padded`);
+      assert.equal(buildTimedInput({ harness, payload: { ...payload, cwd: '/chosen' } }, { fixture, payloadBytes: 1 }).input, JSON.stringify({ cwd: '/chosen', ...payload }), `${harness} explicit cwd`);
+    }
+  } finally { rmSync(fixture, { recursive: true, force: true }); }
+});
+
 // Schema-2 HookQualification: build results keyed by relay commit, composition digest and
 // platform; contract blocks keyed by harness version and session mode, each cell an observation.
 const qualificationApi = await import('../../../src/install/qualification.js');

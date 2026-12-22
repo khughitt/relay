@@ -29,7 +29,7 @@ import { CANDIDATE_HOOK_PATH, renderCandidate, selectPrograms } from './candidat
 import { ADDRESSED_MARKER, digestOf, fixturePrograms, programText } from './fixture-programs.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const HARNESS_COMMANDS = /** @type {Record<string, string>} */ ({ 'claude-code': 'claude', codex: 'codex' });
+const HARNESS_COMMANDS = /** @type {Record<string, string>} */ ({ 'claude-code': 'claude', codex: 'codex', agy: 'agy' });
 /** @param {string} path */
 const sha = (path) => createHash('sha256').update(readFileSync(path)).digest('hex');
 /** @type {(message: string) => never} */
@@ -101,12 +101,66 @@ function prepare(out, workload) {
  * @param {any} manifest @param {{fixture: string, payloadBytes: number}} options */
 export function buildTimedInput(manifest, { fixture, payloadBytes }) {
   const cwd = typeof manifest.payload.cwd === 'string' ? manifest.payload.cwd : join(fixture, 'cwd');
-  const base = { cwd, ...structuredClone(manifest.payload) }, path = manifest.padField ?? [];
+  const payload = structuredClone(manifest.payload);
+  // agy carries its working directory as workspacePaths[0], which relay's adapter decodes as the
+  // subscribers' cwd; the template's placeholder is replaced by this run's directory, as cwd is above.
+  if (manifest.harness === 'agy' && Array.isArray(payload.workspacePaths) && payload.workspacePaths.length > 0) payload.workspacePaths[0] = cwd;
+  const base = { cwd, ...payload }, path = manifest.padField ?? [];
   if (!path.length) return { cwd, input: JSON.stringify(base), padField: path, paddedBytes: 0 };
   const parent = path.slice(0, -1).reduce((/** @type {any} */ object, /** @type {string|number} */ key) => object[key], base), field = path.at(-1);
   parent[field] = '';
   parent[field] = 'x'.repeat(Math.max(0, payloadBytes - Buffer.byteLength(JSON.stringify(base))));
   return { cwd, input: JSON.stringify(base), padField: path, paddedBytes: Buffer.byteLength(parent[field]) };
+}
+
+// ---- failure conditions ----
+
+/** agy Stop fails open on relay's own failure, and its failure conditions replace the guard by role.
+ * @param {string} harness @param {string} event */
+const agyStop = (harness, event) => harness === 'agy' && event.split(':', 1)[0] === 'Stop';
+
+/**
+ * The index of the candidate subscriber the missing-command and timeout conditions replace. On agy
+ * Stop it is the one subscriber with role guard, wherever it sits; a config with none or several is
+ * refused. Every other route replaces its first subscriber.
+ * @param {{harness: string, event: string, subscribers: any[]}} route @returns {number}
+ */
+export function failureTarget({ harness, event, subscribers }) {
+  if (!agyStop(harness, event)) return 0;
+  const guards = subscribers.flatMap((s, index) => s?.role === 'guard' ? [{ name: s.name, index }] : []);
+  if (guards.length !== 1) refuse(`agy Stop: the failure conditions replace the one subscriber with role guard; the candidate config has ${guards.length ? `${guards.length} (${guards.map((g) => g.name).join(', ')})` : 'none'}`);
+  return guards[0].index;
+}
+
+/** The reply a failure condition must produce: relay's fail-open reply on agy Stop, a refusal for a
+ * guard on a refusal-capable event, and otherwise the event's plain reply.
+ * @param {{harness: string, event: string, role: string, refusable: boolean}} options @returns {'fail-open'|'refusal'|'allow'} */
+export function failureExpectation({ harness, event, role, refusable }) {
+  if (agyStop(harness, event)) return 'fail-open';
+  return role === 'guard' && refusable ? 'refusal' : 'allow';
+}
+
+/** @param {string} text */
+const keysOf = (text) => { try { return JSON.stringify(Object.keys(JSON.parse(text)).sort()); } catch { return null; } };
+
+/**
+ * What a failure condition's reply did. On agy Stop: a continue reply is a refusal, and empty stdout
+ * with exit 0 is the fail-open reply only with a diagnostic on stderr. Elsewhere: refused (the native
+ * refusal's shape and exit), allowed, or anything else.
+ * @param {{adapter: any, harness: string, event: string, stdout: string, stderr: string, exit: number|null}} reply
+ * @returns {'refusal'|'fail-open'|'allow'|'other'}
+ */
+export function failureReplyKind({ adapter, harness, event, stdout, stderr, exit }) {
+  const nativeEvent = event.split(':', 1)[0];
+  const allowReply = adapter.encodeReply(nativeEvent, { decision: 'allow' });
+  const denyReply = adapter.replies[nativeEvent]?.refuse === true ? adapter.encodeReply(nativeEvent, { decision: 'deny', reason: 'relay refused' }) : null;
+  if (agyStop(harness, event)) {
+    if (denyReply && exit === denyReply.exitCode && keysOf(stdout) === keysOf(denyReply.stdout) && JSON.parse(stdout).decision === 'continue') return 'refusal';
+    if (stdout === '' && exit === 0) return stderr.trim() === '' ? 'allow' : 'fail-open';
+    return 'other';
+  }
+  if (denyReply && exit === denyReply.exitCode && (denyReply.stdout === '' ? exit !== allowReply.exitCode : keysOf(stdout) === keysOf(denyReply.stdout) && stdout !== allowReply.stdout && /deny|block/.test(stdout))) return 'refusal';
+  return exit === allowReply.exitCode ? 'allow' : 'other';
 }
 
 /** @param {string[]} argv */
@@ -251,24 +305,26 @@ async function runRoute(options) {
   const programs = JSON.parse(readFileSync(join(fixture, 'programs.json'), 'utf8'));
   const programOf = (/** @type {string} */ argv0) => { const path = isAbsolute(argv0) ? argv0 : join(fixtureBin, argv0), known = programs[path.split('/').at(-1) ?? ''];
     return known && existsSync(path) && sha(path) === known.sha256 ? known.work : null; };
-  // The failure conditions' configs: the candidate's with its first subscriber's program replaced.
-  const first = candidateSubscribers.subscribers[0];
-  if (!first) refuse(`${options.one}: the candidate config has no subscriber for the failure conditions`);
-  if (first.name === addition) refuse(`${options.one}: the failure probes would replace the addressed guard ${addition}; they replace a retained subscriber`);
-  if (notices.includes(first.name)) refuse(`${options.one}: the failure probes would replace the candidate notice ${first.name}; they replace a retained subscriber`);
+  // The failure conditions' configs: the candidate's with its target subscriber's program replaced
+  // (the first subscriber, or on agy Stop the guard, which the addressed-guard refusal then spares).
+  const targetIndex = failureTarget({ harness, event, subscribers: candidateSubscribers.subscribers });
+  const target = candidateSubscribers.subscribers[targetIndex];
+  if (!target) refuse(`${options.one}: the candidate config has no subscriber for the failure conditions`);
+  if (!agyStop(harness, event) && target.name === addition) refuse(`${options.one}: the failure probes would replace the addressed guard ${addition}; they replace a retained subscriber`);
+  if (notices.includes(target.name)) refuse(`${options.one}: the failure probes would replace the candidate notice ${target.name}; they replace a retained subscriber`);
   const derived = (/** @type {string} */ name, /** @type {any} */ change) => {
     const value = structuredClone(candidateSubscribers);
-    value.subscribers[0] = { ...value.subscribers[0], ...change };
+    value.subscribers[targetIndex] = { ...value.subscribers[targetIndex], ...change };
     const file = join(workConfig, name); writeFileSync(file, `${JSON.stringify(value)}\n`, { mode: 0o600 }); return file;
   };
-  const missingConfig = derived('missing.json', { argv: ['relay-qualification-missing', ...first.argv.slice(1)] });
+  const missingConfig = derived('missing.json', { argv: ['relay-qualification-missing', ...target.argv.slice(1)] });
   const hangConfig = derived('timeout.json', { argv: ['relay-fixture-hang'], timeoutMs: q.timeoutMs });
   writeFileSync(join(workBin, 'relay-fixture-hang'), programText(fixturePrograms(q.contextChars)['relay-fixture-hang']), { mode: 0o755 });
   // Before anything is measured, every candidate config selects the prepared programs or the run stops.
   const select = (/** @type {string} */ file, /** @type {string[]} */ missing = []) => selectPrograms(configOf(file), { resolveExecutable, programs, fixtureBin, workBin, missing });
   const selected = await select(candidateConfig);
   for (const file of [emptyCandidate, hangConfig, ...(speculative ? [speculative] : [])]) await select(file);
-  await select(missingConfig, [first.name]);
+  await select(missingConfig, [target.name]);
   const fixtures = {
     baseline: Object.fromEntries([...(deployedSubscribers?.subscribers ?? []).map((/** @type {any} */ s) => [`deployed-relay:${s.name}`, programOf(s.argv[0])]),
       ...migrating.map((/** @type {any} */ b) => [b.name, b.fixture ? programOf(b.fixture) : null])]),
@@ -333,30 +389,29 @@ async function runRoute(options) {
   loadLog.cold = load();
 
   const refusable = adapter.replies[nativeEvent]?.refuse === true;
-  const allowReply = adapter.encodeReply(nativeEvent, { decision: 'allow' }), denyReply = refusable ? adapter.encodeReply(nativeEvent, { decision: 'deny', reason: 'relay refused' }) : null;
-  const keys = (/** @type {string} */ text) => { try { return JSON.stringify(Object.keys(JSON.parse(text)).sort()); } catch { return null; } };
-  /** What a reply did: refused (the native refusal's shape and exit), allowed, or anything else. @param {string} stdout @param {number|null} exit */
-  const replyKind = (stdout, exit) => {
-    if (denyReply && exit === denyReply.exitCode && (denyReply.stdout === '' ? exit !== allowReply.exitCode : keys(stdout) === keys(denyReply.stdout) && stdout !== allowReply.stdout && /deny|block/.test(stdout))) return 'refusal';
-    return exit === allowReply.exitCode ? 'allow' : 'other';
-  };
+  /** @param {any} relay */
+  const replyKind = (relay) => failureReplyKind({ adapter, harness, event, stdout: relay.stdout ?? '', stderr: relay.stderr ?? '', exit: exitOf(relay.status) });
   const exitOf = (/** @type {string} */ status) => /^exited (\d+)$/.exec(status) ? Number(/^exited (\d+)$/.exec(status)?.[1]) : null;
+  // agy results also keep each failure condition's reply, which shows what reached the harness.
+  const replyOf = (/** @type {any} */ relay) => harness === 'agy' ? { stdout: relay.stdout ?? '' } : {};
 
-  // Missing first command: the role's own failure, within the bound, with no fallback executable.
+  // Missing target command: the role's own failure, within the bound, with no fallback executable.
   const missingEvent = candidateOf(missingConfig);
-  const expectedFailure = first.role === 'guard' && refusable ? 'refusal' : 'allow';
+  const expectedFailure = failureExpectation({ harness, event, role: target.role, refusable });
   conditions.missing = [];
   for (let i = 0; i < counts.missing; i++) {
     const e = env(stateDir('missing')), r = await runBaseline(missingEvent, { event, input: payload, ...withCandidate(e), cwd, capture: true });
     const relay = /** @type {any} */ (r.branches.find((b) => b.name === 'candidate-relay')), seen = lines(e.RELAY_PILOT_PPID_FILE).length;
-    const observed = replyKind(relay.stdout ?? '', exitOf(relay.status));
+    const observed = replyKind(relay);
     conditions.missing.push({ elapsedMs: r.elapsedMs, ok: exitOf(relay.status) !== null && r.survivors.length === 0 && /EXECUTABLE_NOT_FOUND/.test(`${relay.stdout}${relay.stderr}`),
-      expected: expectedFailure, observed, fallback: seen > expected.candidate - 1, survivors: r.survivors });
+      expected: expectedFailure, observed, fallback: seen > expected.candidate - 1, survivors: r.survivors, ...replyOf(relay) });
   }
   loadLog.missing = load();
 
-  // Timeout with a grandchild: the group is contained within the bound and nothing survives it.
+  // Timeout with a grandchild: the group is contained within the bound and nothing survives it. On
+  // agy Stop the reply must also be relay's fail-open reply.
   const hangEvent = candidateOf(hangConfig);
+  const timeoutExpected = agyStop(harness, event) ? expectedFailure : null;
   conditions.timeout = [];
   for (let i = 0; i < counts.timeout; i++) {
     const e = env(stateDir('timeout')), r = await runBaseline(hangEvent, { event, input: payload, ...withCandidate(e), cwd, capture: true });
@@ -365,8 +420,9 @@ async function runRoute(options) {
     const alive = lines(e.RELAY_QUAL_GRANDCHILD_FILE).map(Number).filter((pid) => { try { return readFileSync(`/proc/${pid}/cmdline`, 'utf8').startsWith('sleep'); } catch { return false; } });
     for (const pid of alive) { try { process.kill(pid, 'SIGKILL'); } catch {} }
     const relay = /** @type {any} */ (r.branches.find((b) => b.name === 'candidate-relay'));
-    conditions.timeout.push({ elapsedMs: r.elapsedMs, ok: exitOf(relay.status) !== null && lines(e.RELAY_QUAL_GRANDCHILD_FILE).length > 0,
-      cleanup: alive.length === 0 && r.survivors.length === 0 ? 'complete' : 'failed', survivors: [...r.survivors, ...alive.map((pid) => `grandchild ${pid}`)] });
+    const reply = /** @type {{expected?: string, observed?: string}} */ (timeoutExpected === null ? {} : { expected: timeoutExpected, observed: replyKind(relay) });
+    conditions.timeout.push({ elapsedMs: r.elapsedMs, ok: exitOf(relay.status) !== null && lines(e.RELAY_QUAL_GRANDCHILD_FILE).length > 0 && reply.observed === reply.expected,
+      cleanup: alive.length === 0 && r.survivors.length === 0 ? 'complete' : 'failed', survivors: [...r.survivors, ...alive.map((pid) => `grandchild ${pid}`)], ...reply, ...replyOf(relay) });
   }
   loadLog.timeout = load();
 
@@ -438,6 +494,7 @@ function pilotProblems(result) {
   each('missing first command', k.missing); each('timeout with grandchild', k.timeout);
   for (const s of k.missing) if (s.observed !== s.expected || s.fallback) problems.push(`missing first command: expected ${s.expected}, observed ${s.observed}${s.fallback ? ', with fallback' : ''}`);
   for (const s of k.timeout) if (s.cleanup !== 'complete') problems.push('timeout with grandchild: cleanup incomplete');
+  for (const s of k.timeout) if ('expected' in s && s.observed !== s.expected) problems.push(`timeout with grandchild: expected ${s.expected}, observed ${s.observed}`);
   if (k.concurrent.lostOccurrences) problems.push(`concurrent: ${k.concurrent.lostOccurrences} lost occurrence(s)`);
   for (const s of k.supervisorAlone) if (s.cleanup !== 'complete') problems.push('supervisor-alone cleanup incomplete');
   if (k.noSubscriber.failures.length) problems.push(`no-subscriber: ${JSON.stringify(k.noSubscriber.failures).slice(0, 400)}`);

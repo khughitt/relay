@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, copyFileSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { setTimeout as delay } from 'node:timers/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -734,4 +736,997 @@ process.exit(argv.at(-1).startsWith('blockme') ? 1 : 0);
   assert.equal(verdict.passed, false, 'a harness that fires no hooks delivers nothing');
   await assert.rejects(runProbe({ harness: 'codex', probe: 'schedule', output: join(path, 'schedule'), mode: 'print', harnessBin: fake, network: () => ['lo'] }),
     /the codex schedule probe has no print-mode program/);
+});
+
+// ---- agy: environment, binary, capture shim, phases and the delivery probe ----
+
+const CAPTURE = join(dir, 'agy-capture.mjs');
+const FAKE_AGY = join(root, 'tests/fixtures/fake-agy.mjs');
+const AGY_FIXTURES = join(root, 'tests/fixtures/agy');
+const hasTmux = spawnSync('sh', ['-c', 'command -v tmux'], { env: { PATH: '/usr/bin:/bin' } }).status === 0;
+const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
+// An ELF-headed file that is never executed: tests run the fake agy through runProbe's harnessExec instead.
+const fakeElf = (path) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, Buffer.concat([Buffer.from([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1]), Buffer.from(' fake agy, never executed\n')]), { mode: 0o755 }); return path; };
+const timelineOf = (path) => readFileSync(path, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line));
+const candidateRuntime = async () => {
+  const [{ planHooks, selectBindings }, { validateSubscribers, budgetFor, checkBudget }] = await Promise.all([
+    import(pathToFileURL(join(root, 'src/install/hooks.js')).href), import(pathToFileURL(join(root, 'src/subscribers.js')).href)]);
+  return { planHooks, selectBindings, validateSubscribers, budgetFor, checkBudget };
+};
+
+test('the agy environment carries exactly the allowlisted keys, a dummy key and the stand-in base URL', async () => {
+  // Break caught: a host credential, D-Bus address or setting leaking into the scratch agy session.
+  const { agyEnvironment, BASE_URL_VARIABLE } = await load('agy.mjs');
+  const env = agyEnvironment({ home: '/run/home', stateDir: '/run/state', baseUrl: 'http://127.0.0.1:9' });
+  assert.equal(BASE_URL_VARIABLE, 'GOOGLE_GEMINI_BASE_URL');
+  assert.deepEqual(Object.keys(env).sort(), ['GEMINI_API_KEY', 'GOOGLE_GEMINI_BASE_URL', 'HOME', 'LANG', 'PATH', 'RELAY_STATE_DIR', 'TERM']);
+  assert.deepEqual([env.HOME, env.RELAY_STATE_DIR, env[BASE_URL_VARIABLE]], ['/run/home', '/run/state', 'http://127.0.0.1:9']);
+  assert.match(env.GEMINI_API_KEY, /dummy/);
+});
+
+test('resolveBinary takes --harness-bin, then $AGY_BIN, then the default path, refuses a non-ELF file and never consults PATH', async (t) => {
+  // Break caught: hq's bash launcher on PATH (which can call ops-policy and host-budget) run as the binary under test.
+  const { resolveBinary } = await load('agy.mjs');
+  const base = realpathSync(scratch(t));
+  const elf = fakeElf(join(base, 'elf', 'agy'));
+  const launcher = join(base, 'launcher');
+  writeFileSync(launcher, '#!/bin/bash\nexec "$AGY_BIN" "$@"\n', { mode: 0o755 });
+  assert.equal(resolveBinary({ harnessBin: elf, env: {} }), elf);
+  assert.throws(() => resolveBinary({ harnessBin: launcher, env: {} }), /not an ELF/);
+  assert.throws(() => resolveBinary({ env: { AGY_BIN: launcher } }), /not an ELF/);
+  assert.equal(resolveBinary({ env: { AGY_BIN: elf, HOME: join(base, 'none') } }), elf);
+  const home = join(base, 'home'), installed = fakeElf(join(home, '.local/share/agy/agy'));
+  assert.equal(resolveBinary({ env: { HOME: home } }), installed);
+  const path = join(base, 'path');
+  fakeElf(join(path, 'agy'));
+  assert.throws(() => resolveBinary({ env: { HOME: join(base, 'empty'), PATH: path } }), /no agy binary/);
+});
+
+test('the capture shim forwards stdout, stderr and the exit status byte for byte, and records the reply between two timeline lines', (t) => {
+  // Break caught: a shim that changes what agy sees, or a Stop reply the verdict cannot read or order.
+  const run = realpathSync(scratch(t));
+  mkdirSync(join(run, 'cfg'));
+  const subscribers = join(run, 'cfg', 'subscribers.json');
+  writeFileSync(subscribers, '{"schema":3,"searchPath":[],"subscribers":[]}\n');
+  const hook = join(run, 'hook.sh');
+  writeFileSync(hook, '#!/bin/sh\ncat > "$1"\nprintf \'{"decision":"continue"}\\377\\000tail\'\nprintf \'diagnostic\\n\\376\' >&2\nexit 3\n', { mode: 0o755 });
+  const payload = JSON.stringify({ conversationId: 'conv-1', executionNum: 1, hookEventName: 'Stop' });
+  const env = { PATH: '/usr/bin:/bin', HOME: run, GEMINI_API_KEY: 'fake-key' };
+  const direct = spawnSync(hook, [join(run, 'seen-direct'), '--subscribers', subscribers], { input: payload, env });
+  const wrapped = spawnSync(process.execPath, [CAPTURE, run, 'Stop', '--', hook, join(run, 'seen-wrapped'), '--subscribers', subscribers], { input: payload, env });
+  assert.equal(direct.status, 3);
+  assert.deepEqual([wrapped.stdout, wrapped.stderr, wrapped.status, wrapped.signal], [direct.stdout, direct.stderr, direct.status, direct.signal]);
+  assert.equal(readFileSync(join(run, 'seen-wrapped'), 'utf8'), payload);
+  const [file, ...more] = readdirSync(join(run, 'capture'));
+  assert.equal(more.length, 0);
+  assert.match(file, /^\d+-\d+-Stop\.json$/);
+  const record = JSON.parse(readFileSync(join(run, 'capture', file), 'utf8'));
+  assert.deepEqual({ event: record.event, argv: record.argv, stdin: record.stdin, stdout: record.stdout, stderr: record.stderr, status: record.status, signal: record.signal },
+    { event: 'Stop', argv: [hook, join(run, 'seen-wrapped'), '--subscribers', subscribers], stdin: payload, stdout: direct.stdout.toString('utf8'),
+      stderr: direct.stderr.toString('utf8'), status: 3, signal: null });
+  assert.equal(record.subscribersSha256, sha256(readFileSync(subscribers)));
+  assert.ok(record.start <= record.end);
+  const lines = timelineOf(join(run, 'timeline.jsonl'));
+  assert.deepEqual(lines.map(({ source, edge, event, conversationId, executionNum, phase }) => ({ source, edge, event, conversationId, executionNum, phase })),
+    ['start', 'end'].map((edge) => ({ source: 'hook', edge, event: 'Stop', conversationId: 'conv-1', executionNum: 1, phase: null })));
+  assert.equal(lines[1].record, file);
+  const killed = spawnSync(process.execPath, [CAPTURE, run, 'SessionStart', '--', '/bin/sh', '-c', 'kill -TERM $$'], { input: '{}', env });
+  assert.equal(killed.signal, 'SIGTERM', 'a hook killed by a signal is reported to agy as killed by that signal');
+});
+
+test('the native recorder names an agy event from hookEventName', (t) => {
+  // Break caught: agy payloads carry no hook_event_name, so every native agy record read as event none.
+  const logs = scratch(t);
+  assert.equal(sub(logs, ['native', 'Stop'], JSON.stringify({ hookEventName: 'Stop', executionNum: 0 })).status, 0);
+  assert.equal(readdirSync(logs).filter((file) => /-native-Stop-Stop\.json$/.test(file)).length, 1);
+});
+
+/** A recorded agy delivery run on disk: the real agy payload fixtures as captured stdin, every expectation met. */
+async function agyDeliveryRun(t) {
+  const { PROBES, MAIN_MODEL } = await load('agy.mjs');
+  const run = realpathSync(scratch(t)), M = 'abc123', home = join(run, 'home');
+  const payload = (name) => readFileSync(join(AGY_FIXTURES, `${name}.json`), 'utf8').replaceAll('<sandbox-home>', home);
+  const cid = JSON.parse(payload('Stop')).conversationId;
+  for (const name of ['subs', 'native', 'requests', 'work', 'capture', 'state']) mkdirSync(join(run, name), { recursive: true });
+  const write = (path, value) => writeFileSync(join(run, path), typeof value === 'string' ? value : JSON.stringify(value));
+  write('probe.json', { schema: 1, harness: 'agy', version: '1.6.1', sessionMode: 'interactive', platform: 'linux', probe: 'delivery', marker: M,
+    relay: { commit: 'f'.repeat(40), dirty: false }, binary: { path: '/opt/agy/agy', sha256: '0'.repeat(64), version: '1.6.1' }, expect: PROBES.delivery.expect({ marker: M }) });
+  const notice = `BEGIN-SS${M} ${'c'.repeat(10000 - `BEGIN-SS${M} `.length - ` END-SS${M}`.length)} END-SS${M}`;
+  const envelope = (kind, nativeEvent) => JSON.stringify({ schema: 2, type: 'event', event: { kind, harness: 'agy', nativeEvent } });
+  write('subs/1000-11-notice-session-start-SessionStart.json', envelope('session-start', 'SessionStart'));
+  write('subs/1001-12-observe-session-start-SessionStart.json', envelope('session-start', 'SessionStart'));
+  write('subs/3000-21-guard-turn-end-Stop.json', envelope('turn-end', 'Stop'));
+  write('subs/3001-22-observe-turn-end-Stop.json', envelope('turn-end', 'Stop'));
+  const request = (n, model, texts) => write(`requests/model-${n}.json`, { route: `/v1beta/models/${model}:streamGenerateContent?alt=sse`, model, main: model === MAIN_MODEL,
+    body: { systemInstruction: { parts: [{ text: 'agy system' }] }, contents: texts.map((text) => ({ role: 'user', parts: [{ text }] })), tools: [{ functionDeclarations: [] }] } });
+  request(1, MAIN_MODEL, [notice, `probe delivery ${M}`]);
+  request(2, 'gemini-lite', ['title please']);
+  const capture = (at, pid, event, stdin, stdout) => write(`capture/${at}-${pid}-${event}.json`, { event, argv: ['/usr/bin/node', '/r/bin/relay.js', 'hook', event], stdin, stdout,
+    stderr: '', status: 0, signal: null, start: at, end: at + 500, subscribersSha256: 'a'.repeat(64), phase: null });
+  capture(900, 10, 'SessionStart', payload('SessionStart'), `${JSON.stringify({ injectSteps: [{ systemMessage: { systemMessage: notice } }] })}\n`);
+  capture(2900, 20, 'Stop', payload('Stop'), '');
+  const hookLine = (edge, event, at, pid) => ({ source: 'hook', edge, event, conversationId: cid, executionNum: event === 'Stop' ? 0 : null, phase: null, pid, at });
+  write('timeline.jsonl', [hookLine('start', 'SessionStart', 900, 10), hookLine('end', 'SessionStart', 1400, 10), { source: 'model', n: 1, main: true, at: 1500 },
+    { source: 'model', n: 2, main: false, at: 1600 }, hookLine('start', 'Stop', 2900, 20), hookLine('end', 'Stop', 3400, 20)].map((line) => `${JSON.stringify(line)}\n`).join(''));
+  write('registry.json', { schema: 2, generation: '00000000-0000-4000-8000-000000000000', revision: 2,
+    agents: { [`agy:${cid}`]: { id: `agy:${cid}`, harness: 'agy', sessionId: cid, scope: 'session', state: 'done' } } });
+  for (const [name, value] of [['survivors.json', []], ['lifetimes.json', []], ['kills.json', []], ['reap.json', { status: 0, stdout: '', stderr: '' }]]) write(name, value);
+  return { run, M, notice, cid, write, request, capture, MAIN_MODEL };
+}
+
+test('the agy delivery verdict passes on a recorded run and fails on a truncated notice, one only in an auxiliary request, or one past the first main request', async (t) => {
+  // Break caught: a clipped notice, the title model's request or a later turn crediting SessionStart delivery.
+  const { loadRun, judgeRun } = await load('verdict.mjs');
+  const failing = async (mutate) => { const f = await agyDeliveryRun(t); mutate(f); return judgeRun(loadRun(f.run)).checks.filter((c) => c.status === 'failed').map((c) => c.name); };
+  const good = await agyDeliveryRun(t);
+  const verdict = judgeRun(loadRun(good.run));
+  assert.equal(verdict.passed, true, JSON.stringify(verdict.checks.filter((c) => c.status !== 'passed')));
+  assert.deepEqual(verdict.checks.map((c) => c.name), ['probe-record', 'relay-clean', 'context SessionStart', 'observers', 'stop allowed', 'registry row', 'cleanup']);
+  assert.equal(verdict.modelRequests, 1, 'the auxiliary title request is not a main request');
+  assert.deepEqual(verdict.binary, { path: '/opt/agy/agy', sha256: '0'.repeat(64), version: '1.6.1' });
+  assert.deepEqual(await failing((f) => f.request(1, f.MAIN_MODEL, [`${f.notice.slice(0, 5000)} END-SS${f.M}`, 'probe'])), ['context SessionStart']);
+  assert.deepEqual(await failing((f) => { f.request(1, f.MAIN_MODEL, ['probe']); f.request(2, 'gemini-lite', [f.notice]); }), ['context SessionStart']);
+  assert.deepEqual(await failing((f) => { f.request(1, f.MAIN_MODEL, ['probe']); f.request(3, f.MAIN_MODEL, [f.notice]); }), ['context SessionStart']);
+  assert.deepEqual(await failing((f) => f.write('registry.json', { schema: 2, agents: {} })), ['registry row']);
+});
+
+test('an agy delivery verdict fails when a Stop hook has no capture record or its captured reply is not the allow reply', async (t) => {
+  // Break caught: a Stop verdict with no producer, or a held turn passing as the allowing guard.
+  const { loadRun, judgeRun } = await load('verdict.mjs');
+  const failing = async (mutate) => { const f = await agyDeliveryRun(t); mutate(f); return judgeRun(loadRun(f.run)).checks.filter((c) => c.status === 'failed').map((c) => c.name); };
+  assert.deepEqual(await failing((f) => rmSync(join(f.run, 'capture', '2900-20-Stop.json'))), ['stop allowed']);
+  assert.deepEqual(await failing((f) => f.capture(2900, 20, 'Stop', readFileSync(join(AGY_FIXTURES, 'Stop.json'), 'utf8'), '{"decision":"continue","reason":"held"}\n')), ['stop allowed']);
+  assert.deepEqual(await failing((f) => rmSync(join(f.run, 'timeline.jsonl'))), ['stop allowed']);
+  assert.deepEqual(await failing((f) => rmSync(join(f.run, 'subs', '3000-21-guard-turn-end-Stop.json'))), ['stop allowed']);
+});
+
+test('loadRun keeps Gemini main requests in request order and leaves auxiliary ones out', async (t) => {
+  // Break caught: model-10 sorting before model-2, or a title request counted as the first main request.
+  const { loadRun } = await load('verdict.mjs');
+  const run = scratch(t);
+  mkdirSync(join(run, 'requests'));
+  for (let n = 1; n <= 11; n++) writeFileSync(join(run, 'requests', `model-${n}.json`), JSON.stringify({ route: 'r', model: 'm', main: n !== 2, body: { contents: [{ parts: [{ text: `turn ${n}` }] }] } }));
+  assert.deepEqual(loadRun(run).requests.map((request) => request.text), [1, 3, 4, 5, 6, 7, 8, 9, 10, 11].map((n) => `turn ${n}`));
+});
+
+test('agy probes run planHooks\'s command behind the capture shim only where the verdict reads relay\'s reply; outer probes run it directly', async () => {
+  // Break caught: a kill that reaches only the shim crediting containment, or a wrapped probe with no reply to read.
+  const { probeSettings } = await load('cli.mjs');
+  const agy = await load('agy.mjs');
+  const { agyGroup, relayLines } = await import(pathToFileURL(join(root, 'scripts/hook-qualification/agy-hooks.mjs')).href);
+  const { AGY_BINDINGS } = await import(pathToFileURL(join(root, 'scripts/hook-qualification/hook-settings.mjs')).href);
+  const candidate = await candidateRuntime();
+  const node = '/usr/bin/node', relayBin = '/r/bin/relay.js', subscribersPath = '/run/cfg/subscribers.json';
+  const dirs = Object.fromEntries(['subs', 'native', 'state', 'cfg', 'bin', 'work', 'requests'].map((name) => [name, `/run/${name}`]));
+  const ctx = { root: '/run', dirs, marker: 'm', node, sub: '/repo/probes/subscriber.mjs', harness: 'agy', mode: 'interactive', timeline: '/run/timeline.jsonl' };
+  const planned = JSON.parse(candidate.planHooks({ text: '{}', harness: 'agy', relayBin, nodeBin: node, subscribersPath, bindings: AGY_BINDINGS })).hooks;
+  const wrapped = ['delivery', 'stop-retry', 'stop-wake', 'stop-fail-open', 'cancel'];
+  for (const name of ['delivery', 'outer-timeout', 'outer-kill', 'schedule']) assert.ok(agy.PROBES[name], `agy defines ${name}`);
+  for (const [name, definition] of Object.entries(agy.PROBES)) {
+    assert.equal(definition.capture === true, wrapped.includes(name), `${name} capture`);
+    const { table } = agyGroup(probeSettings({ module: agy, definition, ctx, candidate, harness: 'agy', node, relayBin, subscribersPath }));
+    for (const event of ['SessionStart', 'Stop']) {
+      const lines = relayLines(table, event).map((line) => line.command);
+      if (definition.relay === false) { assert.deepEqual(lines, [], `${name} ${event}`); continue; }
+      const command = planned[event][0].hooks[0].command;
+      assert.deepEqual(lines, [wrapped.includes(name) ? `'/run/bin/relay-probe-capture' '/run' ${event} -- ${command}` : command], `${name} ${event}`);
+    }
+  }
+  const codex = await load('codex.mjs');
+  assert.throws(() => probeSettings({ module: codex, definition: { ...codex.PROBES.delivery, capture: true }, ctx: { ...ctx, harness: 'codex' }, candidate, harness: 'codex', node, relayBin, subscribersPath }), /capture/);
+});
+
+test('a capture shim left running in a wrapped probe is a run survivor and fails the cleanup check', async (t) => {
+  // Break caught: a hung shim holding agy's hook open while the run reports a clean exit.
+  const { scanProcesses, ownedByRun, runPrograms } = await load('cli.mjs');
+  const { judgeRun } = await load('verdict.mjs');
+  const proc = scratch(t), runRoot = '/runs/agy-delivery-1', relayBin = '/r/bin/relay.js';
+  const dirs = { bin: `${runRoot}/bin` };
+  const add = (pid, ppid, argv) => { mkdirSync(join(proc, String(pid))); writeFileSync(join(proc, String(pid), 'cmdline'), `${argv.join('\0')}\0`); writeFileSync(join(proc, String(pid), 'stat'), `${pid} (x) S ${ppid} 1`); };
+  add(10, 1, ['node', 'cli.mjs', 'run', '--output', runRoot]);
+  add(30, 1, ['/usr/bin/node', CAPTURE, runRoot, 'Stop', '--', '/usr/bin/node', relayBin, 'hook', '--harness', 'agy', '--outer-ms', '60000', '--subscribers', '/elsewhere/subscribers.json', 'Stop']);
+  const scan = (capture) => scanProcesses((argv) => ownedByRun(argv, { root: runRoot, programs: runPrograms({ dirs, relayBin, capture }) }), { proc, self: 10, parent: 1 });
+  assert.deepEqual(scan(true).map((entry) => entry.pid), [30]);
+  assert.deepEqual(scan(false).map((entry) => entry.pid), [], 'an unwrapped probe has no shim program');
+  const run = { ...passingRun(), survivors: scan(true).map(({ pid, argv }) => ({ pid, argv: argv.slice(0, 6) })) };
+  assert.deepEqual(judgeRun(run).checks.filter((c) => c.status === 'failed').map((c) => c.name), ['cleanup']);
+});
+
+test('phase files are validated before launch and a swap reaches the timeline before the next turn\'s hook lines', async (t) => {
+  // Break caught: an inadmissible phase found only mid-run, or a hook attributed to the phase before the swap.
+  const { probeConfigs, admitConfigs, installConfigs } = await load('cli.mjs');
+  const { KINDS } = await load('agy.mjs');
+  const candidate = await candidateRuntime();
+  const run = realpathSync(scratch(t));
+  const dirs = Object.fromEntries(['subs', 'cfg', 'bin'].map((name) => [name, join(run, name)]));
+  for (const path of Object.values(dirs)) mkdirSync(path);
+  const guard = (mode, extra = {}) => ({ name: 'stop-guard', role: 'guard', kinds: ['turn-end'], mode, ...extra });
+  const phases = [{ name: 'missing', cause: 'missing', subscribers: [guard([], { command: 'relay-probe-missing' })] }, { name: 'denial', cause: 'denial', subscribers: [guard(['guard', 'x'])] }];
+  const configsOf = (list) => probeConfigs({ definition: { capture: true, phases: () => list }, ctx: { marker: 'm', dirs }, harness: 'agy', dirs });
+  const admit = (list) => admitConfigs({ candidate, harness: 'agy', kinds: KINDS, relay: true, configs: configsOf(list) });
+  admit(phases);
+  assert.throws(() => admit([...phases, { name: 'slow', subscribers: [guard(['hang', '90'], { timeoutMs: 59000 })] }]), /phase slow/);
+  assert.throws(() => admit([...phases, { name: 'bad', subscribers: [guard(['x'], { role: 'nonsense' })] }]), /phase bad/);
+  assert.throws(() => probeConfigs({ definition: { subscribers: () => [], phases: () => phases }, ctx: {}, harness: 'agy', dirs }), /subscribers or phases/);
+  assert.throws(() => configsOf([phases[0], { ...phases[1], name: 'missing' }]), /phase names/);
+  const subscribersPath = join(dirs.cfg, 'subscribers.json'), timeline = join(run, 'timeline.jsonl');
+  assert.throws(() => installConfigs({ cfgDir: dirs.cfg, subscribersPath, timeline, configs: configsOf([phases[0], { ...phases[0], name: 'again' }]) }), /same subscriber file/);
+  rmSync(dirs.cfg, { recursive: true }); mkdirSync(dirs.cfg); rmSync(timeline, { force: true });
+  const installed = installConfigs({ cfgDir: dirs.cfg, subscribersPath, timeline, configs: configsOf(phases) });
+  const file = (name) => readFileSync(join(dirs.cfg, `subscribers.${name}.json`));
+  assert.deepEqual(readFileSync(subscribersPath), file('missing'));
+  const env = { PATH: '/usr/bin:/bin', HOME: run, GEMINI_API_KEY: 'fake-key' };
+  const hook = () => spawnSync(process.execPath, [CAPTURE, run, 'Stop', '--', '/bin/sh', '-c', 'cat >/dev/null', 'sh', '--subscribers', subscribersPath],
+    { input: JSON.stringify({ conversationId: 'c1', executionNum: 0 }), env });
+  assert.equal(hook().status, 0);
+  installed.swap('denial');
+  assert.deepEqual(readFileSync(subscribersPath), file('denial'));
+  assert.equal(statSync(subscribersPath).mode & 0o777, 0o600);
+  assert.equal(hook().status, 0);
+  assert.deepEqual(timelineOf(timeline).map(({ source, edge, phase, cause }) => [source, edge ?? null, phase, cause ?? null]), [
+    ['driver', null, 'missing', 'missing'], ['hook', 'start', 'missing', null], ['hook', 'end', 'missing', null],
+    ['driver', null, 'denial', 'denial'], ['hook', 'start', 'denial', null], ['hook', 'end', 'denial', null]]);
+  const records = readdirSync(join(run, 'capture')).sort().map((name) => JSON.parse(readFileSync(join(run, 'capture', name), 'utf8')));
+  assert.deepEqual(records.map((record) => record.subscribersSha256), [sha256(file('missing')), sha256(file('denial'))]);
+  assert.throws(() => installed.swap('nope'), /unknown phase nope/);
+});
+
+test('a fake agy delivery run through cli.mjs completes the budget loop with AGY_BINDINGS and records the binary and base URL', { skip: !hasTmux, timeout: 180000 }, async (t) => {
+  // Break caught: agy reaching the candidate's selectBindings (which refuses it), or a run whose evidence names no binary.
+  const path = realpathSync(scratch(t));
+  const { runProbe } = await load('cli.mjs');
+  const { MAIN_MODEL, BASE_URL_VARIABLE } = await load('agy.mjs');
+  const { agyGroup, relayLines } = await import(pathToFileURL(join(root, 'scripts/hook-qualification/agy-hooks.mjs')).href);
+  const binary = fakeElf(join(path, 'agy-bin', 'agy')), output = join(path, 'run');
+  const verdict = await runProbe({ harness: 'agy', probe: 'delivery', output, harnessBin: binary, hostEnv: { HOME: join(path, 'host-home') },
+    harnessExec: () => [process.execPath, FAKE_AGY, MAIN_MODEL], network: () => ['lo'] });
+  const record = JSON.parse(readFileSync(join(output, 'probe.json'), 'utf8'));
+  assert.deepEqual(record.binary, { path: binary, sha256: sha256(readFileSync(binary)), version: '1.6.1' });
+  assert.equal(record.version, '1.6.1');
+  assert.equal(record.model.variable, BASE_URL_VARIABLE);
+  assert.match(record.model.url, /^http:\/\/127\.0\.0\.1:\d+$/);
+  assert.deepEqual(JSON.parse(readFileSync(join(output, 'home/.gemini/antigravity-cli/settings.json'), 'utf8')), { modelProvider: 'gemini' });
+  const { table } = agyGroup(readFileSync(join(output, 'home/.gemini/config/hooks.json'), 'utf8'));
+  assert.ok(relayLines(table, 'Stop')[0].command.startsWith(`'${join(output, 'bin/relay-probe-capture')}' '${output}' Stop -- `));
+  assert.equal(verdict.passed, true, JSON.stringify(verdict.checks.filter((c) => c.status !== 'passed')));
+  const sources = timelineOf(join(output, 'timeline.jsonl')).map((line) => line.source === 'hook' ? `${line.edge} ${line.event}` : `${line.source} ${line.main}`);
+  assert.deepEqual(sources, ['start SessionStart', 'end SessionStart', 'model true', 'model false', 'start Stop', 'end Stop']);
+});
+
+test('a native-only fake agy run has no relay entry and completes', { skip: !hasTmux, timeout: 180000 }, async (t) => {
+  // Break caught: a relay: false probe pushed through the budget loop or given a relay line it never asked for.
+  const path = realpathSync(scratch(t));
+  const { runProbe } = await load('cli.mjs');
+  const { MAIN_MODEL } = await load('agy.mjs');
+  const { agyGroup, relayLines } = await import(pathToFileURL(join(root, 'scripts/hook-qualification/agy-hooks.mjs')).href);
+  const output = join(path, 'run');
+  const verdict = await runProbe({ harness: 'agy', probe: 'schedule', output, harnessBin: fakeElf(join(path, 'agy')), hostEnv: { HOME: path },
+    harnessExec: () => [process.execPath, FAKE_AGY, MAIN_MODEL], network: () => ['lo'] });
+  const { table } = agyGroup(readFileSync(join(output, 'home/.gemini/config/hooks.json'), 'utf8'));
+  for (const event of ['SessionStart', 'Stop']) {
+    assert.deepEqual(relayLines(table, event), []);
+    assert.equal(table[event].length, 2);
+  }
+  assert.equal(verdict.checks.find((c) => c.name === 'schedule')?.status, 'passed', JSON.stringify(verdict.checks));
+  assert.deepEqual(Object.keys(verdict.findings.schedule.byEvent).sort(), ['SessionStart', 'Stop']);
+});
+
+// ---- agy Stop probes (stop-retry, stop-fail-open, stop-wake, cancel) ----
+
+const continueReply = (reason) => `${JSON.stringify({ decision: 'continue', reason })}\n`;
+const addressed = (id) => `relay addressed get ${id}`;
+const IDS = ['0123456789abcdef', 'fedcba9876543210'];
+const stopEnvelope = ({ executionNum, fullyIdle, conversationId = 'conv-1' }) => JSON.stringify({ schema: 2, type: 'event', subscriber: 'stop-guard',
+  event: { schema: 2, kind: 'turn-end', harness: 'agy', nativeEvent: 'Stop', cwd: '/work', identity: { status: 'valid', value: { agentId: `agy:${conversationId}`, sessionId: conversationId } },
+    facts: { executionNum: { status: 'valid', value: executionNum }, fullyIdle: { status: 'valid', value: fullyIdle }, terminationReason: { status: 'valid', value: 'NO_TOOL_CALL' } },
+    tool: null, private: {} } });
+
+/**
+ * A synthetic agy Stop-probe run on disk, built line by line in timeline order: driver, model and Stop lines, the
+ * Stop's capture record, its guard line and its native record. `finish` writes the timeline and the run records.
+ */
+async function agyStopRun(t, probe) {
+  const { PROBES, MAIN_MODEL } = await load('agy.mjs');
+  const run = realpathSync(scratch(t)), M = 'abc123', cid = 'conv-1';
+  for (const name of ['subs', 'native', 'requests', 'work', 'capture', 'state']) mkdirSync(join(run, name), { recursive: true });
+  const write = (path, value) => writeFileSync(join(run, path), typeof value === 'string' ? value : JSON.stringify(value));
+  const lines = [];
+  let clock = 10000, pid = 100, n = 0;
+  const line = (fields) => { clock += 100; lines.push({ ...fields, at: clock }); return lines.length - 1; };
+  const expect = PROBES[probe].expect({ marker: M, timeline: join(run, 'timeline.jsonl') });
+  const b = {
+    run, M, expect, lines,
+    turn: (turn) => line({ source: 'driver', kind: 'turn', turn }),
+    phase: (phase, cause) => line({ source: 'driver', phase, cause }),
+    driver: (fields) => line({ source: 'driver', ...fields }),
+    wait: (ms) => { clock += ms; },
+    model: (texts, main = true) => {
+      n += 1; line({ source: 'model', n, main });
+      write(`requests/model-${n}.json`, { route: `/v1beta/models/${main ? MAIN_MODEL : 'lite'}:streamGenerateContent?alt=sse`, model: main ? MAIN_MODEL : 'lite', main,
+        body: { contents: texts.map((text) => ({ role: 'user', parts: [{ text }] })) } });
+      return n;
+    },
+    stop: ({ executionNum, fullyIdle = true, terminationReason = 'NO_TOOL_CALL', guard = null, stdout = '', stderr = '', status = 0, native = true, capture = true, answered = true }) => {
+      pid += 1;
+      const start = line({ source: 'hook', edge: 'start', event: 'Stop', conversationId: cid, executionNum, phase: null, pid });
+      const startAt = lines[start].at;
+      if (native) write(`native/${startAt + 1}-${pid + 5000}-native-Stop-Stop.json`, { hookEventName: 'Stop', conversationId: cid, executionNum, fullyIdle });
+      if (guard) line({ source: 'guard', id: null, reason: null, ...guard, executionNum, fullyIdle, conversationId: cid });
+      if (!answered) return;
+      const record = `${startAt}-${pid}-Stop.json`;
+      if (capture) write(`capture/${record}`, { event: 'Stop', argv: ['relay', 'hook', 'Stop'], stdin: JSON.stringify({ conversationId: cid, hookEventName: 'Stop', executionNum, fullyIdle, terminationReason }),
+        stdout, stderr, status, signal: null, start: startAt, end: startAt + 50, subscribersSha256: null, phase: null });
+      line({ source: 'hook', edge: 'end', event: 'Stop', conversationId: cid, executionNum, phase: null, pid, status, signal: null, record });
+    },
+    finish: () => {
+      write('probe.json', { schema: 1, harness: 'agy', version: '1.6.1', sessionMode: 'interactive', platform: 'linux', probe, marker: M,
+        relay: { commit: 'f'.repeat(40), dirty: false }, expect });
+      write('timeline.jsonl', lines.map((entry) => `${JSON.stringify(entry)}\n`).join(''));
+      for (const [name, value] of [['survivors.json', []], ['lifetimes.json', []], ['kills.json', []], ['reap.json', { status: 0, stdout: '', stderr: '' }]]) write(name, value);
+      return run;
+    },
+  };
+  return b;
+}
+
+/**
+ * Two stop-retry turns; `turns[i]` overrides turn i: its denial `id`, what the following main request carries
+ * (`own`, `old` for only the earlier marker, `none` for no following request, `later` for one request without the
+ * marker before the one with it), `refire`, `third`, `captureDenial` and `nativeRefire`.
+ */
+async function stopRetryRun(t, turns = []) {
+  const b = await agyStopRun(t, 'stop-retry');
+  const history = [];
+  for (const [i, defaultId] of IDS.entries()) {
+    const o = { id: defaultId, following: 'own', refire: true, third: false, captureDenial: true, nativeRefire: true, ...turns[i] };
+    b.turn(i + 1);
+    history.push(`probe stop retry ${i + 1}`);
+    b.model([...history]);
+    b.stop({ executionNum: 0, guard: { policy: 'first', decision: 'deny', id: o.id, reason: addressed(o.id) }, stdout: continueReply(addressed(o.id)), stderr: `${addressed(o.id)}\n`, capture: o.captureDenial });
+    if (o.following === 'later') b.model([...history]);
+    if (o.following === 'own' || o.following === 'later') history.push(addressed(o.id));
+    if (o.following !== 'none') b.model([...history]);
+    if (o.refire) b.stop({ executionNum: 1, guard: { policy: 'first', decision: 'allow' }, native: o.nativeRefire });
+    if (o.third) b.stop({ executionNum: 2, guard: { policy: 'first', decision: 'allow' } });
+    b.wait(10000);
+  }
+  return b;
+}
+
+const retryCheck = (verdict) => verdict.checks.filter((check) => check.name === 'retry Stop');
+
+test('stop-retry passes on two clean turns, with exactly one retry Stop check carrying both turns', async (t) => {
+  // Break caught: a verdict that never credits a real continuation, or one check per turn that contract cells can mask.
+  const { loadRun, judgeRun } = await load('verdict.mjs');
+  const verdict = judgeRun(loadRun((await stopRetryRun(t)).finish()));
+  assert.equal(verdict.passed, true, JSON.stringify(verdict.checks.filter((c) => c.status !== 'passed')));
+  assert.equal(retryCheck(verdict).length, 1);
+  assert.match(retryCheck(verdict)[0].detail, /turn 1: .*turn 2: /);
+  assert.deepEqual(verdict.findings.stopRetry.map((turn) => [turn.turn, turn.id, turn.problems.length]), [[1, IDS[0], 0], [2, IDS[1], 0]]);
+});
+
+test('stop-retry fails a continuation that shows only the earlier marker, or a denial that reuses an earlier ID', async (t) => {
+  // Break caught: a repeated Stop crediting history (Review Focus 2): agy's retryFlag is not-applicable, so this is the only protection.
+  const { loadRun, judgeRun } = await load('verdict.mjs');
+  for (const turns of [[{}, { following: 'old' }], [{}, { id: IDS[0] }]]) {
+    const verdict = judgeRun(loadRun((await stopRetryRun(t, turns)).finish()));
+    assert.equal(retryCheck(verdict).length, 1);
+    assert.equal(retryCheck(verdict)[0].status, 'failed', JSON.stringify(turns));
+    assert.deepEqual(verdict.findings.stopRetry.map((turn) => turn.problems.length > 0), [false, true], JSON.stringify(turns));
+  }
+});
+
+test('stop-retry fails a marker that reaches a later main request but not the immediately following one', async (t) => {
+  // Break caught: crediting a marker found anywhere after the denial rather than in the continuation itself.
+  const { loadRun, judgeRun } = await load('verdict.mjs');
+  const verdict = judgeRun(loadRun((await stopRetryRun(t, [{ following: 'later' }])).finish()));
+  assert.equal(retryCheck(verdict)[0].status, 'failed');
+  assert.match(verdict.findings.stopRetry[0].problems.join(' '), /immediately following/);
+});
+
+test('stop-retry fails a missing capture record for a denial, a missing re-fire, a third Stop and a re-fire the native recorder missed', async (t) => {
+  // Break caught: a denial with no producer, or a turn that did not re-fire exactly once, passing.
+  const { loadRun, judgeRun } = await load('verdict.mjs');
+  for (const turn of [{ captureDenial: false }, { refire: false }, { third: true }, { nativeRefire: false }, { following: 'none' }]) {
+    const verdict = judgeRun(loadRun((await stopRetryRun(t, [turn])).finish()));
+    assert.equal(retryCheck(verdict).length, 1);
+    assert.equal(retryCheck(verdict)[0].status, 'failed', JSON.stringify(turn));
+    assert.deepEqual(verdict.findings.stopRetry.map((entry) => entry.problems.length > 0), [true, false], JSON.stringify(turn));
+  }
+});
+
+test('a failed first Stop turn and a good second one, or the reverse, both give drift for the agy Stop guard through contractBlock', async (t) => {
+  // Break caught: a good second continuation masking a failed first one in the contract cells (Review Focus 6).
+  const { loadRun, judgeRun } = await load('verdict.mjs');
+  const { contractBlock } = await import(pathToFileURL(join(root, 'scripts/hook-qualification/contract/cells.mjs')).href);
+  const block = (verdict) => contractBlock({ harness: 'agy', version: '1.6.1', mode: 'interactive', platform: 'linux', relayCommit: 'f'.repeat(40), at: '2026-12-21', note: 'test',
+    routes: [{ event: 'Stop', role: 'guard', kind: 'turn-end' }], label: 'test', probes: { 'stop-retry': verdict },
+    selection: () => ({ finding: { status: 'unknown', evidence: ['no selection'] }, cases: [] }), decode: () => ({ status: 'unknown', evidence: ['no decode'] }), notApplicable: () => null });
+  const cells = async (turns) => { const [route] = block(judgeRun(loadRun((await stopRetryRun(t, turns)).finish()))).routes; return [route.liveDelivery.status, route.nativeReply.status, route.retryFlag.status]; };
+  assert.deepEqual(await cells([]), ['passed', 'passed', 'not-applicable']);
+  assert.deepEqual(await cells([{ following: 'none' }, {}]), ['drift', 'drift', 'not-applicable']);
+  assert.deepEqual(await cells([{}, { following: 'old' }]), ['drift', 'drift', 'not-applicable']);
+});
+
+/**
+ * A stop-fail-open run: the missing and timed-out guard phases, then the explicit denial. `o` breaks one part: the
+ * missing guard's reply, a continuation or re-fire after an idle phase's reply, the denial's following request.
+ */
+async function failOpenRun(t, o = {}) {
+  const b = await agyStopRun(t, 'stop-fail-open');
+  const [missing, timeout, denial] = b.expect.failOpen.phases;
+  const reason = denial.reason;
+  b.phase(missing.name, missing.cause); b.turn(1);
+  b.model(['probe fail-open 1']);
+  b.stop({ executionNum: 0, stdout: o.missingStdout ?? '', stderr: o.missingStderr ?? 'EXECUTABLE_NOT_FOUND: guard stop-guard Stop: relay-probe-missing not found\n' });
+  if (o.afterMissing === 'main') b.model(['probe fail-open 1', 'continued']);
+  if (o.afterMissing === 'refire') b.stop({ executionNum: 1 });
+  b.wait(10000);
+  b.phase(timeout.name, timeout.cause); b.turn(2);
+  b.model(['probe fail-open 2']);
+  b.stop({ executionNum: 0, stderr: 'GUARD_FAILED: guard stop-guard timed-out\n' });
+  if (o.afterTimeout === 'main') b.model(['probe fail-open 2', 'continued']);
+  if (o.afterTimeout === 'refire') b.stop({ executionNum: 1 });
+  b.wait(10000);
+  b.phase(denial.name, denial.cause); b.turn(3);
+  b.model(['probe fail-open 3']);
+  b.stop({ executionNum: 0, guard: { policy: 'exact', decision: 'deny', reason }, stdout: continueReply(reason), stderr: `${reason}\n` });
+  if (o.denial !== 'ignored') {
+    b.model(['probe fail-open 3', o.denial === 'dropped' ? 'some other text' : reason]);
+    b.stop({ executionNum: 1, guard: { policy: 'exact', decision: 'allow' } });
+  }
+  if (o.timeoutLine) b.driver({ kind: 'timeout', turn: 3, waitedMs: 60000 });
+  return b;
+}
+
+const failOpenStatus = (verdict) => Object.fromEntries(verdict.checks.filter((c) => c.name.startsWith('fail-open Stop ')).map((c) => [c.name.slice('fail-open Stop '.length), c.status]));
+
+test('stop-fail-open passes on fail-open replies that left agy idle and on a denial agy continued with its exact reason', async (t) => {
+  // Break caught: no producer for relay's agy Stop fail-open, or an explicit denial agy ignored passing.
+  const { loadRun, judgeRun } = await load('verdict.mjs');
+  const verdict = judgeRun(loadRun((await failOpenRun(t)).finish()));
+  assert.equal(verdict.passed, true, JSON.stringify(verdict.checks.filter((c) => c.status !== 'passed')));
+  assert.deepEqual(failOpenStatus(verdict), { missing: 'passed', timeout: 'passed', denial: 'passed' });
+});
+
+test('stop-fail-open fails a continue on a missing guard, a reply with no diagnostic, and a continuation or re-fire after an idle phase\'s reply', async (t) => {
+  // Break caught: crediting relay's empty reply while agy kept the turn going.
+  const { loadRun, judgeRun } = await load('verdict.mjs');
+  const statusOf = async (o) => failOpenStatus(judgeRun(loadRun((await failOpenRun(t, o)).finish())));
+  assert.equal((await statusOf({ missingStdout: continueReply('held') })).missing, 'failed');
+  assert.equal((await statusOf({ missingStderr: '' })).missing, 'failed');
+  assert.deepEqual(await statusOf({ afterMissing: 'main' }), { missing: 'failed', timeout: 'passed', denial: 'passed' });
+  assert.deepEqual(await statusOf({ afterMissing: 'refire' }), { missing: 'failed', timeout: 'passed', denial: 'passed' });
+  assert.deepEqual(await statusOf({ afterTimeout: 'main' }), { missing: 'passed', timeout: 'failed', denial: 'passed' });
+  assert.deepEqual(await statusOf({ afterTimeout: 'refire' }), { missing: 'passed', timeout: 'failed', denial: 'passed' });
+});
+
+test('stop-fail-open fails an ignored denial, a dropped reason and a turn that did not complete in time', async (t) => {
+  // Break caught: an explicit denial counted without agy continuing on its exact reason.
+  const { loadRun, judgeRun } = await load('verdict.mjs');
+  for (const o of [{ denial: 'ignored' }, { denial: 'dropped' }, { timeoutLine: true }]) {
+    assert.deepEqual(failOpenStatus(judgeRun(loadRun((await failOpenRun(t, o)).finish()))), { missing: 'passed', timeout: 'passed', denial: 'failed' }, JSON.stringify(o));
+  }
+});
+
+test('the stopguard modes: first draws a fresh ID per denial, wake denies only the idle first Stop, exact replies with its reason once per turn', (t) => {
+  // Break caught: a reused marker, a wake guard denying the busy Stop, or an exact guard that loops agy.
+  const logs = scratch(t), timeline = join(logs, 'timeline.jsonl');
+  const reply = (args, facts) => JSON.parse(sub(logs, ['stopguard', ...args.slice(0, 1), timeline, ...args.slice(1)], stopEnvelope(facts)).stdout);
+  const first = [reply(['first'], { executionNum: 0, fullyIdle: true }), reply(['first'], { executionNum: 0, fullyIdle: true }), reply(['first'], { executionNum: 1, fullyIdle: true })];
+  assert.deepEqual(first.map((r) => r.decision), ['deny', 'deny', 'allow']);
+  assert.match(first[0].reason, /^relay addressed get [0-9a-f]{16}$/);
+  assert.notEqual(first[0].reason, first[1].reason);
+  const wake = [reply(['wake'], { executionNum: 0, fullyIdle: false }), reply(['wake'], { executionNum: 0, fullyIdle: true }), reply(['wake'], { executionNum: 1, fullyIdle: true })];
+  assert.deepEqual(wake.map((r) => r.decision), ['allow', 'deny', 'allow']);
+  assert.match(wake[1].reason, /^relay addressed get [0-9a-f]{16}$/);
+  const exact = [reply(['exact', 'PROBE exact reason'], { executionNum: 0, fullyIdle: true }), reply(['exact', 'PROBE exact reason'], { executionNum: 1, fullyIdle: true }),
+    reply(['exact', 'PROBE exact reason'], { executionNum: 2, fullyIdle: true })];
+  assert.deepEqual(exact, [{ decision: 'deny', reason: 'PROBE exact reason' }, { decision: 'allow' }, { decision: 'allow' }]);
+  const lines = timelineOf(timeline);
+  assert.deepEqual(lines.map(({ source, policy, decision, executionNum, fullyIdle, conversationId }) => ({ source, policy, decision, executionNum, fullyIdle, conversationId })),
+    [...first.map((r, i) => ({ policy: 'first', r, i })), ...wake.map((r, i) => ({ policy: 'wake', r, i })), ...exact.map((r, i) => ({ policy: 'exact', r, i }))].map(({ policy, r, i }) => ({
+      source: 'guard', policy, decision: r.decision, executionNum: policy === 'first' ? [0, 0, 1][i] : policy === 'wake' ? [0, 0, 1][i] : i,
+      fullyIdle: policy === 'wake' ? i > 0 : true, conversationId: 'conv-1' })));
+  assert.deepEqual(lines.filter((line) => line.decision === 'deny').map((line) => line.reason), [first[0].reason, first[1].reason, wake[1].reason, 'PROBE exact reason']);
+  assert.deepEqual(lines.filter((line) => line.policy !== 'exact' && line.decision === 'deny').map((line) => addressed(line.id)), [first[0].reason, first[1].reason, wake[1].reason]);
+  assert.notEqual(sub(logs, ['stopguard', 'never', timeline], stopEnvelope({ executionNum: 0, fullyIdle: true })).status, 0, 'an unknown policy fails, never allows');
+});
+
+test('the stopguard writer\'s log records, written through relay\'s agy Stop hook and read by records(), carry its mode, kind, event and typed facts', async (t) => {
+  // Break caught: a hyphenated mode that records() misparses, or a guard deciding on facts relay never delivered.
+  const { records } = await load('verdict.mjs');
+  const candidate = await candidateRuntime();
+  const { AGY_BINDINGS } = await import(pathToFileURL(join(root, 'scripts/hook-qualification/hook-settings.mjs')).href);
+  const run = realpathSync(scratch(t)), subs = join(run, 'subs'), bin = join(run, 'bin'), timeline = join(run, 'timeline.jsonl');
+  for (const path of [subs, bin, join(run, 'state'), join(run, 'home'), join(run, 'work')]) mkdirSync(path, { recursive: true });
+  writeFileSync(join(bin, 'relay-probe-sub'), `#!/bin/sh\nexec '${process.execPath}' '${join(dir, 'subscriber.mjs')}' "$@"\n`, { mode: 0o700 });
+  const subscribersPath = join(run, 'subscribers.json');
+  writeFileSync(subscribersPath, JSON.stringify({ schema: 3, searchPath: [bin, '/usr/bin', '/bin'], subscribers: [
+    { name: 'stop-guard', role: 'guard', harnesses: ['agy'], kinds: ['turn-end'], argv: ['relay-probe-sub', subs, 'stopguard', 'first', timeline], timeoutMs: 5000 }] }), { mode: 0o600 });
+  const command = JSON.parse(candidate.planHooks({ text: '{}', harness: 'agy', relayBin: join(root, 'bin/relay.js'), nodeBin: process.execPath, subscribersPath, bindings: AGY_BINDINGS })).hooks.Stop[0].hooks[0].command;
+  // relay starts the guard in the payload's workspace, so it must exist.
+  const payload = readFileSync(join(AGY_FIXTURES, 'Stop.json'), 'utf8').replaceAll('<sandbox-home>', join(run, 'home')).replace('"/work/project"', JSON.stringify(join(run, 'work')));
+  const env = { PATH: [dirname(process.execPath), '/usr/bin', '/bin'].join(':'), HOME: join(run, 'home'), RELAY_STATE_DIR: join(run, 'state'), GEMINI_API_KEY: 'fake-key' };
+  const result = spawnSync('/bin/sh', ['-c', command], { input: payload, env, encoding: 'utf8', timeout: 30000 });
+  assert.equal(result.status, 0, result.stderr);
+  const [record, ...more] = records(subs);
+  assert.equal(more.length, 0);
+  assert.deepEqual([record.mode, record.kind, record.event], ['stopguard', 'turn-end', 'Stop']);
+  assert.deepEqual(record.body.event.facts.executionNum, { status: 'valid', value: 0 });
+  assert.deepEqual(record.body.event.facts.fullyIdle, { status: 'valid', value: true });
+  const [guard] = timelineOf(timeline);
+  assert.deepEqual([guard.source, guard.policy, guard.decision, guard.executionNum, guard.fullyIdle, guard.conversationId], ['guard', 'first', 'deny', 0, true, JSON.parse(payload).conversationId]);
+  assert.equal(record.body.stopguard.id, guard.id);
+  assert.equal(result.stdout, continueReply(addressed(guard.id)), 'relay encodes the denial as agy\'s continue with the guard\'s reason');
+});
+
+test('stop-wake records the fullyIdle false-then-true pair and whether the wake denial continued, as a fact', async (t) => {
+  // Break caught: a wake verdict that passes with no busy Stop, or that fails a woken turn agy did not continue.
+  const { loadRun, judgeRun } = await load('verdict.mjs');
+  const wakeRun = async ({ busy = true, continued = true } = {}) => {
+    const b = await agyStopRun(t, 'stop-wake');
+    const reason = addressed(IDS[0]);
+    b.turn(1); b.model(['probe wake']);
+    if (busy) b.stop({ executionNum: 0, fullyIdle: false, guard: { policy: 'wake', decision: 'allow' } });
+    b.wait(9000); b.model(['probe wake', 'woken']);
+    b.stop({ executionNum: 0, fullyIdle: true, guard: { policy: 'wake', decision: 'deny', id: IDS[0], reason }, stdout: continueReply(reason), stderr: `${reason}\n` });
+    if (continued) { b.model(['probe wake', 'woken', reason]); b.stop({ executionNum: 1, fullyIdle: true, guard: { policy: 'wake', decision: 'allow' } }); }
+    return judgeRun(loadRun(b.finish()));
+  };
+  const wakeCheck = (verdict) => verdict.checks.find((c) => c.name === 'wake Stop');
+  const good = await wakeRun();
+  assert.equal(good.passed, true, JSON.stringify(good.checks.filter((c) => c.status !== 'passed')));
+  assert.deepEqual([good.findings.wakeStop.continued, good.findings.wakeStop.refired], [true, true]);
+  assert.deepEqual(good.findings.wakeStop.stops.map((s) => [s.fullyIdle, s.executionNum]), [[false, 0], [true, 0], [true, 1]]);
+  const quiet = await wakeRun({ continued: false });
+  assert.equal(wakeCheck(quiet).status, 'passed', 'an uncontinued wake is an observation, not a failure');
+  assert.deepEqual([quiet.findings.wakeStop.denied, quiet.findings.wakeStop.continued, quiet.findings.wakeStop.refired], [true, false, false]);
+  assert.equal(wakeCheck(await wakeRun({ busy: false })).status, 'failed');
+});
+
+test('cancel records whether Stop arrived within 15 s and its fields, and a cancellation with no Stop is a fact, not a failure', async (t) => {
+  // Break caught: a missing Stop failing the probe, a late Stop credited, or an Escape the driver never sent passing.
+  const { loadRun, judgeRun } = await load('verdict.mjs');
+  const cancelRun = async ({ sendTool = true } = {}) => {
+    const b = await agyStopRun(t, 'cancel');
+    b.turn(1); b.model(['probe cancel held']);
+    b.driver({ kind: 'cancel', label: 'held' });
+    b.wait(16000);
+    b.turn(2); b.model(['probe cancel held', 'probe cancel tool']);
+    if (sendTool) b.driver({ kind: 'cancel', label: 'tool' });
+    b.wait(2000);
+    b.stop({ executionNum: 0, fullyIdle: true, terminationReason: 'USER_CANCELED' });
+    return judgeRun(loadRun(b.finish()));
+  };
+  const verdict = await cancelRun();
+  assert.equal(verdict.passed, true, JSON.stringify(verdict.checks.filter((c) => c.status !== 'passed')));
+  assert.deepEqual(verdict.checks.filter((c) => c.name.startsWith('cancel ')).map((c) => [c.name, c.status]), [['cancel held', 'passed'], ['cancel tool', 'passed']]);
+  const [held, tool] = verdict.findings.cancel;
+  assert.equal(held.stop, null);
+  assert.deepEqual({ ...tool.stop, afterMs: undefined }, { afterMs: undefined, terminationReason: 'USER_CANCELED', executionNum: 0, fullyIdle: true });
+  assert.ok(tool.stop.afterMs <= 15000);
+  assert.equal((await cancelRun({ sendTool: false })).checks.find((c) => c.name === 'cancel tool').status, 'failed');
+});
+
+test('a turn is complete only once a Stop end line has been followed by no hook or model line for the quiet period', async () => {
+  // Break caught: a driver swapping phases or sending the next turn while agy is still continuing.
+  const { turnComplete, TURN } = await load('agy.mjs');
+  assert.deepEqual(TURN, { quietMs: 10000, limitMs: 60000 });
+  const end = (at) => ({ source: 'hook', edge: 'end', event: 'Stop', at });
+  const lines = [{ source: 'driver', kind: 'turn', turn: 1, at: 0 }, { source: 'model', main: true, at: 100 }, { source: 'hook', edge: 'start', event: 'Stop', at: 200 }, end(300)];
+  assert.equal(turnComplete(lines, 0, 10299, 10000), false);
+  assert.equal(turnComplete(lines, 0, 10300, 10000), true);
+  assert.equal(turnComplete([...lines, { source: 'model', main: true, at: 400 }], 0, 99999, 10000), false, 'a continuation after the Stop is not quiet');
+  assert.equal(turnComplete([...lines, { source: 'guard', at: 400 }, { source: 'driver', kind: 'cancel', at: 500 }], 0, 10300, 10000), true, 'only hook and model lines break the quiet');
+  assert.equal(turnComplete(lines.slice(0, 3), 0, 99999, 10000), false, 'no Stop has ended');
+  assert.equal(turnComplete(lines, 4, 99999, 10000), false, 'the Stop belongs to an earlier turn');
+});
+
+test('every agy Stop probe admits its subscribers on AGY_BINDINGS, and stop-fail-open names its causes on its phases', async (t) => {
+  // Break caught: a probe whose guard config is refused only after agy has started.
+  const { probeConfigs, admitConfigs } = await load('cli.mjs');
+  const { PROBES, KINDS } = await load('agy.mjs');
+  const candidate = await candidateRuntime();
+  const run = realpathSync(scratch(t));
+  const dirs = Object.fromEntries(['subs', 'native', 'cfg', 'bin'].map((name) => [name, join(run, name)]));
+  const ctx = { marker: 'm', dirs, root: run, node: process.execPath, sub: join(dir, 'subscriber.mjs'), timeline: join(run, 'timeline.jsonl') };
+  for (const name of ['stop-retry', 'stop-wake', 'stop-fail-open', 'cancel']) {
+    const configs = probeConfigs({ definition: PROBES[name], ctx, harness: 'agy', dirs });
+    admitConfigs({ candidate, harness: 'agy', kinds: KINDS, relay: true, configs });
+  }
+  assert.deepEqual(PROBES['stop-fail-open'].phases(ctx).map((phase) => [phase.name, phase.cause]), [['missing', 'missing'], ['timeout', 'timeout'], ['denial', 'denial']]);
+  const guards = PROBES['stop-fail-open'].phases(ctx).map((phase) => phase.subscribers.find((spec) => spec.role === 'guard'));
+  assert.ok(guards[1].mode[0] === 'hang' && Number(guards[1].mode[1]) * 1000 > guards[1].timeoutMs, 'the timeout phase hangs past its timeoutMs');
+  assert.deepEqual(guards[2].mode.slice(0, 3), ['stopguard', 'exact', ctx.timeline]);
+  assert.deepEqual(PROBES['stop-retry'].subscribers(ctx).find((spec) => spec.role === 'guard').mode, ['stopguard', 'first', ctx.timeline]);
+  assert.deepEqual(PROBES['stop-wake'].subscribers(ctx).find((spec) => spec.role === 'guard').mode, ['stopguard', 'wake', ctx.timeline]);
+});
+
+test('a fake agy stop-retry run through cli.mjs denies each turn with a fresh marker that the continuation carries and passes its verdict', { skip: !hasTmux, timeout: 180000 }, async (t) => {
+  // Break caught: a Stop verdict with no producer (Review Focus 8): the live guard, shim, timeline and stand-in must give what the verdict reads.
+  const path = realpathSync(scratch(t));
+  const { runProbe } = await load('cli.mjs');
+  const { MAIN_MODEL } = await load('agy.mjs');
+  const output = join(path, 'run');
+  const verdict = await runProbe({ harness: 'agy', probe: 'stop-retry', output, harnessBin: fakeElf(join(path, 'agy')), hostEnv: { HOME: path },
+    harnessExec: () => [process.execPath, FAKE_AGY, MAIN_MODEL], network: () => ['lo'], turnTiming: { quietMs: 1000, limitMs: 30000 } });
+  assert.equal(verdict.passed, true, JSON.stringify(verdict.checks.filter((c) => c.status !== 'passed')));
+  assert.equal(retryCheck(verdict).length, 1);
+  const ids = verdict.findings.stopRetry.map((turn) => turn.id);
+  assert.equal(new Set(ids).size, 2);
+  const kinds = timelineOf(join(output, 'timeline.jsonl')).filter((line) => line.source === 'driver').map((line) => line.kind);
+  assert.deepEqual(kinds, ['turn', 'turn']);
+});
+
+test('a fake agy stop-fail-open run through cli.mjs fails open on the missing and hanging guard and continues on the exact denial', { skip: !hasTmux, timeout: 180000 }, async (t) => {
+  // Break caught: the fail-open verdict judged only on synthetic records that relay's real reply does not match.
+  const path = realpathSync(scratch(t));
+  const { runProbe } = await load('cli.mjs');
+  const { MAIN_MODEL } = await load('agy.mjs');
+  const output = join(path, 'run');
+  const verdict = await runProbe({ harness: 'agy', probe: 'stop-fail-open', output, harnessBin: fakeElf(join(path, 'agy')), hostEnv: { HOME: path },
+    harnessExec: () => [process.execPath, FAKE_AGY, MAIN_MODEL], network: () => ['lo'], turnTiming: { quietMs: 1000, limitMs: 30000 } });
+  assert.equal(verdict.passed, true, JSON.stringify(verdict.checks.filter((c) => c.status !== 'passed')));
+  assert.deepEqual(failOpenStatus(verdict), { missing: 'passed', timeout: 'passed', denial: 'passed' });
+  const driver = timelineOf(join(output, 'timeline.jsonl')).filter((line) => line.source === 'driver').map((line) => line.kind ?? `phase ${line.phase}`);
+  assert.deepEqual(driver, ['phase missing', 'turn', 'phase timeout', 'turn', 'phase denial', 'turn']);
+});
+
+// ---- agy containment, schedule and PreInvocation probes (outer-timeout, outer-kill, schedule, preinvocation) ----
+
+const RELAY_BIN = '/r/bin/relay.js';
+const relayHookArgv = (event) => ['/usr/bin/node', RELAY_BIN, 'hook', '--harness', 'agy', '--outer-ms', '60000', '--subscribers', '/run/cfg/subscribers.json', event];
+const shimArgv = (event) => ['/usr/bin/node', CAPTURE, '/run', event, '--', ...relayHookArgv(event)];
+const failedChecks = (verdict) => verdict.checks.filter((c) => c.status === 'failed').map((c) => c.name);
+const exercised = (verdict) => Object.fromEntries(Object.entries(verdict.findings.outerFailure.events).map(([event, entry]) => [event, entry.exercised]));
+
+/**
+ * A scratch directory for a fake agy run. Its cleanup, which also runs when the test fails or times out, first
+ * ends every process whose command line or environment names the directory (a tmux server, the fake agy, a relay
+ * hook or subscriber), then removes it.
+ */
+const fakeRunDir = (t) => {
+  const path = realpathSync(mkdtempSync(join(tmpdir(), 'relay-probes-')));
+  t.after(() => {
+    for (const name of readdirSync('/proc')) {
+      if (!/^\d+$/.test(name) || Number(name) === process.pid) continue;
+      let named = false;
+      for (const file of ['cmdline', 'environ']) { try { named ||= readFileSync(join('/proc', name, file), 'utf8').includes(path); } catch {} }
+      if (named) { try { process.kill(Number(name), 'SIGKILL'); } catch {} }
+    }
+    rmSync(path, { recursive: true, force: true });
+  });
+  return path;
+};
+
+/**
+ * A recorded agy outer-timeout or outer-kill run on disk: a hanging subscriber per event that relay contained, the
+ * hooks' relay state at <run>/hook-state (the RELAY_STATE_DIR probe.json records), and <run>/state left empty. `o`
+ * changes one part: `kills` replaces the kill records, `child` leaves an outstanding child record in the hooks' state.
+ */
+async function agyOuterRun(t, mode, o = {}) {
+  const { PROBES, MAIN_MODEL } = await load('agy.mjs');
+  const run = realpathSync(scratch(t)), M = 'abc123', stateDir = join(run, 'hook-state');
+  for (const name of ['subs', 'native', 'requests', 'work', 'state/children', 'hook-state/children']) mkdirSync(join(run, name), { recursive: true });
+  const write = (path, value) => writeFileSync(join(run, path), typeof value === 'string' ? value : JSON.stringify(value));
+  write('probe.json', { schema: 1, harness: 'agy', version: '1.6.1', sessionMode: 'interactive', platform: 'linux', probe: `outer-${mode}`, marker: M,
+    relay: { checkout: '/r', bin: RELAY_BIN, commit: 'f'.repeat(40), dirty: false }, stateDir, expect: PROBES[`outer-${mode}`].expect({ marker: M }) });
+  const envelope = (kind, nativeEvent) => JSON.stringify({ schema: 2, type: 'event', event: { kind, harness: 'agy', nativeEvent } });
+  write('subs/1000-11-hang-session-start-SessionStart.json', envelope('session-start', 'SessionStart'));
+  write('subs/5000-12-hang-turn-end-Stop.json', envelope('turn-end', 'Stop'));
+  write('lifetimes.json', [{ pid: 11, args: ['hang', '30'], firstSeen: 1000, lastSeen: 2000 }, { pid: 12, args: ['hang', '30'], firstSeen: 5000, lastSeen: 6000 }]);
+  write('kills.json', o.kills ?? (mode === 'kill' ? [{ at: 2000, pid: 21, event: 'SessionStart', argv: relayHookArgv('SessionStart') }, { at: 6000, pid: 22, event: 'Stop', argv: relayHookArgv('Stop') }] : []));
+  write('requests/model-1.json', { route: 'r', model: MAIN_MODEL, main: true, body: { contents: [{ role: 'user', parts: [{ text: `probe outer ${M}: reply` }] }] } });
+  write('timeline.jsonl', `${JSON.stringify({ source: 'model', n: 1, main: true, at: 4000 })}\n`);
+  if (o.child) write('hook-state/children/n1.json', { nonce: 'n1', child: { pid: 11 } });
+  for (const [name, value] of [['survivors.json', []], ['reap.json', { status: 0, stdout: '', stderr: '' }]]) write(name, value);
+  return { run, stateDir };
+}
+
+/** The outerFailure cell of agy's SessionStart notice and Stop guard routes, from outer-timeout and outer-kill verdicts. */
+async function outerCells(probes) {
+  const { contractBlock } = await import(pathToFileURL(join(root, 'scripts/hook-qualification/contract/cells.mjs')).href);
+  const block = contractBlock({ harness: 'agy', version: '1.6.1', mode: 'interactive', platform: 'linux', relayCommit: 'f'.repeat(40), at: '2026-12-21', note: 'test',
+    routes: [{ event: 'SessionStart', role: 'notice', kind: 'session-start' }, { event: 'Stop', role: 'guard', kind: 'turn-end' }], label: 'test', probes,
+    selection: () => ({ finding: { status: 'unknown', evidence: ['no selection'] }, cases: [] }), decode: () => ({ status: 'unknown', evidence: ['no decode'] }), notApplicable: () => null });
+  return block.routes.map((route) => route.outerFailure.status);
+}
+
+test('the child-record scan reads the hooks\' RELAY_STATE_DIR as the run recorded it, so an outstanding child there is never read as clean', async (t) => {
+  // Break caught: reading <run>/state passes clean while the hooks' state holds an outstanding child (Review Focus 3).
+  const { loadRun, judgeRun } = await load('verdict.mjs');
+  const judged = async (mode, o) => judgeRun(loadRun((await agyOuterRun(t, mode, o)).run));
+  const clean = await judged('timeout'), kill = await judged('kill');
+  assert.equal(clean.passed, true, JSON.stringify(clean.checks.filter((c) => c.status !== 'passed')));
+  assert.deepEqual(clean.findings.outerFailure.unrecorded, []);
+  assert.deepEqual(await outerCells({ 'outer-timeout': clean, 'outer-kill': kill }), ['passed', 'passed']);
+  const { run } = await agyOuterRun(t, 'timeout', { child: true });
+  assert.deepEqual(loadRun(run).children, { n1: 11 }, 'the child record in the recorded state directory, not <run>/state');
+  const outstanding = judgeRun(loadRun(run));
+  assert.deepEqual(outstanding.findings.outerFailure.unrecorded, ['relay reap']);
+  assert.deepEqual(await outerCells({ 'outer-timeout': outstanding, 'outer-kill': kill }), ['unknown', 'unknown']);
+  // An agy run that names no state directory has no child-record evidence rather than an empty one.
+  const unnamed = (await agyOuterRun(t, 'timeout')).run;
+  const meta = JSON.parse(readFileSync(join(unnamed, 'probe.json'), 'utf8'));
+  delete meta.stateDir;
+  writeFileSync(join(unnamed, 'probe.json'), JSON.stringify(meta));
+  assert.equal(loadRun(unnamed).children, null);
+  assert.deepEqual(judgeRun(loadRun(unnamed)).findings.outerFailure.unrecorded, ['child records']);
+});
+
+test('relay reap and the registry snapshot use the RELAY_STATE_DIR the harness module set, never a fixed <run>/state', async (t) => {
+  // Break caught: reap and the registry check reading another directory than the hooks' and passing clean (Review Focus 3).
+  const { hookStateDir, reapRelay, snapshotRegistry } = await load('cli.mjs');
+  const run = realpathSync(scratch(t)), stateDir = join(run, 'hook-state'), cfgDir = join(run, 'cfg');
+  for (const path of [join(run, 'state'), cfgDir, stateDir]) mkdirSync(path, { recursive: true });
+  assert.equal(hookStateDir({ env: { RELAY_STATE_DIR: stateDir } }), stateDir);
+  assert.throws(() => hookStateDir({ env: {} }), /RELAY_STATE_DIR/);
+  assert.throws(() => hookStateDir({ env: { RELAY_STATE_DIR: 'state' } }), /RELAY_STATE_DIR/);
+  // A stand-in for relay that records the arguments and environment reap ran with.
+  const fakeRelay = join(run, 'fake-relay.mjs'), seen = join(run, 'reap-call.json');
+  writeFileSync(fakeRelay, `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(seen)}, JSON.stringify({ argv: process.argv.slice(2), env: process.env }));\nprocess.stderr.write('reaped\\n');\n`);
+  reapRelay({ node: process.execPath, relayBin: fakeRelay, root: run, cfgDir, stateDir });
+  const call = JSON.parse(readFileSync(seen, 'utf8'));
+  assert.equal(call.env.RELAY_STATE_DIR, stateDir);
+  assert.deepEqual(Object.keys(call.env).sort(), ['HOME', 'PATH', 'RELAY_STATE_DIR']);
+  assert.deepEqual(call.argv.slice(0, 3), ['reap', '--outer-ms', '10000']);
+  assert.deepEqual(JSON.parse(readFileSync(join(run, 'reap.json'), 'utf8')), { status: 0, stdout: '', stderr: 'reaped\n' });
+  writeFileSync(join(stateDir, 'agents.json'), JSON.stringify({ agents: { 'agy:c1': { id: 'agy:c1' } } }));
+  writeFileSync(join(run, 'state', 'agents.json'), JSON.stringify({ agents: {} }));
+  snapshotRegistry({ stateDir, root: run, log: () => {} });
+  assert.deepEqual(JSON.parse(readFileSync(join(run, 'registry.json'), 'utf8')), { agents: { 'agy:c1': { id: 'agy:c1' } } });
+});
+
+test('a kill counts for an event only when it reached the relay hook process, never a capture shim or another process', async (t) => {
+  // Break caught: a wrapper-only kill crediting an event's containment (Review Focus 10, plan round 3 C1).
+  const { loadRun, judgeRun, programIndex } = await load('verdict.mjs');
+  const judged = async (mode, o) => judgeRun(loadRun((await agyOuterRun(t, mode, o)).run));
+  const timeout = await judged('timeout');
+  const relayKills = await judged('kill');
+  assert.equal(relayKills.passed, true, JSON.stringify(relayKills.checks.filter((c) => c.status !== 'passed')));
+  assert.deepEqual(exercised(relayKills), { SessionStart: true, Stop: true });
+  assert.deepEqual(await outerCells({ 'outer-timeout': timeout, 'outer-kill': relayKills }), ['passed', 'passed']);
+  const kill = (pid, event, argv) => ({ at: 2000, pid, event, ...(argv ? { argv } : {}) });
+  const shimStop = await judged('kill', { kills: [kill(31, 'SessionStart', relayHookArgv('SessionStart')), kill(32, 'Stop', shimArgv('Stop'))] });
+  assert.deepEqual(exercised(shimStop), { SessionStart: true, Stop: false });
+  assert.deepEqual(shimStop.findings.outerFailure.uncreditedKills, [{ pid: 32, event: 'Stop', argv: shimArgv('Stop') }]);
+  assert.deepEqual(await outerCells({ 'outer-timeout': timeout, 'outer-kill': shimStop }), ['passed', 'unknown']);
+  const shimsOnly = await judged('kill', { kills: [kill(31, 'SessionStart', shimArgv('SessionStart')), kill(32, 'Stop', shimArgv('Stop'))] });
+  assert.deepEqual(exercised(shimsOnly), { SessionStart: false, Stop: false });
+  assert.deepEqual(failedChecks(shimsOnly), ['outer kill delivered']);
+  assert.deepEqual(await outerCells({ 'outer-timeout': timeout, 'outer-kill': shimsOnly }), ['unknown', 'unknown']);
+  // A process naming relay.js only as a later argument, and an agy kill record with no command, exercise nothing either.
+  const other = await judged('kill', { kills: [kill(41, 'Stop', ['/usr/bin/tail', '-f', RELAY_BIN, 'hook', 'Stop']), kill(42, 'SessionStart')] });
+  assert.deepEqual(exercised(other), { SessionStart: false, Stop: false });
+  // The script position is read as the survivor scan reads it.
+  assert.equal(programIndex(relayHookArgv('Stop'), [RELAY_BIN]), 1);
+  assert.equal(programIndex([RELAY_BIN, 'hook'], [RELAY_BIN]), 0);
+  assert.equal(programIndex(shimArgv('Stop'), [RELAY_BIN]), -1);
+});
+
+test('the agy schedule verdict keys each event\'s kind, and a mixed schedule whose every dispatch is interpretable passes as evidence', async () => {
+  // Break caught: serial SessionStart beside parallel Stop failing the run, when the spec makes it a valid observation.
+  const { judgeRun } = await load('verdict.mjs');
+  const { PROBES } = await load('agy.mjs');
+  const pair = (event, a, b) => [{ label: 'a', event, start: a, end: a + 2000 }, { label: 'b', event, start: b, end: b + 2000 }];
+  const judged = (schedule, expect = PROBES.schedule.expect()) => {
+    const base = passingRun();
+    return judgeRun({ ...base, subs: [], native: [], requests: [], work: [], schedule, meta: { ...base.meta, harness: 'agy', probe: 'schedule', expect } });
+  };
+  const status = (verdict) => verdict.checks.find((c) => c.name === 'schedule')?.status;
+  const mixed = judged([...pair('SessionStart', 0, 2001), ...pair('Stop', 10000, 10003)]);
+  assert.equal(mixed.passed, true, JSON.stringify(mixed.checks.filter((c) => c.status !== 'passed')));
+  assert.equal(mixed.findings.schedule.kind, 'mixed');
+  assert.deepEqual(mixed.findings.schedule.events, { SessionStart: 'serial', Stop: 'parallel' });
+  const same = judged([...pair('SessionStart', 0, 3), ...pair('Stop', 10000, 10003)]);
+  assert.deepEqual([status(same), same.findings.schedule.kind, same.findings.schedule.events], ['passed', 'parallel', { SessionStart: 'parallel', Stop: 'parallel' }]);
+  const twoStops = judged([...pair('SessionStart', 0, 3), ...pair('Stop', 10000, 10003), ...pair('Stop', 20000, 22001)]);
+  assert.deepEqual([status(twoStops), twoStops.findings.schedule.events.Stop], ['passed', 'mixed']);
+  assert.equal(status(judged([...pair('SessionStart', 0, 3), ...pair('Stop', 10000, 11500)])), 'failed', 'an unclear dispatch is not interpretable');
+  assert.equal(status(judged([...pair('SessionStart', 0, 3), ...pair('Stop', 10000, 10003).slice(0, 1)])), 'failed', 'an unpaired dispatch is not interpretable');
+  const missing = judged(pair('SessionStart', 0, 3));
+  assert.deepEqual([status(missing), missing.findings.schedule.events.Stop], ['failed', 'uninterpretable']);
+  // Claude Code and Codex keep their one-kind rule.
+  const oneKind = judged([...pair('SessionStart', 0, 2001), ...pair('Stop', 10000, 10003)], { schedule: { events: ['SessionStart', 'Stop'], labels: ['a', 'b'], holdMs: 2000 } });
+  assert.deepEqual([status(oneKind), oneKind.findings.schedule.events], ['failed', undefined]);
+});
+
+test('the inject recorder draws a fresh marker per call and appends its timeline line before agy can read the reply', async (t) => {
+  // Break caught: a reused marker, or a reply sent before (or without) its timeline line, so append order no longer says which request followed (C3).
+  const { records } = await load('verdict.mjs');
+  const { MARKER_PATTERN } = await load('gemini-stub.mjs');
+  const logs = realpathSync(scratch(t)), fifo = join(logs, 'timeline.fifo');
+  // A FIFO with no reader holds the recorder's append, so a reply that arrives before the test reads the line was sent first.
+  assert.equal(spawnSync('mkfifo', [fifo], { env: { PATH: '/usr/bin:/bin', HOME: logs } }).status, 0);
+  const call = async (invocationNum) => {
+    const payload = { hookEventName: 'PreInvocation', conversationId: 'conv-1', invocationNum, initialNumSteps: 1 };
+    const child = spawn(process.execPath, [join(dir, 'subscriber.mjs'), logs, 'inject', 'pre', fifo], { env: { PATH: '/usr/bin:/bin', HOME: logs }, stdio: ['pipe', 'pipe', 'pipe'] });
+    t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); });
+    let stdout = '';
+    child.stdout.on('data', (chunk) => { stdout += chunk; });
+    const closed = once(child, 'close');
+    child.stdin.end(JSON.stringify(payload));
+    await delay(800);
+    assert.equal(stdout, '', 'no reply before the timeline line is written');
+    const reading = readFile(fifo, 'utf8');
+    const [code] = await closed;
+    // A recorder that never appended leaves the reader waiting on a writer: open and close one so it reads nothing.
+    await delay(200);
+    try { closeSync(openSync(fifo, constants.O_WRONLY | constants.O_NONBLOCK)); } catch {}
+    const lines = (await reading).split('\n').filter(Boolean).map((line) => JSON.parse(line));
+    assert.equal(code, 0);
+    assert.equal(lines.length, 1);
+    return { line: lines[0], reply: JSON.parse(stdout), payload };
+  };
+  const calls = [await call(0), await call(1)];
+  for (const { line, reply, payload } of calls) {
+    assert.deepEqual(Object.keys(line).sort(), ['at', 'event', 'id', 'marker', 'payloadFile', 'source']);
+    assert.deepEqual([line.source, line.event], ['native', 'PreInvocation']);
+    assert.match(line.id, /^[0-9a-f]{16}$/);
+    assert.deepEqual(line.marker.match(new RegExp(MARKER_PATTERN.source, 'g')), [line.marker]);
+    assert.ok(line.marker.includes(line.id));
+    assert.deepEqual(Object.keys(reply), ['injectSteps']);
+    assert.equal(reply.injectSteps.length, 1);
+    assert.ok(reply.injectSteps[0].systemMessage.systemMessage.includes(line.marker), 'agy\'s injectSteps systemMessage carries the marker');
+    const record = JSON.parse(readFileSync(join(logs, line.payloadFile), 'utf8'));
+    assert.deepEqual({ ...record, inject: undefined }, { ...payload, inject: undefined });
+    assert.deepEqual(record.inject, { label: 'pre', id: line.id, marker: line.marker });
+  }
+  assert.notEqual(calls[0].line.marker, calls[1].line.marker);
+  assert.deepEqual(records(logs).map(({ mode, kind, event }) => [mode, kind, event]), [['inject', 'pre', 'PreInvocation'], ['inject', 'pre', 'PreInvocation']]);
+  const bare = sub(logs, ['inject', 'pre'], JSON.stringify({ hookEventName: 'PreInvocation' }));
+  assert.notEqual(bare.status, 0, 'inject without a TIMELINE fails and replies nothing');
+  assert.equal(bare.stdout, '');
+});
+
+/**
+ * A recorded preinvocation run on disk, written in timeline order from `steps`: `{ fire: {invocationNum, conversationId?} }`
+ * is an inject call (its native record and its timeline line), `{ main: [i, …] }` a main request carrying fire i's marker
+ * (in order), `{ aux: [i, …] }` an auxiliary request. `{ main: …, unlogged: true }` leaves the request's file out.
+ */
+async function preInvocationRun(t, steps) {
+  const { PROBES, MAIN_MODEL } = await load('agy.mjs');
+  const run = realpathSync(scratch(t)), M = 'abc123';
+  for (const name of ['subs', 'native', 'requests', 'work', 'state']) mkdirSync(join(run, name), { recursive: true });
+  const write = (path, value) => writeFileSync(join(run, path), typeof value === 'string' ? value : JSON.stringify(value));
+  const lines = [], markers = [];
+  let clock = 10000, pid = 200, n = 0;
+  for (const step of steps) {
+    clock += 100;
+    if (step.fire) {
+      pid += 1;
+      const id = (markers.length + 1).toString(16).padStart(16, '0'), marker = `RELAY-PROBE-MARKER-pre-${id}`;
+      markers.push(marker);
+      const payloadFile = `${clock}-${pid}-inject-pre-PreInvocation.json`;
+      write(`native/${payloadFile}`, { hookEventName: 'PreInvocation', conversationId: step.fire.conversationId ?? 'conv-1', invocationNum: step.fire.invocationNum,
+        initialNumSteps: 1, inject: { label: 'pre', id, marker } });
+      lines.push({ source: 'native', event: 'PreInvocation', id, marker, payloadFile, at: clock });
+    } else {
+      n += 1;
+      const main = step.main !== undefined;
+      const texts = ['probe preinvocation', ...(step.main ?? step.aux).map((i) => `PreInvocation probe marker ${markers[i]}`)];
+      if (!step.unlogged) write(`requests/model-${n}.json`, { route: 'r', model: main ? MAIN_MODEL : 'lite', main, body: { contents: texts.map((text) => ({ role: 'user', parts: [{ text }] })) } });
+      lines.push({ source: 'model', n, main, at: clock });
+    }
+  }
+  write('probe.json', { schema: 1, harness: 'agy', version: '1.6.1', sessionMode: 'interactive', platform: 'linux', probe: 'preinvocation', marker: M,
+    relay: { checkout: '/r', bin: RELAY_BIN, commit: 'f'.repeat(40), dirty: false }, stateDir: join(run, 'state'), expect: PROBES.preinvocation.expect({ marker: M }) });
+  write('timeline.jsonl', lines.map((line) => `${JSON.stringify(line)}\n`).join(''));
+  for (const [name, value] of [['survivors.json', []], ['lifetimes.json', []], ['kills.json', []], ['reap.json', { status: 0, stdout: '', stderr: '' }]]) write(name, value);
+  return { run, markers };
+}
+
+const preInvocation = async (t, steps) => {
+  const { loadRun, judgeRun } = await load('verdict.mjs');
+  const verdict = judgeRun(loadRun((await preInvocationRun(t, steps)).run));
+  return { verdict, status: verdict.checks.find((c) => c.name === 'preinvocation')?.status, found: verdict.findings.preInvocation };
+};
+const deliveries = (found) => found.fires.map((fire) => [fire.invocationNum, fire.request, fire.delivery]);
+
+test('preinvocation pairs each native line with the next main request in append order, skipping auxiliary ones, and records persistence', async (t) => {
+  // Break caught: a marker credited to a request it did not precede, or an auxiliary title request taken as the paired call.
+  const clean = await preInvocation(t, [{ fire: { invocationNum: 0 } }, { aux: [] }, { main: [0] }, { fire: { invocationNum: 1 } }, { main: [0, 1] }]);
+  assert.equal(clean.verdict.passed, true, JSON.stringify(clean.verdict.checks.filter((c) => c.status !== 'passed')));
+  assert.deepEqual(deliveries(clean.found), [[0, 2, 'delivered'], [1, 3, 'delivered']]);
+  assert.deepEqual(clean.found.fires.map((fire) => fire.initialNumSteps), [1, 1]);
+  assert.deepEqual(clean.found.unpairedRequests, []);
+  assert.deepEqual(clean.found.persistence, [{ request: 2, earlier: [], carried: [] }, { request: 3, earlier: [clean.found.fires[0].marker], carried: [clean.found.fires[0].marker] }]);
+  assert.deepEqual([clean.found.firedBeforeEveryCall, clean.found.everyMarkerReached], [true, true]);
+  const dropped = await preInvocation(t, [{ fire: { invocationNum: 0 } }, { main: [0] }, { fire: { invocationNum: 1 } }, { main: [1] }]);
+  assert.deepEqual(dropped.found.persistence[1].carried, [], 'an earlier marker that did not persist is recorded');
+  assert.equal(dropped.status, 'passed');
+});
+
+test('preinvocation records a marker that missed its paired request but reached a later one as late delivery, never delivered', async (t) => {
+  // Break caught: pairing that accepts a marker found in any later request as delivered.
+  const late = await preInvocation(t, [{ fire: { invocationNum: 0 } }, { main: [] }, { fire: { invocationNum: 1 } }, { main: [0, 1] }]);
+  assert.deepEqual(deliveries(late.found), [[0, 1, 'late'], [1, 2, 'delivered']]);
+  assert.deepEqual(late.found.fires[0].lateIn, 2);
+  assert.deepEqual([late.found.firedBeforeEveryCall, late.found.everyMarkerReached], [true, false]);
+  assert.equal(late.status, 'passed', 'late delivery is an observation, not a failed run');
+  const missing = await preInvocation(t, [{ fire: { invocationNum: 0 } }, { main: [] }, { main: [] }]);
+  assert.deepEqual(deliveries(missing.found), [[0, 1, 'missing']]);
+});
+
+test('preinvocation accounts for every main request once, recording unpaired requests and native lines as facts, and refuses two conversations', async (t) => {
+  // Break caught: an unpaired request credited to an earlier fire, or another conversation's requests judged as this run's.
+  const unpaired = await preInvocation(t, [{ main: [] }, { fire: { invocationNum: 0 } }, { main: [0] }, { fire: { invocationNum: 1 } }]);
+  assert.equal(unpaired.status, 'passed');
+  assert.deepEqual(unpaired.found.unpairedRequests, [1]);
+  assert.deepEqual(deliveries(unpaired.found), [[0, 2, 'delivered'], [1, null, 'unpaired']]);
+  assert.deepEqual([unpaired.found.firedBeforeEveryCall, unpaired.found.everyMarkerReached], [false, false]);
+  const doubled = await preInvocation(t, [{ fire: { invocationNum: 0 } }, { fire: { invocationNum: 0 } }, { main: [1] }]);
+  assert.deepEqual(deliveries(doubled.found), [[0, null, 'unpaired'], [0, 1, 'delivered']]);
+  const none = await preInvocation(t, [{ main: [] }, { main: [] }]);
+  assert.deepEqual([none.status, none.found.fires, none.found.unpairedRequests, none.found.firedBeforeEveryCall], ['passed', [], [1, 2], false]);
+  const two = await preInvocation(t, [{ fire: { invocationNum: 0 } }, { main: [0] }, { fire: { invocationNum: 0, conversationId: 'conv-2' } }, { main: [0, 1] }]);
+  assert.equal(two.status, 'failed');
+  assert.deepEqual(two.found.conversations, ['conv-1', 'conv-2']);
+  const unlogged = await preInvocation(t, [{ fire: { invocationNum: 0 } }, { main: [0], unlogged: true }]);
+  assert.deepEqual([unlogged.status, deliveries(unlogged.found)], ['failed', [[0, 1, 'unread']]]);
+});
+
+test('the agy outer probes hang a subscriber on both events with no tool file to read, and preinvocation puts one inject recorder on PreInvocation', async (t) => {
+  // Break caught: an outer verdict waiting on a guarded tool call agy never makes, or a PreInvocation recorder writing to another timeline.
+  const { probeConfigs, admitConfigs, probeSettings } = await load('cli.mjs');
+  const agy = await load('agy.mjs');
+  const candidate = await candidateRuntime();
+  const run = realpathSync(scratch(t));
+  const dirs = Object.fromEntries(['subs', 'native', 'cfg', 'bin'].map((name) => [name, join(run, name)]));
+  const ctx = { marker: 'm', dirs, root: run, node: process.execPath, sub: join(dir, 'subscriber.mjs'), timeline: join(run, 'timeline.jsonl') };
+  for (const name of ['outer-timeout', 'outer-kill', 'preinvocation']) {
+    admitConfigs({ candidate, harness: 'agy', kinds: agy.KINDS, relay: true, configs: probeConfigs({ definition: agy.PROBES[name], ctx, harness: 'agy', dirs }) });
+  }
+  for (const mode of ['timeout', 'kill']) {
+    const { outer } = agy.PROBES[`outer-${mode}`].expect(ctx);
+    assert.deepEqual([outer.mode, outer.events, outer.file], [mode, ['SessionStart', 'Stop'], undefined]);
+  }
+  assert.deepEqual(agy.PROBES.preinvocation.expect(ctx), { preinvocation: { event: 'PreInvocation' } });
+  const { agyGroup } = await import(pathToFileURL(join(root, 'scripts/hook-qualification/agy-hooks.mjs')).href);
+  const { table } = agyGroup(probeSettings({ module: agy, definition: agy.PROBES.preinvocation, ctx, candidate, harness: 'agy', node: process.execPath, relayBin: join(root, 'bin/relay.js'), subscribersPath: join(dirs.cfg, 'subscribers.json') }));
+  assert.equal(table.PreInvocation.length, 1);
+  assert.equal(table.PreInvocation[0].command, [process.execPath, ctx.sub, dirs.native, 'inject', 'pre', ctx.timeline].map((word) => `'${word}'`).join(' '));
+});
+
+test('fake agy outer-timeout and outer-kill runs through cli.mjs record the hooks\' state directory and credit only kills of relay itself', { skip: !hasTmux, timeout: 240000 }, async (t) => {
+  // Break caught: the outer probes' producer: the watcher's kill records, the recorded RELAY_STATE_DIR and the unwrapped command (Review Focus 3, 10).
+  const { runProbe } = await load('cli.mjs');
+  const { MAIN_MODEL } = await load('agy.mjs');
+  const { programIndex } = await load('verdict.mjs');
+  const path = fakeRunDir(t);
+  const results = {};
+  for (const mode of ['timeout', 'kill']) {
+    const output = join(path, mode);
+    const verdict = await runProbe({ harness: 'agy', probe: `outer-${mode}`, output, harnessBin: fakeElf(join(path, 'agy')), hostEnv: { HOME: path },
+      harnessExec: () => [process.execPath, FAKE_AGY, MAIN_MODEL], network: () => ['lo'] });
+    const record = JSON.parse(readFileSync(join(output, 'probe.json'), 'utf8'));
+    assert.equal(record.stateDir, join(output, 'state'), 'the RELAY_STATE_DIR agyEnvironment gave the session');
+    assert.equal(record.relay.bin, join(root, 'bin/relay.js'));
+    assert.equal(verdict.passed, true, JSON.stringify(verdict.checks.filter((c) => c.status !== 'passed')));
+    assert.deepEqual(exercised(verdict), { SessionStart: true, Stop: true });
+    if (mode === 'kill') {
+      const kills = JSON.parse(readFileSync(join(output, 'kills.json'), 'utf8'));
+      assert.ok(kills.length >= 2);
+      for (const kill of kills) assert.equal(programIndex(kill.argv, [record.relay.bin]), 1, JSON.stringify(kill));
+    }
+    results[`outer-${mode}`] = verdict;
+  }
+  assert.deepEqual(results['outer-timeout'].findings.outerFailure.behaviour.split('; ').map((part) => part.split(':')[0]), ['SessionStart', 'Stop']);
+});
+
+test('a fake agy preinvocation run through cli.mjs injects each marker before its main request and pairs it in append order', { skip: !hasTmux, timeout: 180000 }, async (t) => {
+  // Break caught: a PreInvocation verdict with no producer: the inject recorder's reply, its timeline line and the stand-in's model lines must give what pairing reads.
+  const { runProbe } = await load('cli.mjs');
+  const { MAIN_MODEL } = await load('agy.mjs');
+  const path = fakeRunDir(t), output = join(path, 'run');
+  const verdict = await runProbe({ harness: 'agy', probe: 'preinvocation', output, harnessBin: fakeElf(join(path, 'agy')), hostEnv: { HOME: path },
+    harnessExec: () => [process.execPath, FAKE_AGY, MAIN_MODEL], network: () => ['lo'] });
+  assert.equal(verdict.passed, true, JSON.stringify(verdict.checks.filter((c) => c.status !== 'passed')));
+  const found = verdict.findings.preInvocation;
+  assert.deepEqual(found.fires.map((fire) => [fire.invocationNum, fire.delivery]), [[0, 'delivered'], [1, 'delivered']]);
+  assert.deepEqual([found.firedBeforeEveryCall, found.everyMarkerReached, found.unpairedRequests], [true, true, []]);
+  assert.deepEqual(found.persistence[1].carried, [found.fires[0].marker]);
+  const order = timelineOf(join(output, 'timeline.jsonl')).map((line) => line.source === 'model' ? `model ${line.main}` : line.source);
+  assert.deepEqual(order, ['driver', 'native', 'model true', 'model false', 'native', 'model true']);
 });

@@ -54,7 +54,29 @@ export const MATCHER_FIELDS = Object.freeze({
 export const HARNESS_MATCHER_FIELDS = Object.freeze({
   'claude-code': MATCHER_FIELDS,
   codex: Object.freeze({ SessionStart: 'source', PreToolUse: 'tool_name', PostToolUse: 'tool_name' }),
+  // agy's SessionStart and Stop entries carry no matcher: a route key naming one is refused.
+  agy: Object.freeze({}),
 });
+
+/**
+ * The contract bindings for agy's relay lines, mirroring hq's rendered `hook --harness agy` lines. The
+ * candidate runtime's selectBindings and bindingsFor refuse agy, so the tooling carries its own list, in
+ * the shape planHooks takes.
+ * @type {readonly Readonly<{event: string, matcher: undefined, outerMs: number}>[]}
+ */
+export const AGY_BINDINGS = Object.freeze([
+  Object.freeze({ event: 'SessionStart', matcher: undefined, outerMs: 60000 }),
+  Object.freeze({ event: 'Stop', matcher: undefined, outerMs: 60000 }),
+]);
+
+/**
+ * The bindings a harness's probe files install: agy's own list, and the candidate runtime's selection
+ * for every other harness.
+ * @param {string} harness @param {{selectBindings: (harness: string) => any[]}} candidate
+ */
+export function bindingsOf(harness, candidate) {
+  return harness === 'agy' ? AGY_BINDINGS : candidate.selectBindings(harness);
+}
 
 /**
  * Split a relay route key (`Notification:idle_prompt`) into the native event and the matcher value it

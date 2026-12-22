@@ -1,0 +1,52 @@
+{
+  "schema": 1,
+  "note": "Route templates for agy's relay bindings (SessionStart and Stop): each holds the native payload, the pad field and the fixture reference, and no candidate digest. The agy contract run passes this file as its --manifest-set, so decode.mjs --live (compareLive) judges the agy selection run's payloads against the timed input built from these templates in the same run; the step-3 freezer builds its manifests from them and refuses a payload that differs. run.mjs refuses this set.",
+  "manifests": [
+    {
+      "schema": 1,
+      "harness": "agy",
+      "mode": "interactive",
+      "event": "SessionStart",
+      "fixture": "fixture",
+      "payload": {
+        "artifactDirectoryPath": "/home/u/.gemini/antigravity-cli/brain/qualification-SessionStart",
+        "conversationId": "qualification-SessionStart",
+        "lastUserInput": "",
+        "modelName": "gemini-3.8-flash-low",
+        "transcriptPath": "/home/u/.gemini/antigravity-cli/brain/qualification-SessionStart/.system_generated/logs/transcript_full.jsonl",
+        "workspacePaths": [
+          "/work/project"
+        ]
+      },
+      "padField": [
+        "lastUserInput"
+      ],
+      "note": "The fields of agy 1.4.12's recorded SessionStart payload (tests/fixtures/agy/SessionStart.json), with the sandbox home made absolute and a qualification conversationId; padded on lastUserInput, which relay does not decode, so every decoded field stays valid at the workload's payloadBytes. Provisional until the 1.6.1 selection pilot shows the payload agy 1.6.1 sends."
+    },
+    {
+      "schema": 1,
+      "harness": "agy",
+      "mode": "interactive",
+      "event": "Stop",
+      "fixture": "fixture",
+      "payload": {
+        "artifactDirectoryPath": "/home/u/.gemini/antigravity-cli/brain/qualification-Stop",
+        "conversationId": "qualification-Stop",
+        "error": "",
+        "executionNum": 0,
+        "fullyIdle": true,
+        "lastUserInput": "",
+        "modelName": "gemini-3.8-flash-low",
+        "terminationReason": "NO_TOOL_CALL",
+        "transcriptPath": "/home/u/.gemini/antigravity-cli/brain/qualification-Stop/.system_generated/logs/transcript_full.jsonl",
+        "workspacePaths": [
+          "/work/project"
+        ]
+      },
+      "padField": [
+        "lastUserInput"
+      ],
+      "note": "The fields of agy 1.4.12's recorded Stop payload (tests/fixtures/agy/Stop.json), with the sandbox home made absolute and a qualification conversationId; padded on lastUserInput, which relay does not decode, so every decoded field stays valid at the workload's payloadBytes. Provisional until the 1.6.1 selection pilot shows the payload agy 1.6.1 sends."
+    }
+  ]
+}

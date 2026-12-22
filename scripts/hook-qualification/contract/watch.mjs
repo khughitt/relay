@@ -9,11 +9,11 @@ import { performance } from 'node:perf_hooks';
 import { paths } from '../../../src/bus/paths.js';
 import { withLock } from '../../../src/bus/lock.js';
 import { readStore, storePath, updateStore } from '../../../src/qualification/index.js';
-import { activeAlarms, clearAlarm, driftId, driftText, mergedFor, namedFiles, recoveredCheck, reminderDue, summaryNotice, upsertAlarm, wiresHarness, wiringOf } from './alarms.mjs';
+import { activeAlarms, clearAlarm, driftId, driftText, hookTable, mergedFor, namedFiles, recoveredCheck, reminderDue, summaryNotice, upsertAlarm, wiresHarness, wiringOf } from './alarms.mjs';
 import { promoteHarness } from './promote.mjs';
 import { notifyRaised, runAttempt } from './attempt.mjs';
 import { retryCause } from './attempts.mjs';
-import { PROBED } from './host.mjs';
+import { PROBED, RUNNABLE } from './host.mjs';
 
 /**
  * @typedef {import('./attempt.mjs').Host} Host
@@ -24,14 +24,15 @@ import { PROBED } from './host.mjs';
 export const watchLockPath = (env) => join(paths(env).stateDir, 'qualification', 'watch.lock');
 
 /**
- * Re-checks a drift alarm against freshly read hook tables (the declared settings files, the cutover
- * targets and every file the alarm has named) and the installed version: clears it when the route has
+ * Re-checks a drift alarm against freshly read hook tables (the settings files declared for its harness, the
+ * cutover targets for Claude Code and Codex, and every file the alarm has named, which were declared for its
+ * harness too, so an agy alarm reads agy= files alone) and the installed version: clears it when the route has
  * recovered, else adds the files now found wired to those it names and refreshes its text. An alarm naming
  * a file outside this host's home clears only on the scan, in a pass and in `recovered` alike.
  * @param {Host} host @param {import("../../../src/types.js").ContractStore} store @param {import('./alarms.mjs').Alarm} alarm @param {string|null} installed @param {string} now
  */
 function recheck(host, store, alarm, installed, now) {
-  const files = [...host.settingsFiles(store), ...(alarm.files ?? [])];
+  const files = [...host.settingsFiles(store, alarm.harness), ...(alarm.files ?? [])];
   const wiring = wiringOf(alarm.harness, /** @type {string} */ (alarm.event), files, host.readSettings);
   const shared = namedFiles(alarm, wiring.filter((entry) => entry.wired !== false).map((entry) => entry.file)).filter((file) => host.outsideHome(file));
   const own = installed === null ? null : driftId({ harness: alarm.harness, version: installed, mode: alarm.mode, event: /** @type {string} */ (alarm.event),
@@ -118,9 +119,9 @@ async function versionAlarm(host, found) {
  * @param {Host} host @param {import("../../../src/types.js").ContractStore} store @param {string} harness
  */
 function inUse(host, store, harness) {
-  const wired = host.settingsFiles(store).filter((file) => {
+  const wired = host.settingsFiles(store, harness).filter((file) => {
     if (!existsSync(file)) return false;
-    try { return wiresHarness(JSON.parse(host.readSettings(file)).hooks, harness); } catch { return true; }
+    try { const table = hookTable(host.readSettings(file), harness); return wiresHarness(table.hooks, harness, table.format); } catch { return true; }
   });
   return [store.observations.length ? `${store.observations.length} contract observations in the host store` : null,
     store.cutovers.length ? `${store.cutovers.length} recorded cutovers` : null,
@@ -212,14 +213,15 @@ export async function watchPass(host, { detect, preflight }) {
 }
 
 /**
- * `recovered --alarm ID`: rereads the declared settings files, the cutover targets and the files the drift
- * alarm names, and clears it only when the alarm has named a file and no relay hook carrying the route key
- * remains in any of them, or the installed version now has the check observed (never for an alarm naming a
- * file outside this host's home).
+ * `recovered --alarm ID`: finds the alarm in the store of every harness the probe runs (PROBED) or a manual run
+ * takes (RUNNABLE), rereads the declared settings files, the cutover targets and the files the drift alarm names,
+ * and clears it only when the alarm has named a file and no relay hook carrying the route key remains in any of
+ * them, or the installed version now has the check observed (never for an alarm naming a file outside this host's
+ * home). `detect` gives the installed versions: a run-only harness's binary resolves through RUNNABLE, never PATH.
  * @param {Host} host @param {{id: string, detect: () => Detected[]}} options @returns {Promise<{recovered: boolean, reason: string}>}
  */
 export async function recoverAlarm(host, { id, detect }) {
-  for (const harness of Object.keys(PROBED)) {
+  for (const harness of [...Object.keys(PROBED), ...Object.keys(RUNNABLE)]) {
     const file = storePath(harness, host.env);
     const alarm = activeAlarms(await readStore(file, harness)).find((entry) => entry.id === id);
     if (!alarm) continue;

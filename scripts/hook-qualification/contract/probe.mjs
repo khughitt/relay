@@ -2,22 +2,30 @@
 // The probe a reserved attempt launches, inside a loopback-only network namespace: the routes selection
 // programs judged against the installer's own bindings over the host's hook table, decode --live against
 // the benchmark's timed inputs, and the live probes for the session mode. It writes block.json (the run's
-// contract block) or failure.json ({cause, established}) into its run directory and nothing elsewhere.
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+// contract block) or failure.json ({cause, established}, plus {pinned, found} for a changed binary) into its
+// run directory and nothing elsewhere.
+// agy: selection plans over --selection-input (a saved copy of hq's agy hooks file), the bindings are the
+// tooling's own (hook-settings.mjs bindingsOf), and the binary's identity is pinned: its sha256 must be the one
+// --expect-binary-sha256 grants before anything runs it, it is hashed again before each launch, and the identity
+// the selection run and each completed live probe recorded must be the pinned one (IdentityMismatch otherwise).
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { QUALIFICATION_ROLES } from '../../../src/install/qualification.js';
 import { compareLive, decodedOf } from '../decode.mjs';
+import { bindingsOf } from '../hook-settings.mjs';
 import { checkoutIdentity, interfaces, runProbe } from '../probes/cli.mjs';
 import { buildTimedInput } from '../run.mjs';
-import { judgeRoute, runSelection } from '../selection.mjs';
+import { agyConversations, judgeAgySelection, judgeRoute, recordedBinary, runSelection } from '../selection.mjs';
 import { contractBlock, decodeFinding, selectionFinding } from './cells.mjs';
-import { HARNESS_ERROR, readVersion } from './host.mjs';
+import { HARNESS_ERROR, readVersion, sha256Of } from './host.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../../..');
 /** The live probes each mode runs, in order. */
 export const LIVE = Object.freeze(['delivery', 'stop-retry', 'outer-timeout', 'outer-kill']);
-const PROBE_MODULES = { 'claude-code': '../probes/claude.mjs', codex: '../probes/codex.mjs' };
+const PROBE_MODULES = { 'claude-code': '../probes/claude.mjs', codex: '../probes/codex.mjs', agy: '../probes/agy.mjs' };
+/** Each harness's selection programs, run once per contract run; agy's conversation program takes no --program. */
+const PROGRAMS = { 'claude-code': ['routes', 'default'], codex: ['routes'], agy: ['conversations'] };
 // Claude Code -p reports a tool it does not offer, such as AskUserQuestion, as unknown.
 const UNKNOWN_ASK = /(?:Unknown tool|No such tool available):?\s*"?AskUserQuestion/i;
 
@@ -25,6 +33,48 @@ const UNKNOWN_ASK = /(?:Unknown tool|No such tool available):?\s*"?AskUserQuesti
 export class ProbeFailure extends Error {
   /** @param {string} cause @param {boolean} established */
   constructor(cause, established) { super(cause); this.established = established; }
+}
+
+/**
+ * @typedef {{path: string, sha256: string, version: string|null}} BinaryIdentity a binary's real path, sha256 and
+ *   `--version` (null where it was not run)
+ */
+
+/** @param {BinaryIdentity} identity */
+const showIdentity = ({ path, sha256, version }) => `${path} sha256 ${sha256} version ${version ?? 'not read'}`;
+
+/**
+ * The binary under test is not the one pinned (or granted): it was replaced, or a run recorded another binary or
+ * version. Never an unknown cell: the run stops and writes no block. Not established, so it is not retried
+ * without fresh authority.
+ */
+export class IdentityMismatch extends ProbeFailure {
+  /** @param {string} when @param {BinaryIdentity} pinned @param {BinaryIdentity|null} found */
+  constructor(when, pinned, found) {
+    super(`binary identity mismatch ${when}: pinned ${showIdentity(pinned)}; found ${found === null ? 'no recorded identity' : showIdentity(found)}`, false);
+    this.pinned = pinned;
+    this.found = found;
+  }
+}
+
+/**
+ * Throws IdentityMismatch unless the binary's bytes still hash to the pinned sha256. Nothing runs it here.
+ * @param {BinaryIdentity} pinned @param {string} when
+ */
+function rehash(pinned, when) {
+  const sha256 = sha256Of(pinned.path);
+  if (sha256 !== pinned.sha256) throw new IdentityMismatch(when, pinned, { path: pinned.path, sha256, version: null });
+}
+
+/**
+ * Throws IdentityMismatch unless the run directory's probe.json records exactly the pinned binary (path, sha256
+ * and version): a run that recorded none, or another, is refused.
+ * @param {BinaryIdentity} pinned @param {string} dir @param {string} when
+ */
+function recordedIs(pinned, dir, when) {
+  let found;
+  try { found = recordedBinary(dir); } catch { throw new IdentityMismatch(when, pinned, null); }
+  if (found.path !== pinned.path || found.sha256 !== pinned.sha256 || found.version !== pinned.version) throw new IdentityMismatch(when, pinned, found);
 }
 
 /**
@@ -52,43 +102,69 @@ function askUnknown(runDir) {
 }
 
 /**
- * Selection and decode findings for a probed harness: plan the installer's bindings over the host's hook
- * table, run the harness's selection programs (`routes` and `default` for Claude Code; `routes` for Codex),
- * judge every route on the run that elicits it, and compare each route's live payloads with its timed input
- * whenever `--manifest-set` names a manifest for that harness.
- * @param {{harness: string, runDir: string, mode: string, version: string, binary: string, label: string, bindings: {event: string}[],
- *   settings: string|null, manifestSets: string[], workload: string, checkout: string, run?: typeof runSelection}} options
+ * The selection file a harness's selection run starts from. Claude Code and Codex: the installer's own bindings
+ * planned over the host's hook table, as `relay install` would write them. agy: the saved copy of hq's agy hooks
+ * file itself (`settings`, from --selection-input), whose relay lines the agy selection run replaces with the
+ * planned ones; relay does not install agy settings.
+ * @param {{harness: string, runDir: string, settings: string|null, checkout: string, bindings: {event: string}[]}} options
  */
-export async function harnessSelection({ harness, runDir, mode, version, binary, label, bindings, settings, manifestSets, workload, checkout, run = runSelection }) {
+async function selectionFile({ harness, runDir, settings, checkout, bindings }) {
+  if (harness === 'agy') {
+    if (settings === null) throw new ProbeFailure('the agy selection run needs --selection-input, the saved copy of hq\'s agy hooks file', true);
+    return settings;
+  }
   const { planHooks } = await import(pathToFileURL(join(checkout, 'src/install/hooks.js')).href);
   const installer = join(runDir, 'installer');
   mkdirSync(installer, { recursive: true, mode: 0o700 });
-  // The installer's own bindings over the host's hook table, as `relay install` would write them here.
   const host = settings !== null && existsSync(settings) ? { hooks: JSON.parse(readFileSync(settings, 'utf8')).hooks ?? {} } : { hooks: {} };
   const settingsFile = join(installer, harness === 'codex' ? 'hooks.json' : 'settings.json');
   writeFileSync(settingsFile, planHooks({ text: JSON.stringify(host, null, 2), harness, relayBin: join(checkout, 'bin/relay.js'),
     subscribersPath: join(installer, 'subscribers.json'), nodeBin: process.execPath, bindings }), { mode: 0o600 });
+  return settingsFile;
+}
+
+/**
+ * The binary options a harness's selection run takes. @param {string} harness @param {string} binary @param {string} checkout
+ * @param {() => string[]} network
+ */
+const binaryOptions = (harness, binary, checkout, network) => harness === 'agy' ? { harnessBin: binary, relay: checkout, network }
+  : harness === 'codex' ? { codex: binary } : { claude: binary };
+
+/**
+ * Selection and decode findings for a probed harness: run the harness's selection programs (`routes` and
+ * `default` for Claude Code; `routes` for Codex, both over the installer's bindings planned over the host's hook
+ * table; agy's conversation program over the saved copy of hq's agy file), judge every route on the run that
+ * elicits it (agy: judgeAgySelection, per conversation), and compare each route's live payloads with its timed
+ * input whenever `--manifest-set` names a manifest for that harness. `runs` gives each program's run directory,
+ * or the error that ended it.
+ * @param {{harness: string, runDir: string, mode: string, version: string, binary: string, label: string, bindings: {event: string}[],
+ *   settings: string|null, manifestSets: string[], workload: string, checkout: string, run?: typeof runSelection, network?: () => string[]}} options
+ */
+export async function harnessSelection({ harness, runDir, mode, version, binary, label, bindings, settings, manifestSets, workload, checkout, run = runSelection, network = interfaces }) {
+  const settingsFile = await selectionFile({ harness, runDir, settings, checkout, bindings });
   /** @type {Record<string, string|{error: string}>} */
   const runs = {};
-  const programs = harness === 'codex' ? ['routes'] : ['routes', 'default'];
+  const programs = PROGRAMS[/** @type {keyof typeof PROGRAMS} */ (harness)];
   for (const program of programs) {
     const output = join(runDir, `selection-${program}`);
     try {
-      await run({ harness, settings: settingsFile, output, side: 'candidate', mode, program: program === 'default' ? null : program,
-        ...(harness === 'codex' ? { codex: binary } : { claude: binary }) });
+      await run({ harness, settings: settingsFile, output, side: 'candidate', mode, program: ['default', 'conversations'].includes(program) ? null : program,
+        ...binaryOptions(harness, binary, checkout, network) });
       runs[program] = output;
     } catch (error) { runs[program] = { error: error instanceof Error ? error.message : String(error) }; }
   }
-  const runFor = (/** @type {string} */ event) => runs[harness === 'claude-code' && event === 'SessionStart' ? 'default' : 'routes'];
+  const runFor = (/** @type {string} */ event) => runs[harness === 'agy' ? 'conversations' : harness === 'claude-code' && event === 'SessionStart' ? 'default' : 'routes'];
   const excused = (/** @type {string} */ event) => {
     const out = runFor(event);
     return harness === 'claude-code' && event === 'PreToolUse' && mode === 'print' && typeof out === 'string' && askUnknown(out) ? ['AskUserQuestion'] : [];
   };
   /** @type {Map<string, any>} */
   const judged = new Map(), decoded = new Map();
+  const agyReport = harness === 'agy' ? judgeAgy(runs.conversations) : null;
   for (const { event } of bindings) {
     const out = runFor(event);
     if (typeof out !== 'string') { judged.set(event, out); continue; }
+    if (agyReport !== null) { judged.set(event, 'error' in agyReport ? agyReport : agyReport.routes[event]); continue; }
     try { judged.set(event, judgeRoute([out], { harness, route: event, version, mode, notApplicable: excused(event) }).reports[0]); }
     catch (error) { judged.set(event, { error: error instanceof Error ? error.message : String(error) }); }
   }
@@ -110,41 +186,80 @@ export async function harnessSelection({ harness, runDir, mode, version, binary,
     }
   }
   return {
+    runs,
     selection: (/** @type {string} */ event) => selectionFinding(label, judged.get(event), event),
     decode: (/** @type {string} */ event) => decodeFinding(label, decoded.get(event), event, excused(event)),
   };
 }
 
 /**
+ * The agy selection verdict for both routes, judged per conversation against the driver's record, or the error
+ * that ended the run or the judging (each route's selection cell is then unknown).
+ * @param {string|{error: string}|undefined} out @returns {{routes: Record<string, any>}|{error: string}}
+ */
+function judgeAgy(out) {
+  if (out === undefined) return { error: 'the agy selection program did not run' };
+  if (typeof out !== 'string') return out;
+  try { return judgeAgySelection(out, { expected: agyConversations(out) }); }
+  catch (error) { return { error: error instanceof Error ? error.message : String(error) }; }
+}
+
+/**
  * The whole probe for one harness version and mode. Throws ProbeFailure for a run that cannot proceed;
  * otherwise returns the run's contract block.
- * @param {{harness: string, mode: string, version: string, runDir: string, binary: string, settings: string|null, manifestSets: string[],
- *   workload: string, checkout?: string, network?: () => string[], now?: () => Date}} options
+ * agy needs `selectionInput` (the saved copy of hq's agy file its selection plans over; `settings`, the live file,
+ * is not read here) and `expectSha256` (the sha256 the host-use grant authorizes). The binary's bytes are hashed
+ * before its `--version` is first read and compared with that grant, which with the version read pins
+ * {path, sha256, version}; they are hashed again before the selection launch, before each live probe's launch and
+ * before the closing `--version`, and the identity the selection run and each completed live probe recorded must
+ * be the pin. Any difference throws IdentityMismatch, which no probe's error handling turns into an unknown cell.
+ * `versionOf`, `liveProbe`, `selectionRun` and `identityOf` are the host's readVersion, runProbe, runSelection and
+ * checkoutIdentity, replaced in tests.
+ * @param {{harness: string, mode: string, version: string, runDir: string, binary: string, settings: string|null, selectionInput?: string|null,
+ *   expectSha256?: string|null, manifestSets: string[], workload: string, checkout?: string, network?: () => string[], now?: () => Date,
+ *   versionOf?: typeof readVersion, liveProbe?: typeof runProbe, selectionRun?: typeof runSelection, identityOf?: typeof checkoutIdentity}} options
  */
-export async function probeRun({ harness, mode, version, runDir, binary, settings, manifestSets, workload, checkout = ROOT, network = interfaces, now = () => new Date() }) {
+export async function probeRun({ harness, mode, version, runDir, binary, settings, selectionInput = null, expectSha256 = null, manifestSets, workload, checkout = ROOT,
+  network = interfaces, now = () => new Date(), versionOf = readVersion, liveProbe = runProbe, selectionRun = runSelection, identityOf = checkoutIdentity }) {
   const visible = network();
   if (visible.length !== 1 || visible[0] !== 'lo') throw new ProbeFailure(`interfaces ${visible.join(', ')} are visible; the probe runs only under bwrap --unshare-net`, true);
+  const agy = harness === 'agy';
+  if (agy && (selectionInput === null || expectSha256 === null)) throw new ProbeFailure('an agy probe needs --selection-input and --expect-binary-sha256', true);
+  /** @type {BinaryIdentity|null} */
+  const pin = agy ? { path: realpathSync(binary), sha256: /** @type {string} */ (expectSha256), version } : null;
   const read = (/** @type {string} */ when) => {
-    const found = readVersion(binary, process.env.PATH);
+    if (pin) rehash(pin, `before the ${when === 'at start' ? 'first' : 'closing'} --version`);
+    const found = versionOf(binary, process.env.PATH);
     if ('error' in found) throw new ProbeFailure(`${HARNESS_ERROR} ${when}: ${found.error}`, true);
     if (found.version !== version) throw new ProbeFailure(`${binary} is now ${found.version}, not the reserved ${version}`, false);
   };
   read('at start');
-  const identity = checkoutIdentity(checkout, ['bin', 'src', 'package.json']);
+  const identity = identityOf(checkout, ['bin', 'src', 'package.json']);
   if (identity.dirty) throw new ProbeFailure(`the relay checkout ${checkout} has uncommitted runtime changes (bin, src or package.json)`, true);
   const label = `contract probe ${basename(runDir)} (relay ${identity.commit.slice(0, 12)}, ${harness} ${version} ${mode})`;
   const module = await import(PROBE_MODULES[/** @type {keyof typeof PROBE_MODULES} */ (harness)]);
   const { bindingsFor } = await import(pathToFileURL(join(checkout, 'src/install/hooks.js')).href);
-  const bindings = bindingsFor(harness);
-  const findings = await harnessSelection({ harness, runDir, mode, version, binary, label, bindings, settings, manifestSets, workload, checkout });
+  // agy's bindings are the tooling's own contract list: the candidate runtime's bindingsFor refuses agy.
+  const bindings = bindingsOf(harness, { selectBindings: bindingsFor });
+  if (pin) rehash(pin, 'before the selection launch');
+  const findings = await harnessSelection({ harness, runDir, mode, version, binary, label, bindings, settings: agy ? selectionInput : settings, manifestSets, workload,
+    checkout, run: selectionRun, network });
+  if (pin && typeof findings.runs.conversations === 'string') recordedIs(pin, findings.runs.conversations, 'after the selection run');
   /** @type {Record<string, any>} */
   const probes = {};
   for (const name of LIVE) {
-    try { probes[name] = await runProbe({ harness, probe: name, output: join(runDir, `live-${name}`), mode, relay: checkout, harnessBin: binary, network }); }
-    catch (error) { probes[name] = { error: error instanceof Error ? error.message : String(error) }; }
+    const output = join(runDir, `live-${name}`);
+    try {
+      if (pin) rehash(pin, `before the ${name} probe's launch`);
+      probes[name] = await liveProbe({ harness, probe: name, output, mode, relay: checkout, harnessBin: binary, network });
+      if (pin) recordedIs(pin, output, `after the ${name} probe`);
+    } catch (error) {
+      if (error instanceof IdentityMismatch) throw error;
+      probes[name] = { error: error instanceof Error ? error.message : String(error) };
+    }
   }
   read('at the end');
-  const selectionNote = harness === 'codex' ? 'routes selection program' : 'routes and default selection programs';
+  const selectionNote = { codex: 'routes selection program', agy: 'conversations selection program over the saved agy hooks file' }[harness] ?? 'routes and default selection programs';
   return contractBlock({ harness, version, mode, platform: process.platform, relayCommit: identity.commit, at: now().toISOString(),
     note: `${label}: ${selectionNote}, decode --live over ${manifestSets.length} manifest sets, live probes ${LIVE.join(', ')}`,
     routes: routesFor(harness, module, bindings), label, probes, selection: findings.selection, decode: findings.decode,
@@ -170,7 +285,8 @@ export async function probeMain(options) {
     return 0;
   } catch (error) {
     const established = error instanceof ProbeFailure ? error.established : false;
-    writeFileSync(join(options.runDir, 'failure.json'), `${JSON.stringify({ cause: error instanceof Error ? error.message : String(error), established }, null, 2)}\n`, { mode: 0o600 });
+    const identity = error instanceof IdentityMismatch ? { pinned: error.pinned, found: error.found } : {};
+    writeFileSync(join(options.runDir, 'failure.json'), `${JSON.stringify({ cause: error instanceof Error ? error.message : String(error), established, ...identity }, null, 2)}\n`, { mode: 0o600 });
     return 1;
   } finally {
     clearInterval(watchdog);
