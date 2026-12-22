@@ -105,6 +105,19 @@ test('one reservation per slot across replay and restart', () => {
   }
 });
 
+test('a spent fallback closes the push slot; an entry stored with both in that order still loads', () => {
+  const { e } = fresh();
+  const shown = step(N.applyNoticeSlot(e, 'fallback', FALLBACK, T));
+  refused(N.applyNoticeSlot(shown, 'push', PUSH, T + 1), 'SLOT_USED');
+  assert.deepEqual([N.slotOpen(e, 'push'), N.slotOpen(e, 'fallback'), N.slotOpen(shown, 'push'), N.slotOpen(shown, 'fallback')], [true, true, false, false]);
+  const pushed = step(N.applyNoticeSlot(e, 'push', PUSH, T));
+  assert.deepEqual([N.slotOpen(pushed, 'push'), N.slotOpen(pushed, 'fallback')], [false, true]);
+  // Relay up to v0.15.0 could reserve the push slot after the fallback, and such entries are on disk.
+  const older = { ...shown, route: { ...shown.route, push: { ...PUSH, at: T + 1 } },
+    log: [...shown.log, { seq: null, at: T + 1, state: 'pending', cause: 'slot:push' }] };
+  assert.deepEqual(reload(older), stamped(older));
+});
+
 test('a lost sender is marked once, keeps the notice pending and readable, and closes both slots', () => {
   const { e } = fresh();
   const pushed = step(N.applyNoticeSlot(e, 'push', PUSH, T));

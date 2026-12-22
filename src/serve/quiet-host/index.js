@@ -2,7 +2,7 @@
 // Quiet-host operations share the inbox commit chain and do policy probes outside it.
 import { isDeepStrictEqual } from 'node:util';
 import { relayError } from '../../protocol.js';
-import { isUuid } from '../../interaction/message.js';
+import { isUuid } from '../../interaction/shape.js';
 import { HOLD_LIMITS, LOCAL_ISSUER, holdExemption, holdMember, holdTime, makeHold, updateHold, closeHold } from '../../interaction/hold.js';
 import { isAddressedAgentId } from '../../identity/addressed.js';
 import { containedBy, ASSUMPTION, launchStatus, releaseOutcome, rowStatus, verdict } from './status.js';

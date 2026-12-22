@@ -29,6 +29,27 @@ test('relay hook loads only the dispatch path', async (t) => {
   }
 });
 
+// A mid-turn presentation runs while a tool call waits: dispatch adds only the service client and the pointer, never
+// the entry validators, the registry's readers for a session (the service confirms the binding) or a CLI presenter.
+test('a configured mid-turn presenter adds only the service client to the dispatch path', async (t) => {
+  const root = realpathSync(await mkdtemp(join(tmpdir(), 'relay-startup-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const config = join(root, 'config'), log = join(root, 'modules.log');
+  await mkdir(config, { mode: 0o700 });
+  const presenter = { name: 'addressed', role: 'guard', purpose: 'addressed-delivery', kinds: ['before-tool'], harnesses: ['claude-code'],
+    nativeEvents: ['PreToolUse'], argv: ['relay', 'addressed', 'context'], privateFields: [], timeoutMs: 750 };
+  await writeFile(join(config, 'subscribers.json'), JSON.stringify({ schema: 3, searchPath: ['/usr/bin'], subscribers: [presenter] }), { mode: 0o600 });
+  const env = { PATH: process.env.PATH, HOME: root, RELAY_STATE_DIR: join(root, 'state'), RELAY_MODULE_LOG: log };
+  const r = spawnSync(process.execPath, ['--import', recorder, cli, 'hook', '--harness', 'claude-code', '--subscribers', join(config, 'subscribers.json'), 'PreToolUse'],
+    { encoding: 'utf8', env, input: JSON.stringify({ session_id: 's', cwd: root, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'true' } }) });
+  assert.ok([0, 1].includes(r.status), r.stderr);
+  const loaded = (await readFile(log, 'utf8')).split('\n').filter((url) => url.includes('/src/'));
+  const added = ['/src/delivery/mid-turn.js', '/src/interaction/notice-pointer.js', '/src/interaction/shape.js', '/src/interaction/support.js',
+    '/src/serve/client.js', '/src/serve/lines.js', '/src/serve/socket-path.js'];
+  assert.deepEqual([...new Set(loaded.filter((url) => ['/src/serve/', '/src/interaction/', '/src/cli/', '/src/delivery/mid-turn'].some((part) => url.includes(part)))
+    .map((url) => url.slice(url.lastIndexOf('/src/'))))].sort(), added, r.stderr);
+});
+
 // Amendment 1: when the subscriber file lists a subscriber for this harness, relay hook starts the
 // supervisor before it loads the dispatch modules, so the two startups overlap.
 async function hookRun(t, subscribers, event = 'PreToolUse') {

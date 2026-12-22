@@ -1,8 +1,9 @@
 // @ts-check
 // Reduce trusted HQ observations without erasing one-shot milestones.
 import { isDeepStrictEqual } from 'node:util';
-import { broadcastDigest, holdFields, STRONG_EVIDENCE_AGE_MS,
+import { broadcastDigest, STRONG_EVIDENCE_AGE_MS,
   STRONG_HOLD_LIMITS, validBroadcastObservation } from '../../interaction/hold.js';
+import { holdFields } from '../../interaction/shape.js';
 import { relayError } from '../../protocol.js';
 
 /** @typedef {import('../../types.js').StrongHoldEntry} Hold */

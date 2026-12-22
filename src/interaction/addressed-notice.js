@@ -57,13 +57,18 @@ function reservation(slot, binding) {
   return { boundary: binding.boundary, route: binding.route };
 }
 
+/** Whether a slot can still be reserved on a pending notice. The turn-end fallback is the last presentation: once it is
+ * spent the push slot is closed too, so the recipient's next tool call, often the read itself, never repeats the pointer.
+ * @param {Entry} entry @param {Slot} slot */
+export const slotOpen = (entry, slot) => entry.route[slot] === null && entry.route.fallback === null;
+
 /** Reserve one presentation slot; a used slot is never reset.
  * @param {Entry} entry @param {Slot} slot @param {{boundary: string, route: string}} binding @param {number} now @returns {Result} */
 export function applyNoticeSlot(entry, slot, binding, now) {
   const wanted = reservation(slot, binding);
   const clock = applyNoticeClock(entry, now);
   if (clock.entry.state !== 'pending') return closed(clock);
-  if (entry.route[slot] !== null) return refuse(entry, 'SLOT_USED');
+  if (!slotOpen(entry, slot)) return refuse(entry, 'SLOT_USED');
   if (entry.route.senderLost !== null) return refuse(entry, 'SENDER_LOST');
   return annotate(entry, now, `slot:${slot}`, { route: { ...entry.route, [slot]: { ...wanted, at: now } } });
 }

@@ -182,6 +182,8 @@ test('Claude Stop lists, prompts, paths and small strings enforce their bounds',
   assert.deepEqual(start({ model: 'm'.repeat(4097) }).facts.model, I);
   assert.deepEqual(start({ model: 'm'.repeat(4096) }).facts.model, V('m'.repeat(4096)));
   assert.deepEqual(claude('SubagentStart', { agent_id: 'a'.repeat(1025), agent_type: 7 }).facts, { childId: I, agentType: I });
+  const inSubagent = claude('PreToolUse', { agent_id: 'a', tool_name: 'Bash', tool_input: {} });
+  assert.deepEqual([inSubagent.facts, inSubagent.identity.value], [{ childId: V('a') }, claude('Stop', {}).identity.value], 'a subagent call keeps the root identity');
   assert.deepEqual(claude('SubagentStop', { agent_id: 'a', agent_type: '' }).facts.agentType, V(''), 'empty summarizer type is valid');
   assert.deepEqual(claude('Stop', { stop_hook_active: 'true' }).facts.stopHookActive, I);
   assert.throws(() => registryEventFor(claude('Stop', { stop_hook_active: 'true' })), { code: 'INVALID_INPUT' });

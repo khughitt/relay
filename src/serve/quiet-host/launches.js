@@ -4,8 +4,7 @@
 // ordered. Launcher probes run outside the chain; their results are applied only to unchanged entries.
 import { isDeepStrictEqual } from 'node:util';
 import { relayError } from '../../protocol.js';
-import { isUuid } from '../../interaction/message.js';
-import { holdFields } from '../../interaction/hold.js';
+import { holdFields, isUuid } from '../../interaction/shape.js';
 import { LAUNCH_LIMITS, endLaunch, launchInput, makeLaunch, markLaunchLive } from '../../interaction/launch.js';
 import { liveness } from './membership.js';
 

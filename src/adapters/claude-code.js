@@ -128,6 +128,8 @@ const hookFields = {
   SubagentStop: { facts: {
     stopHookActive: standardFacts.stopHookActive, childId: (d) => fact(d, 'agent_id', idText), ...standardFacts.child,
   } },
+  // A subagent's tool call carries the root's session_id and its own agent_id; a root call carries no agent_id.
+  PreToolUse: { ...standardHookFields.PreToolUse, facts: { childId: (d) => fact(d, 'agent_id', idText) } },
   PostToolUseFailure: { tool: true, private: {
     durationMs: (d) => fact(d, 'duration_ms', nonnegative),
     failure: (d) => valid({ error: fact(d, 'error', textOf(LIMITS.error)), isInterrupt: fact(d, 'is_interrupt', boolean) }),

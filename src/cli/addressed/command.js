@@ -1,7 +1,8 @@
 // @ts-check
 // The addressed question and notice CLI binds each operation to its invoking session.
 import { relayError } from '../../protocol.js';
-import { isUuid, validateMessage } from '../../interaction/message.js';
+import { validateMessage } from '../../interaction/message.js';
+import { isUuid } from '../../interaction/shape.js';
 import { requireBinding, validateMember } from '../../identity/addressed.js';
 import { readCliInput, resolveActor, unwrapReply, withSocket } from '../session.js';
 import { createProcessOps } from '../../bus/proc.js';

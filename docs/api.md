@@ -398,10 +398,12 @@ Two guards present pointers to queued notices; they are hook subscribers,
 not commands to run by hand. `relay addressed stop --include-notices` adds
 notices to the Claude Code Stop batch after questions and broadcasts.
 `relay addressed context` presents them as context before the next tool call
-of a Claude Code or Codex session. Both write only notice IDs and sender
-identities into the hook reply, never notice text. They allow silently, with
-`ADDRESSED_LOOKUP_FAILED: <code>` on stderr, when the service or binding
-cannot be confirmed. See [addressed notice routes](adapters.md#addressed-notice-routes).
+of a Claude Code or Codex session; `relay hook` does this itself for a
+subscriber entry with that `argv`, without starting the command. Both put only
+notice IDs and sender identities in the hook reply, never notice text. The
+commands allow silently, with `ADDRESSED_LOOKUP_FAILED: <code>` on stderr, when
+the service or binding cannot be confirmed. See
+[addressed notice routes](adapters.md#addressed-notice-routes).
 
 ### Registry consumers: `relay list --json`
 
