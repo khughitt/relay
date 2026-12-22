@@ -105,3 +105,22 @@ export function bridgeLine(table, event) {
   if (lines.length > 1) throw new Error(`agy hooks file: ${lines.length} bridge lines on ${event}`);
   return lines[0] ?? null;
 }
+
+/**
+ * The deployed relay binding of one event in hq's agy table: its one relay line, in the installed form
+ * (`node …/bin/relay.js hook --harness agy --outer-ms N --subscribers FILE EVENT`), and its handler timeout.
+ * @param {Record<string, any[]>} table @param {string} event
+ * @returns {{entry: string, config: string, outerMs: number, timeout: number|null, command: string}}
+ */
+export function deployedAgyRelayBinding(table, event) {
+  const lines = relayLines(table, event);
+  if (lines.length !== 1) throw new Error(`expected one deployed relay ${event} line, found ${lines.length}`);
+  const command = parseRelayHookCommand(commandWords(lines[0].command), { strict: true });
+  const outerMs = Number(command?.outer);
+  if (!command || command.harness !== 'agy' || command.event !== event || !Number.isSafeInteger(outerMs) || outerMs < 500) {
+    throw new Error(`unrecognized deployed relay ${event} command`);
+  }
+  const hook = commandsOf(table, event).find((entry) => entry.command === lines[0].command);
+  const timeout = /** @type {{timeout?: unknown}|undefined} */ (hook)?.timeout;
+  return { entry: command.entry, config: command.config, outerMs, timeout: typeof timeout === 'number' ? timeout : null, command: lines[0].command };
+}

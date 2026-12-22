@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { validateManifest } from '../../../scripts/hook-qualification/baseline.mjs';
@@ -386,4 +386,356 @@ test('the freeze refuses a declared addition the configurations do not bear out'
       assert.equal(existsSync(f.output), false);
     });
   }
+});
+
+// ---- agy ----
+
+const AGY_TEMPLATES = JSON.parse(readFileSync(fileURLToPath(new URL('../../../scripts/hook-qualification/agy-route-templates.json', import.meta.url)), 'utf8'));
+const LORE = 'lore hook profile-notice', MINDFUL = 'mindful notice session-start', CLAIM_GUARD = 'tasks hook claim-guard';
+// hq's subscriber composition for agy, in an order that is neither alphabetical nor grouped by event, with
+// subscribers another event or harness selects; written with four-space indentation and no final newline,
+// so any digest over a re-serialization differs from the digest of these bytes.
+const agyComposition = () => ({ schema: 3, searchPath: ['/home/u/.local/bin', '/usr/bin', '/bin'], subscribers: [
+  { name: 'mindful-notice', role: 'notice', kinds: ['session-start'], harnesses: ['agy'], argv: MINDFUL.split(' '), timeoutMs: 5000 },
+  { name: 'familiar', role: 'observer', registry: 'snapshot', kinds: ['session-start', 'before-tool', 'turn-end'], argv: ['familiar', 'observe'], timeoutMs: 2000 },
+  { name: 'claim-guard', role: 'guard', kinds: ['turn-end'], harnesses: ['agy'], nativeEvents: ['Stop'], argv: CLAIM_GUARD.split(' '), timeoutMs: 10000 },
+  { name: 'claude-only', role: 'notice', kinds: ['session-start'], harnesses: ['claude-code'], argv: ['claude-notice'], timeoutMs: 1000 },
+  { name: 'tool-watch', role: 'observer', registry: 'occurrence', kinds: ['before-tool'], harnesses: ['agy'], argv: ['tool-watch'], timeoutMs: 1000 },
+  { name: 'lore-profile-notice', role: 'notice', kinds: ['session-start'], harnesses: ['agy'], argv: LORE.split(' '), timeoutMs: 5000 },
+] });
+
+// A synthetic hq checkout whose `local` is its own Git repository tracking harnesses/agy/hooks.json, a
+// deployed relay package, the composition and a two-route template set. Every subprocess gets an
+// environment built key by key, and git never reads the host's configuration.
+function agySetup(t, { healing = true } = {}) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'relay-freeze-agy-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const env = { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: root, GEMINI_API_KEY: 'fake-gemini-key' };
+  const gitEnv = { ...env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture@example.invalid',
+    GIT_COMMITTER_NAME: 'Fixture', GIT_COMMITTER_EMAIL: 'fixture@example.invalid' };
+  const run = (command, args, options = {}) => spawnSync(command, args, { env, encoding: 'utf8', ...options });
+  const checked = (command, args, options) => {
+    const result = run(command, args, options);
+    assert.equal(result.status, 0, result.error?.message ?? result.stderr);
+    return result.stdout.trim();
+  };
+  const hq = join(root, 'hq'), local = join(hq, 'local');
+  const gitIn = (dir) => (...args) => checked('git', ['-C', dir, ...args], { env: gitEnv });
+  const repo = (dir) => {
+    mkdirSync(dir, { recursive: true });
+    const git = gitIn(dir);
+    git('init', '--quiet');
+    assert.equal(git('rev-parse', '--show-toplevel'), dir);
+    assert.equal(git('rev-parse', '--absolute-git-dir'), join(dir, '.git'));
+    assert.equal(git('rev-parse', '--path-format=absolute', '--git-path', 'index'), join(dir, '.git', 'index'));
+    return git;
+  };
+  const outer = repo(hq), inner = repo(local);
+  const write = (path, value, format = (v) => `${JSON.stringify(v, null, 2)}\n`) => {
+    mkdirSync(dirname(path), { recursive: true });
+    const bytes = format(value);
+    writeFileSync(path, bytes);
+    return sha(bytes);
+  };
+
+  const installed = join(root, 'installed relay');
+  mkdirSync(join(installed, 'bin'), { recursive: true });
+  mkdirSync(join(installed, 'src'), { recursive: true });
+  const entry = join(installed, 'bin', 'relay.js');
+  writeFileSync(entry, '/* deployed CLI */');
+  writeFileSync(join(installed, 'src', 'index.js'), `
+export function validateSubscribers(v) { if (v.schema !== 2) throw new Error('deployed relay reads schema 2'); return v; }
+export const matchSubscribers = (config, { kind }) => config.subscribers.filter((s) => s.kinds.includes(kind));
+`);
+  write(join(installed, 'package.json'), { version: '0.5.0', type: 'module' });
+  const observer = (kinds) => ({ name: 'familiar', role: 'observer', registry: 'snapshot', kinds, argv: ['relay-fixture-observer'], timeoutMs: 1000 });
+  const liveConfig = join(root, 'installed subscribers.json');
+  const configSha = write(liveConfig, { schema: 2, subscribers: [observer(['session-start', 'turn-end'])] });
+
+  const relayLine = (event) => `'/usr/bin/node' '${entry}' hook --harness agy --outer-ms 60000 --subscribers '${liveConfig}' ${event}`;
+  const hooks = { hq: { enabled: true,
+    SessionStart: [
+      { type: 'command', command: `/home/u/.local/bin/agy-hook SessionStart --runtime /home/u/.local/share/relay/v0.6.0/node_modules/relay --delegate '${LORE}' --delegate '${MINDFUL}'` },
+      { type: 'command', command: relayLine('SessionStart'), timeout: 60 },
+    ],
+    PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: relayLine('PreToolUse'), timeout: 60 }] }],
+    Stop: [
+      { type: 'command', command: `/home/u/.local/bin/agy-hook Stop --runtime /home/u/.local/share/relay/v0.5.0/node_modules/relay --guard '${CLAIM_GUARD}'` },
+      { type: 'command', command: '/home/u/.local/bin/harness-state-refresh' },
+      { type: 'command', command: relayLine('Stop'), timeout: 60 },
+    ] } };
+  const settingsPath = 'harnesses/agy/hooks.json';
+  const live = join(local, settingsPath), snapshot = join(root, 'agy-hooks-snapshot.json');
+  write(live, hooks);
+  const liveSha256 = write(snapshot, hooks);
+  inner('add', settingsPath);
+  inner('commit', '--quiet', '-m', 'agy hooks');
+  // The outer hq checkout has its own history, which never pins the agy file.
+  writeFileSync(join(hq, 'README'), 'hq\n');
+  outer('add', 'README');
+  outer('commit', '--quiet', '-m', 'hq');
+
+  const composition = join(root, 'composition.json');
+  write(composition, agyComposition(), (v) => JSON.stringify(v, null, 4));
+  const fixtureOutput = join(root, 'prepared');
+  checked(process.execPath, [runner, '--prepare', '--output', fixtureOutput]);
+  const templates = join(root, 'templates');
+  for (const event of ['SessionStart', 'Stop']) write(join(templates, `deployed-${event.toLowerCase()}.json`), { schema: 2, subscribers: [observer([event === 'Stop' ? 'turn-end' : 'session-start'])] });
+  write(join(templates, 'empty-deployed.json'), { schema: 2, subscribers: [] });
+  write(join(templates, 'empty-candidate.json'), { schema: 3, searchPath: ['@WORK@/bin', '@FIXTURE@/bin', '/usr/bin', '/bin'], subscribers: [] });
+  const native = (name, migrates) => ({ name, role: 'native', migrates, fixture: 'relay-fixture-native',
+    argv: migrates ? ['@FIXTURE@/bin/relay-fixture-native'] : ['/bin/sh', '-c', "RELAY_PILOT_PPID_FILE=/dev/null '@FIXTURE@/bin/relay-fixture-native'"] });
+  const route = (event, natives, pairs) => {
+    const { payload, padField } = AGY_TEMPLATES.manifests.find((m) => m.event === event);
+    return { schema: 1, harness: 'agy', mode: 'interactive', event, baselineKind: 'deployed-relay-plus-native', fixture: 'fixture', payload, padField,
+      schedule: { kind: 'parallel', evidence: 'fixture schedule' }, noSubscriber: { candidate: 'empty-candidate.json', deployed: 'empty-deployed.json' },
+      branches: [{ name: 'deployed-relay', role: 'deployed-relay', argv: [] }, ...natives],
+      replacementMap: [['deployed-relay:familiar', 'candidate:familiar'], ...pairs].map(([baseline, candidate]) => ({ invocation: baseline, baseline, candidate })) };
+  };
+  const template = join(templates, 'agy-template.json');
+  write(template, { schema: 1, manifests: [
+    route('SessionStart', [...(healing ? [native('healing', false)] : []), native('lore', true), native('mindful', true)],
+      [['lore', 'candidate:lore-profile-notice'], ['mindful', 'candidate:mindful-notice']]),
+    route('Stop', [native('claim-guard', true), native('harness-state-refresh', false)], [['claim-guard', 'candidate:claim-guard']]),
+  ] });
+  const edit = (file, change, format) => { const value = JSON.parse(readFileSync(file, 'utf8')); change(value); write(file, value, format); };
+  const editRoute = (event, change) => edit(template, (value) => change(value.manifests.find((m) => m.event === event)));
+  const editComposition = (change) => edit(composition, change, (v) => JSON.stringify(v, null, 4));
+
+  const output = join(root, 'frozen');
+  const freeze = (overrides = {}) => {
+    const options = { harness: 'agy', snapshot, 'settings-root': local, 'settings-path': settingsPath, composition, template,
+      version: '1.6.1', fixture: join(fixtureOutput, 'fixture'), output, ...overrides };
+    return run(process.execPath, [freezer, ...Object.entries(options).flatMap(([key, value]) => [`--${key}`, value])]);
+  };
+  return { root, hq, local, live, snapshot, composition, template, templates, output, settingsPath, liveSha256, configSha, hooks,
+    freeze, write, edit, editRoute, editComposition, inner, outer, gitIn, repo, checked };
+}
+
+const frozenSet = (f) => {
+  const file = join(f.output, 'agy-manifest.json'), bytes = readFileSync(file);
+  return { file, bytes, set: JSON.parse(bytes) };
+};
+const refusedWith = (f, pattern, overrides) => {
+  const result = f.freeze(overrides);
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stderr, pattern);
+  assert.equal(existsSync(f.output), false);
+};
+
+test('agy: freezes SessionStart and Stop from the settings root, pinned at its own commit', (t) => {
+  const f = agySetup(t);
+  const result = f.freeze();
+  assert.equal(result.status, 0, result.stderr);
+  const { file, bytes, set } = frozenSet(f);
+  assert.equal(result.stdout.trim(), `${sha(bytes)}  ${file}`);
+  assert.deepEqual(set.manifests.map((m) => m.event), ['SessionStart', 'Stop']);
+  const commit = f.inner('rev-parse', 'HEAD');
+  assert.notEqual(commit, f.outer('rev-parse', 'HEAD'));
+  for (const manifest of set.manifests) {
+    validateManifest(manifest, { harness: 'agy', event: manifest.event });
+    assert.equal(manifest.host, set.host);
+    assert.deepEqual(manifest.settings, { repository: 'hq-local', commit, blob: f.inner('rev-parse', `HEAD:${f.settingsPath}`), path: f.settingsPath, liveSha256: f.liveSha256 });
+    assert.equal(manifest.deployed.configSha256, f.configSha);
+    assert.equal(manifest.deployed.outerMs, 60000);
+    assert.deepEqual(manifest.bridge.program, '/home/u/.local/bin/agy-hook');
+    const relay = manifest.branches.find((b) => b.role === 'deployed-relay');
+    assert.deepEqual(relay.argv.slice(6), ['hook', '--harness', 'agy', '--outer-ms', '60000', '--subscribers', `@CONFIG@/deployed-${manifest.event.toLowerCase()}.json`, manifest.event]);
+  }
+  // File order: the bridge's branches (healing first, as the bridge heals before its notices), then the relay line.
+  assert.deepEqual(set.manifests[0].branches.map((b) => b.name), ['healing', 'lore', 'mindful', 'deployed-relay']);
+  assert.deepEqual(set.manifests[1].branches.map((b) => b.name), ['claim-guard', 'harness-state-refresh', 'deployed-relay']);
+  assert.deepEqual(readFileSync(join(f.output, 'settings-snapshot.json')), readFileSync(f.snapshot));
+});
+
+test('agy: the digest is the sha256 of the full composition bytes, which the bundle keeps', (t) => {
+  // Break caught: a digest over a re-serialization, one event's fixture or the template is not hq's admission key.
+  const f = agySetup(t);
+  assert.equal(f.freeze().status, 0);
+  const { set } = frozenSet(f);
+  const bytes = readFileSync(f.composition);
+  assert.equal(set.composition.configDigest, sha(bytes));
+  assert.notEqual(sha(`${JSON.stringify(JSON.parse(bytes), null, 2)}\n`), sha(bytes));
+  assert.deepEqual(readFileSync(join(f.output, set.composition.file)), bytes);
+  for (const manifest of set.manifests) assert.equal(manifest.candidate.sourceConfigSha256, sha(bytes));
+});
+
+test('agy: each derived fixture holds exactly its event subscribers, in file order, with its template hash', async (t) => {
+  // Break caught: a fixture that takes another event's subscriber, or sorts or regroups them, measures other work.
+  const f = agySetup(t);
+  assert.equal(f.freeze().status, 0);
+  const { set } = frozenSet(f);
+  const expected = { SessionStart: ['mindful-notice', 'familiar', 'lore-profile-notice'], Stop: ['familiar', 'claim-guard'] };
+  const standIns = { notice: 'relay-fixture-notice', observer: 'relay-fixture-observer', guard: 'relay-fixture-guard' };
+  for (const manifest of set.manifests) {
+    const path = join(f.output, 'fixture', 'config', manifest.candidate.config);
+    const text = readFileSync(path, 'utf8'), fixture = JSON.parse(text);
+    assert.equal(manifest.candidate.config, `candidate-${manifest.event.toLowerCase()}.json`);
+    assert.equal(manifest.candidate.configSha256, sha(text));
+    assert.deepEqual(fixture.subscribers.map((s) => s.name), expected[manifest.event]);
+    assert.deepEqual(fixture.searchPath, ['@WORK@/bin', '@FIXTURE@/bin', '/usr/bin', '/bin']);
+    const source = agyComposition().subscribers;
+    for (const subscriber of fixture.subscribers) {
+      assert.deepEqual(subscriber, { ...source.find((s) => s.name === subscriber.name), argv: [standIns[subscriber.role]], timeoutMs: 1000 });
+    }
+    // The runner renders the template per run; the rendered copy loads.
+    const rendered = join(f.root, `rendered-${manifest.candidate.config}`);
+    writeFileSync(rendered, renderCandidate(text, { work: join(f.root, 'work'), fixture: join(f.output, 'fixture') }), { mode: 0o600 });
+    assert.deepEqual((await loadSubscribers({ subscribersPath: rendered })).subscribers.map((s) => s.name), expected[manifest.event]);
+  }
+});
+
+test('agy: the SessionStart manifest passes checkRetainedWork with three paired invocations', async (t) => {
+  const { checkRetainedWork, workLists } = await import('../../../scripts/hook-qualification/baseline.mjs');
+  const f = agySetup(t);
+  assert.equal(f.freeze().status, 0);
+  const [manifest] = frozenSet(f).set.manifests;
+  const configs = join(f.output, 'fixture', 'config');
+  const candidate = JSON.parse(renderCandidate(readFileSync(join(configs, manifest.candidate.config), 'utf8'), { work: '/work', fixture: '/fixture' }));
+  const deployed = JSON.parse(readFileSync(join(configs, manifest.deployed.config), 'utf8'));
+  const native = manifest.branches.filter((b) => b.role === 'native' && b.migrates !== false).map((b) => b.name);
+  const lists = workLists({ deployed, candidate, native });
+  assert.deepEqual(lists.baseline, ['deployed-relay:familiar', 'lore', 'mindful']);
+  assert.equal(manifest.replacementMap.length, 3);
+  checkRetainedWork(manifest, lists);
+  assert.deepEqual(manifest.replacementMap.map((e) => [e.baseline, e.candidate]),
+    [['deployed-relay:familiar', 'candidate:familiar'], ['lore', 'candidate:lore-profile-notice'], ['mindful', 'candidate:mindful-notice']]);
+});
+
+test('agy: a SessionStart manifest that pairs one invocation twice is refused', (t) => {
+  // Break caught: a map that credits one candidate notice to two bridge delegates.
+  const f = agySetup(t);
+  f.editRoute('SessionStart', (m) => { m.replacementMap[2].candidate = 'candidate:lore-profile-notice'; });
+  refusedWith(f, /the replacement map names a candidate invocation twice/);
+});
+
+test('agy: an unmapped candidate subscriber is refused', (t) => {
+  const f = agySetup(t);
+  f.editComposition((v) => { v.subscribers.push({ name: 'extra-observer', role: 'observer', registry: 'occurrence', kinds: ['session-start'], harnesses: ['agy'], argv: ['extra'], timeoutMs: 1000 }); });
+  refusedWith(f, /candidate work does not match the replacement map \(missing none; unmapped candidate:extra-observer\)/);
+});
+
+test('agy: a hooks file with zero or two groups is refused', async (t) => {
+  for (const [name, groups, pattern] of [['zero', {}, /expected exactly one group, found 0/], ['two', null, /expected exactly one group, found 2/]]) {
+    await t.test(name, (tt) => {
+      const f = agySetup(tt);
+      f.write(f.snapshot, groups ?? { ...f.hooks, other: { enabled: true } });
+      refusedWith(f, pattern);
+    });
+  }
+});
+
+test('agy: bridge delegates that differ from the candidate notices are refused', async (t) => {
+  await t.test('a candidate notice runs another command', (tt) => {
+    const f = agySetup(tt);
+    f.editComposition((v) => { v.subscribers.find((s) => s.name === 'mindful-notice').argv = ['mindful', 'notice', 'other']; });
+    refusedWith(f, /the SessionStart bridge delegates differ from the candidate's notices/);
+  });
+  await t.test('the bridge runs another delegate list', (tt) => {
+    const f = agySetup(tt);
+    const hooks = structuredClone(f.hooks);
+    hooks.hq.SessionStart[0].command += " --delegate 'tasks hook halt-notice'";
+    f.write(f.snapshot, hooks);
+    f.write(f.live, hooks);
+    refusedWith(f, /the SessionStart bridge line differs from the route map/);
+  });
+  await t.test('a delegate paired with the other notice', (tt) => {
+    const f = agySetup(tt);
+    f.editRoute('SessionStart', (m) => { m.replacementMap[1].candidate = 'candidate:mindful-notice'; m.replacementMap[2].candidate = 'candidate:lore-profile-notice'; });
+    refusedWith(f, /SessionStart branch lore is paired with candidate:mindful-notice, not candidate:lore-profile-notice/);
+  });
+  await t.test('the Stop guard differs from the candidate guard', (tt) => {
+    const f = agySetup(tt);
+    f.editComposition((v) => { v.subscribers.find((s) => s.name === 'claim-guard').argv = ['tasks', 'hook', 'other-guard']; });
+    refusedWith(f, /the Stop bridge guard differs from the candidate's guards/);
+  });
+});
+
+test('agy: a settings path that resolves only in the outer hq repository is refused', async (t) => {
+  await t.test('a settings root that is a directory of the outer repository', (tt) => {
+    // Break caught: without the top-level check, git run in the subdirectory resolves the path in the outer repository.
+    const f = agySetup(tt);
+    const plain = join(f.hq, 'plain');
+    f.write(join(plain, f.settingsPath), f.hooks);
+    f.outer('add', 'plain');
+    f.outer('commit', '--quiet', '-m', 'outer copy');
+    refusedWith(f, /--settings-root must name the root of the Git repository that tracks the settings file/, { 'settings-root': plain });
+  });
+  await t.test('a settings file that links into the outer repository', (tt) => {
+    const f = agySetup(tt);
+    f.write(join(f.hq, f.settingsPath), f.hooks);
+    f.outer('add', f.settingsPath);
+    f.outer('commit', '--quiet', '-m', 'outer agy hooks');
+    unlinkSync(f.live);
+    symlinkSync(join('..', '..', '..', f.settingsPath), f.live);
+    f.inner('add', f.settingsPath);
+    f.inner('commit', '--quiet', '-m', 'link');
+    refusedWith(f, /the settings file resolves outside the settings root/);
+  });
+  await t.test('a settings file the settings root does not track', (tt) => {
+    const f = agySetup(tt);
+    f.inner('rm', '--cached', '--quiet', f.settingsPath);
+    f.inner('commit', '--quiet', '-m', 'untrack');
+    refusedWith(f, /the settings path must name a committed regular file in the settings root/);
+  });
+  await t.test('a live table that differs from the snapshot', (tt) => {
+    const f = agySetup(tt);
+    const hooks = structuredClone(f.hooks);
+    hooks.hq.Stop[2].timeout = 61;
+    f.write(f.live, hooks);
+    refusedWith(f, /the live agy hooks table differs from the snapshot/);
+  });
+});
+
+test('agy: a route template whose native payload or pad field differs from agy-route-templates.json is refused', async (t) => {
+  // Break caught: a measured input that the live run's decode never judged.
+  for (const [name, change] of [
+    ['payload', (m) => { m.payload.conversationId = 'another-conversation'; }],
+    ['pad field', (m) => { m.padField = ['modelName']; }],
+  ]) {
+    await t.test(name, (tt) => {
+      const f = agySetup(tt);
+      f.editRoute('Stop', change);
+      refusedWith(f, /the agy Stop template's native payload or pad field differs from agy-route-templates\.json/);
+    });
+  }
+});
+
+test('agy: one schedule kind on both events, serial included; the parallel-only check is Claude Code only', async (t) => {
+  await t.test('serial', (tt) => {
+    const f = agySetup(tt);
+    for (const event of ['SessionStart', 'Stop']) f.editRoute(event, (m) => { m.schedule.kind = 'serial'; });
+    const result = f.freeze();
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(frozenSet(f).set.manifests.map((m) => m.schedule.kind), ['serial', 'serial']);
+  });
+  await t.test('mixed', (tt) => {
+    const f = agySetup(tt);
+    f.editRoute('Stop', (m) => { m.schedule.kind = 'serial'; });
+    refusedWith(f, /the agy events have different schedule kinds/);
+  });
+});
+
+test('agy: retained branches follow the composition', async (t) => {
+  await t.test('without healing', (tt) => {
+    const f = agySetup(tt, { healing: false });
+    const result = f.freeze();
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(frozenSet(f).set.manifests[0].branches.map((b) => b.name), ['lore', 'mindful', 'deployed-relay']);
+  });
+  await t.test('healing declared as migrating', (tt) => {
+    const f = agySetup(tt);
+    f.editRoute('SessionStart', (m) => { m.branches.find((b) => b.name === 'healing').migrates = true; });
+    refusedWith(f, /the SessionStart template branches do not match the route map/);
+  });
+  await t.test('a retained line the composition also runs as a subscriber', (tt) => {
+    const f = agySetup(tt);
+    f.editComposition((v) => { v.subscribers.push({ name: 'harness-state-refresh', role: 'observer', registry: 'occurrence', kinds: ['turn-end'], harnesses: ['agy'], argv: ['harness-state-refresh'], timeoutMs: 1000 }); });
+    refusedWith(f, /the composition runs harness-state-refresh as a subscriber, but the Stop route retains it natively/);
+  });
+  await t.test('a deployed native line the template does not retain', (tt) => {
+    const f = agySetup(tt);
+    f.editRoute('Stop', (m) => { m.branches = m.branches.filter((b) => b.name !== 'harness-state-refresh'); });
+    refusedWith(f, /the Stop template branches do not match the route map/);
+  });
 });
