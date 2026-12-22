@@ -745,6 +745,8 @@ const FAKE_AGY = join(root, 'tests/fixtures/fake-agy.mjs');
 const AGY_FIXTURES = join(root, 'tests/fixtures/agy');
 const hasTmux = spawnSync('sh', ['-c', 'command -v tmux'], { env: { PATH: '/usr/bin:/bin' } }).status === 0;
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
+/** The model name the fake agy sends its main requests to; the stand-in never reads it. */
+const MAIN_MODEL = 'gemini-fake-main';
 // An ELF-headed file that is never executed: tests run the fake agy through runProbe's harnessExec instead.
 const fakeElf = (path) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, Buffer.concat([Buffer.from([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1]), Buffer.from(' fake agy, never executed\n')]), { mode: 0o755 }); return path; };
 const timelineOf = (path) => readFileSync(path, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line));
@@ -823,7 +825,7 @@ test('the native recorder names an agy event from hookEventName', (t) => {
 
 /** A recorded agy delivery run on disk: the real agy payload fixtures as captured stdin, every expectation met. */
 async function agyDeliveryRun(t) {
-  const { PROBES, MAIN_MODEL } = await load('agy.mjs');
+  const { PROBES } = await load('agy.mjs');
   const run = realpathSync(scratch(t)), M = 'abc123', home = join(run, 'home');
   const payload = (name) => readFileSync(join(AGY_FIXTURES, `${name}.json`), 'utf8').replaceAll('<sandbox-home>', home);
   const cid = JSON.parse(payload('Stop')).conversationId;
@@ -975,7 +977,7 @@ test('a fake agy delivery run through cli.mjs completes the budget loop with AGY
   // Break caught: agy reaching the candidate's selectBindings (which refuses it), or a run whose evidence names no binary.
   const path = realpathSync(scratch(t));
   const { runProbe } = await load('cli.mjs');
-  const { MAIN_MODEL, BASE_URL_VARIABLE } = await load('agy.mjs');
+  const { BASE_URL_VARIABLE } = await load('agy.mjs');
   const { agyGroup, relayLines } = await import(pathToFileURL(join(root, 'scripts/hook-qualification/agy-hooks.mjs')).href);
   const binary = fakeElf(join(path, 'agy-bin', 'agy')), output = join(path, 'run');
   const verdict = await runProbe({ harness: 'agy', probe: 'delivery', output, harnessBin: binary, hostEnv: { HOME: join(path, 'host-home') },
@@ -985,7 +987,11 @@ test('a fake agy delivery run through cli.mjs completes the budget loop with AGY
   assert.equal(record.version, '1.6.1');
   assert.equal(record.model.variable, BASE_URL_VARIABLE);
   assert.match(record.model.url, /^http:\/\/127\.0\.0\.1:\d+$/);
-  assert.deepEqual(JSON.parse(readFileSync(join(output, 'home/.gemini/antigravity-cli/settings.json'), 'utf8')), { modelProvider: 'gemini' });
+  // The scratch home starts past agy's first-run wizard and trust prompt, and asks before every command.
+  assert.deepEqual(JSON.parse(readFileSync(join(output, 'home/.gemini/antigravity-cli/settings.json'), 'utf8')), { modelProvider: 'gemini', agentMode: 'accept-edits',
+    toolPermission: 'request-review', permissions: { ask: ['command(*)'] }, trustedWorkspaces: [join(output, 'work')] });
+  assert.deepEqual(JSON.parse(readFileSync(join(output, 'home/.gemini/antigravity-cli/cache/onboarding.json'), 'utf8')),
+    { consumerOnboardingComplete: true, enterpriseOnboardingComplete: false, onboardingComplete: true });
   const { table } = agyGroup(readFileSync(join(output, 'home/.gemini/config/hooks.json'), 'utf8'));
   assert.ok(relayLines(table, 'Stop')[0].command.startsWith(`'${join(output, 'bin/relay-probe-capture')}' '${output}' Stop -- `));
   assert.equal(verdict.passed, true, JSON.stringify(verdict.checks.filter((c) => c.status !== 'passed')));
@@ -997,7 +1003,6 @@ test('a native-only fake agy run has no relay entry and completes', { skip: !has
   // Break caught: a relay: false probe pushed through the budget loop or given a relay line it never asked for.
   const path = realpathSync(scratch(t));
   const { runProbe } = await load('cli.mjs');
-  const { MAIN_MODEL } = await load('agy.mjs');
   const { agyGroup, relayLines } = await import(pathToFileURL(join(root, 'scripts/hook-qualification/agy-hooks.mjs')).href);
   const output = join(path, 'run');
   const verdict = await runProbe({ harness: 'agy', probe: 'schedule', output, harnessBin: fakeElf(join(path, 'agy')), hostEnv: { HOME: path },
@@ -1026,7 +1031,7 @@ const stopEnvelope = ({ executionNum, fullyIdle, conversationId = 'conv-1' }) =>
  * Stop's capture record, its guard line and its native record. `finish` writes the timeline and the run records.
  */
 async function agyStopRun(t, probe) {
-  const { PROBES, MAIN_MODEL } = await load('agy.mjs');
+  const { PROBES } = await load('agy.mjs');
   const run = realpathSync(scratch(t)), M = 'abc123', cid = 'conv-1';
   for (const name of ['subs', 'native', 'requests', 'work', 'capture', 'state']) mkdirSync(join(run, name), { recursive: true });
   const write = (path, value) => writeFileSync(join(run, path), typeof value === 'string' ? value : JSON.stringify(value));
@@ -1347,7 +1352,6 @@ test('a fake agy stop-retry run through cli.mjs denies each turn with a fresh ma
   // Break caught: a Stop verdict with no producer (Review Focus 8): the live guard, shim, timeline and stand-in must give what the verdict reads.
   const path = realpathSync(scratch(t));
   const { runProbe } = await load('cli.mjs');
-  const { MAIN_MODEL } = await load('agy.mjs');
   const output = join(path, 'run');
   const verdict = await runProbe({ harness: 'agy', probe: 'stop-retry', output, harnessBin: fakeElf(join(path, 'agy')), hostEnv: { HOME: path },
     harnessExec: () => [process.execPath, FAKE_AGY, MAIN_MODEL], network: () => ['lo'], turnTiming: { quietMs: 1000, limitMs: 30000 } });
@@ -1363,7 +1367,6 @@ test('a fake agy stop-fail-open run through cli.mjs fails open on the missing an
   // Break caught: the fail-open verdict judged only on synthetic records that relay's real reply does not match.
   const path = realpathSync(scratch(t));
   const { runProbe } = await load('cli.mjs');
-  const { MAIN_MODEL } = await load('agy.mjs');
   const output = join(path, 'run');
   const verdict = await runProbe({ harness: 'agy', probe: 'stop-fail-open', output, harnessBin: fakeElf(join(path, 'agy')), hostEnv: { HOME: path },
     harnessExec: () => [process.execPath, FAKE_AGY, MAIN_MODEL], network: () => ['lo'], turnTiming: { quietMs: 1000, limitMs: 30000 } });
@@ -1406,7 +1409,7 @@ const fakeRunDir = (t) => {
  * changes one part: `kills` replaces the kill records, `child` leaves an outstanding child record in the hooks' state.
  */
 async function agyOuterRun(t, mode, o = {}) {
-  const { PROBES, MAIN_MODEL } = await load('agy.mjs');
+  const { PROBES } = await load('agy.mjs');
   const run = realpathSync(scratch(t)), M = 'abc123', stateDir = join(run, 'hook-state');
   for (const name of ['subs', 'native', 'requests', 'work', 'state/children', 'hook-state/children']) mkdirSync(join(run, name), { recursive: true });
   const write = (path, value) => writeFileSync(join(run, path), typeof value === 'string' ? value : JSON.stringify(value));
@@ -1586,7 +1589,7 @@ test('the inject recorder draws a fresh marker per call and appends its timeline
  * (in order), `{ aux: [i, …] }` an auxiliary request. `{ main: …, unlogged: true }` leaves the request's file out.
  */
 async function preInvocationRun(t, steps) {
-  const { PROBES, MAIN_MODEL } = await load('agy.mjs');
+  const { PROBES } = await load('agy.mjs');
   const run = realpathSync(scratch(t)), M = 'abc123';
   for (const name of ['subs', 'native', 'requests', 'work', 'state']) mkdirSync(join(run, name), { recursive: true });
   const write = (path, value) => writeFileSync(join(run, path), typeof value === 'string' ? value : JSON.stringify(value));
@@ -1692,7 +1695,6 @@ test('the agy outer probes hang a subscriber on both events with no tool file to
 test('fake agy outer-timeout and outer-kill runs through cli.mjs record the hooks\' state directory and credit only kills of relay itself', { skip: !hasTmux, timeout: 240000 }, async (t) => {
   // Break caught: the outer probes' producer: the watcher's kill records, the recorded RELAY_STATE_DIR and the unwrapped command (Review Focus 3, 10).
   const { runProbe } = await load('cli.mjs');
-  const { MAIN_MODEL } = await load('agy.mjs');
   const { programIndex } = await load('verdict.mjs');
   const path = fakeRunDir(t);
   const results = {};
@@ -1718,7 +1720,6 @@ test('fake agy outer-timeout and outer-kill runs through cli.mjs record the hook
 test('a fake agy preinvocation run through cli.mjs injects each marker before its main request and pairs it in append order', { skip: !hasTmux, timeout: 180000 }, async (t) => {
   // Break caught: a PreInvocation verdict with no producer: the inject recorder's reply, its timeline line and the stand-in's model lines must give what pairing reads.
   const { runProbe } = await load('cli.mjs');
-  const { MAIN_MODEL } = await load('agy.mjs');
   const path = fakeRunDir(t), output = join(path, 'run');
   const verdict = await runProbe({ harness: 'agy', probe: 'preinvocation', output, harnessBin: fakeElf(join(path, 'agy')), hostEnv: { HOME: path },
     harnessExec: () => [process.execPath, FAKE_AGY, MAIN_MODEL], network: () => ['lo'] });

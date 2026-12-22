@@ -8,7 +8,9 @@ import { startGeminiStub, markersIn, requestText } from '../../../../scripts/hoo
 const MAIN = 'gemini-main';
 const AUX = 'gemini-flash-aux';
 const route = model => `/v1beta/models/${model}:streamGenerateContent?alt=sse`;
-const post = (stub, path, body = { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] }) =>
+const TOOLS = [{ functionDeclarations: [{ name: 'run_command' }] }];
+/** Posts to the stand-in; a request on the MAIN route declares tools, as agy's agent requests do. */
+const post = (stub, path, body = { contents: [{ role: 'user', parts: [{ text: 'hi' }] }], ...(path === route(MAIN) ? { tools: TOOLS } : {}) }) =>
   fetch(`${stub.url}${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
 const sseEvents = text => text.split('\n\n').filter(Boolean).map(chunk => {
   assert.match(chunk, /^data: /);
@@ -19,7 +21,7 @@ const lines = file => readFileSync(file, 'utf8').split('\n').filter(Boolean).map
 
 async function withStub(options, run) {
   const dir = scratch();
-  const stub = await startGeminiStub({ dir, mainModel: MAIN, ...options });
+  const stub = await startGeminiStub({ dir, ...options });
   try { await run(stub, dir); } finally { await stub.stop(); rmSync(dir, { recursive: true, force: true }); }
 }
 
@@ -46,7 +48,7 @@ test('serves a functionCall reply', async () => {
 
 test('a hold never ends until stop()', async () => {
   const dir = scratch();
-  const stub = await startGeminiStub({ dir, mainModel: MAIN, script: () => ({ hold: true }) });
+  const stub = await startGeminiStub({ dir, script: () => ({ hold: true }) });
   try {
     let settled = false;
     const pending = post(stub, route(MAIN)).then(r => r.text()).then(() => { settled = true; }, () => { settled = true; });
@@ -70,15 +72,15 @@ test('answers 404 for every other path and method and never calls the script', a
   });
 });
 
-test('logs each request as model-<n>.json with main false for an auxiliary model', async () => {
+test('logs each request as model-<n>.json with main false when it declares no tools, whatever the model', async () => {
   await withStub({ script: () => ({ text: 'ok' }) }, async (stub, dir) => {
-    const body1 = { contents: [{ role: 'user', parts: [{ text: 'one' }] }] };
+    const body1 = { contents: [{ role: 'user', parts: [{ text: 'one' }] }], tools: TOOLS };
     await (await post(stub, route(MAIN), body1)).text();
-    await (await post(stub, route(AUX), { contents: [] })).text();
+    await (await post(stub, route(MAIN), { contents: [], tools: [{ functionDeclarations: [] }] })).text();
     const first = JSON.parse(readFileSync(join(dir, 'model-1.json'), 'utf8'));
     assert.deepEqual(first, { route: `/v1beta/models/${MAIN}:streamGenerateContent?alt=sse`, model: MAIN, main: true, body: body1 });
     const second = JSON.parse(readFileSync(join(dir, 'model-2.json'), 'utf8'));
-    assert.equal(second.model, AUX);
+    assert.equal(second.model, MAIN);
     assert.equal(second.main, false);
     assert.equal(existsSync(join(dir, 'model-3.json')), false);
   });
@@ -87,17 +89,17 @@ test('logs each request as model-<n>.json with main false for an auxiliary model
 test('passes the script the request and numbers requests from 1', async () => {
   const seen = [];
   await withStub({ script: request => { seen.push(request); return { text: 't' }; } }, async stub => {
-    await (await post(stub, route(MAIN), { contents: [], marker: 1 })).text();
+    await (await post(stub, route(MAIN), { contents: [], tools: TOOLS, marker: 1 })).text();
     await (await post(stub, route(AUX), { contents: [] })).text();
     assert.deepEqual(seen.map(r => [r.n, r.model, r.main]), [[1, MAIN, true], [2, AUX, false]]);
-    assert.deepEqual(seen[0].body, { contents: [], marker: 1 });
+    assert.deepEqual(seen[0].body, { contents: [], tools: TOOLS, marker: 1 });
   });
 });
 
 test('appends one timeline line per request on receipt, in arrival order', async () => {
   const dir = scratch();
   const timeline = join(dir, 'timeline.jsonl');
-  const stub = await startGeminiStub({ dir, mainModel: MAIN, timeline, script: () => ({ text: 'ok' }) });
+  const stub = await startGeminiStub({ dir, timeline, script: () => ({ text: 'ok' }) });
   try {
     await (await post(stub, route(MAIN))).text();
     await (await post(stub, route(AUX))).text();
@@ -114,7 +116,7 @@ test('appends one timeline line per request on receipt, in arrival order', async
 test('writes the timeline line on receipt, before a held response is released', async () => {
   const dir = scratch();
   const timeline = join(dir, 'timeline.jsonl');
-  const stub = await startGeminiStub({ dir, mainModel: MAIN, timeline, script: () => ({ hold: true }) });
+  const stub = await startGeminiStub({ dir, timeline, script: () => ({ hold: true }) });
   try {
     const pending = post(stub, route(MAIN)).then(r => r.text(), () => '');
     for (let i = 0; i < 50 && !existsSync(timeline); i += 1) await new Promise(resolve => setTimeout(resolve, 20));
@@ -124,10 +126,9 @@ test('writes the timeline line on receipt, before a held response is released', 
   } finally { await stub.stop(); rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('refuses to start without a mainModel and fails explicitly on an invalid script reply', async () => {
-  await assert.rejects(startGeminiStub({ dir: scratch(), script: () => ({ text: 'x' }) }), /mainModel/);
+test('fails explicitly on an invalid script reply', async () => {
   const dir = scratch();
-  const stub = await startGeminiStub({ dir, mainModel: MAIN, script: () => ({ nonsense: true }) });
+  const stub = await startGeminiStub({ dir, script: () => ({ nonsense: true }) });
   const res = await post(stub, route(MAIN));
   assert.equal(res.status, 500);
   await res.text();

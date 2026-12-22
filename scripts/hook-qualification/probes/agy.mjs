@@ -1,15 +1,13 @@
 // @ts-check
 // agy live probes for cli.mjs: the real agy binary (never hq's launcher), interactive in a private tmux server,
 // against the in-process Gemini stand-in (gemini-stub.mjs) that `prepare` starts and the session's `stop` ends.
-// The scratch home holds only ~/.gemini/antigravity-cli/settings.json and the probe's hooks file at
+// The scratch home holds only agy's settings and first-run state (scratchHome) and the probe's hooks file at
 // ~/.gemini/config/hooks.json, and the environment is built key by key (agyEnvironment). Probes whose verdict
 // reads relay's reply set `capture: true`, so their relay entries run behind agy-capture.mjs; the others run
 // planHooks's command directly, so an outer timeout or kill reaches relay itself.
 //
-// Provisional until the first pilot on 1.6.1 (Task 7): the base-URL variable (hq-d1dd06's session named
-// GOOGLE_GEMINI_BASE_URL), the main model's name, the TUI matchers below (readiness, quit and the run_command
-// approval) and run_command's argument names. A wrong guess fails closed: agy reaching no stand-in, or every
-// request counted auxiliary, fails the delivery verdict, and an approval prompt never matched stops the run.
+// A wrong value here fails closed: agy reaching no stand-in, or every request counted auxiliary, fails the delivery
+// verdict, and an approval prompt never matched stops the run.
 //
 // The Stop probes drive turns on the run's timeline: each turn appends a driver line { source: 'driver', kind:
 // 'turn', turn, at } before its prompt, and the next turn or phase swap waits until the turn is complete (a Stop's
@@ -28,12 +26,10 @@ import { requestText, startGeminiStub } from './gemini-stub.mjs';
 export const KINDS = Object.freeze({ SessionStart: 'session-start', Stop: 'turn-end' });
 /** The variable agy's Gemini provider reads its base URL from. */
 export const BASE_URL_VARIABLE = 'GOOGLE_GEMINI_BASE_URL';
-/** The model agy's main turns request; any other model's request is auxiliary (the title call). */
-export const MAIN_MODEL = 'gemini-3.8-flash-low';
 const DUMMY_KEY = 'relay-probe-dummy-gemini-key';
 const ELF = Buffer.from([0x7f, 0x45, 0x4c, 0x46]);
 /** Readiness is any drawn pane after a settle delay; `/quit` ends the session; Enter accepts a run_command approval prompt. */
-const TUI = Object.freeze({ settleMs: 2000, quit: '/quit', approval: /run_command|run command|allow|approve/i });
+const TUI = Object.freeze({ settleMs: 2000, quit: '/quit', approval: /Run this command\?/ });
 /** A turn is complete once a Stop's end line has had no hook or model line after it for quietMs; the driver waits limitMs at most. */
 export const TURN = Object.freeze({ quietMs: 10000, limitMs: 60000 });
 /** How long a cancel phase watches for Stop after its Escape. */
@@ -64,6 +60,17 @@ export function agyEnvironment({ home, stateDir, baseUrl }) {
   return { PATH: '/usr/bin:/bin', HOME: home, LANG: 'C.UTF-8', TERM: 'xterm-256color', RELAY_STATE_DIR: stateDir,
     GEMINI_API_KEY: DUMMY_KEY, [BASE_URL_VARIABLE]: baseUrl };
 }
+
+/**
+ * The scratch home's files under ~/.gemini/antigravity-cli. The first-run state skips agy's wizard (color scheme, then
+ * terms), which otherwise takes the probe's prompt; the workspace is trusted, so no trust prompt does either. agy's
+ * default `auto` mode can run a command without asking, so the settings make it ask before every one.
+ * @param {string} workspace the session's working directory @returns {Record<string, any>}
+ */
+const scratchHome = (workspace) => ({
+  'settings.json': { modelProvider: 'gemini', agentMode: 'accept-edits', toolPermission: 'request-review', permissions: { ask: ['command(*)'] }, trustedWorkspaces: [workspace] },
+  'cache/onboarding.json': { consumerOnboardingComplete: true, enterpriseOnboardingComplete: false, onboardingComplete: true },
+});
 
 /** The probe's hooks file text, in agy's one-group shape. @param {Parameters<typeof agyHooksFile>[0]} options */
 export function hooksFile(options) { return agyHooksFile(options); }
@@ -316,12 +323,12 @@ export async function prepare(ctx) {
   const { root, dirs, harnessBin, hostEnv, harnessExec = (/** @type {string} */ binary) => [binary], settings, owner, definition, timeline } = ctx;
   const binary = resolveBinary({ harnessBin, env: hostEnv });
   const sha256 = createHash('sha256').update(readFileSync(binary)).digest('hex');
-  const stub = await startGeminiStub({ dir: dirs.requests, mainModel: MAIN_MODEL, timeline, script: definition.script(ctx) });
+  const stub = await startGeminiStub({ dir: dirs.requests, timeline, script: definition.script(ctx) });
   owner.onAbort(() => { void stub.stop().catch(() => {}); });
   try {
     const home = join(root, 'home');
-    for (const dir of ['.gemini/antigravity-cli', '.gemini/config']) mkdirSync(join(home, dir), { recursive: true, mode: 0o700 });
-    writeFileSync(join(home, '.gemini/antigravity-cli/settings.json'), `${JSON.stringify({ modelProvider: 'gemini' })}\n`, { mode: 0o600 });
+    for (const dir of ['.gemini/antigravity-cli/cache', '.gemini/config']) mkdirSync(join(home, dir), { recursive: true, mode: 0o700 });
+    for (const [file, value] of Object.entries(scratchHome(realpathSync(dirs.work)))) writeFileSync(join(home, '.gemini/antigravity-cli', file), `${JSON.stringify(value)}\n`, { mode: 0o600 });
     writeFileSync(join(home, '.gemini/config/hooks.json'), settings, { mode: 0o600 });
     const env = agyEnvironment({ home, stateDir: dirs.state, baseUrl: stub.url });
     const [executable, ...leading] = harnessExec(binary);
@@ -331,7 +338,7 @@ export async function prepare(ctx) {
     if (!version) throw new Error(`agy --version printed no version: ${reported.stdout.trim()}`);
     const command = ['env', '-i', ...Object.entries(env).map(([key, value]) => `${key}=${value}`), executable, ...leading].map(shellQuote).join(' ');
     return { version, command, executable: binary, env, stop: () => stub.stop(),
-      record: { binary: { path: binary, sha256, version }, model: { variable: BASE_URL_VARIABLE, url: stub.url, mainModel: MAIN_MODEL } } };
+      record: { binary: { path: binary, sha256, version }, model: { variable: BASE_URL_VARIABLE, url: stub.url } } };
   } catch (error) {
     await stub.stop().catch(() => {});
     throw error;
