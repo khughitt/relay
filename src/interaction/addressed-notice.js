@@ -13,7 +13,7 @@ import { annotate, keep, move, refuse } from './transition.js';
 /** @typedef {import('../types.js').Result<Entry>} Result */
 /** @typedef {'push'|'fallback'} Slot */
 export const NOTICE_STATES = Object.freeze(/** @type {const} */ (['pending', 'received', 'withdrawn', 'expired']));
-export const NOTICE_WITHDRAWAL_REASONS = Object.freeze(/** @type {const} */ (['sender', 'user']));
+const NOTICE_WITHDRAWAL_REASONS = Object.freeze(/** @type {const} */ (['sender', 'user']));
 // A sender binding found gone or replaced never comes back: the exact process handle cannot be substituted.
 export const SENDER_LOST = Object.freeze(/** @type {const} */ (['gone', 'replaced']));
 // Each slot serves exactly one boundary, so a mid-turn route can never spend the turn-end fallback.

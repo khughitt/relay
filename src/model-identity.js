@@ -1,7 +1,7 @@
 // @ts-check
 
-export const MODEL_RE = /^[\x21-\x3f\x41-\x7e]+$/;
-export const EFFORT_RE = /^[a-z0-9-]+$/;
+const MODEL_RE = /^[\x21-\x3f\x41-\x7e]+$/;
+const EFFORT_RE = /^[a-z0-9-]+$/;
 
 /** @typedef {{verified: boolean, agent: string, harness: string, model: string|null, effort: string|null, effortReason: 'not-recorded'|null, reason: string|null, source: Record<string, unknown>}} ModelAnswer */
 /** @typedef {{answer: ModelAnswer, detail: string|null}} ModelResult */
