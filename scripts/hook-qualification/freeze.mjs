@@ -254,7 +254,8 @@ function agyComposition(table, event, route, declared) {
     }
   }
   requireThat(seen.size === route.native.size, `${event} native composition differs from the route map`);
-  return { deployed: { entry: relay.entry, config: relay.config, outerMs: relay.outerMs }, bridge: { program: bridge.program, runtime: bridge.runtime }, ordered };
+  const { program, runtime, interpreter, searchPath } = bridge;
+  return { deployed: { entry: relay.entry, config: relay.config, outerMs: relay.outerMs }, bridge: { program, runtime, interpreter, searchPath }, ordered };
 }
 
 // The per-event fixture template: exactly the composition's subscribers that select this event, in the

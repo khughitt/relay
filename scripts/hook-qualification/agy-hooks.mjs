@@ -1,9 +1,11 @@
 // @ts-check
 // agy's hooks file: write probe files in agy's own shape (one named group, bare command entries), and
 // read hq's file back into the relay and bridge lines the qualification compares.
+import { isAbsolute } from 'node:path';
 import { AGY_BINDINGS, commandWords, parseRelayHookCommand } from './hook-settings.mjs';
 
 const GROUP = 'relay-probe';
+const BRIDGE_INTERPRETER = '/usr/bin/python3';
 
 /**
  * The file text for one probe: the relay entries planHooks writes for AGY_BINDINGS, moved into agy's
@@ -81,26 +83,34 @@ export function relayLines(table, event) {
 }
 
 /**
- * The bridge line of one event, or null: `agy-hook EVENT [--runtime DIR] [--delegate CMD]… [--guard CMD]`. It is
- * matched by its program, event and exact delegate and guard lists; its runtime is context. Several are refused.
+ * The bridge line of one event, or null, in either form hq renders: `agy-hook EVENT [--runtime DIR]
+ * [--delegate CMD]… [--guard CMD]`, found through the inherited PATH, or `/usr/bin/python3 agy-hook EVENT … --search-path
+ * DIR:DIR…`, where neither the interpreter nor an owner is. A rollback restores the first. It is matched by its program,
+ * event and exact delegate and guard lists; the rest is context. Several, and a mix of the two forms, are refused.
  * @param {Record<string, any[]>} table @param {string} event
- * @returns {{program: string, event: string, delegates: string[], guard: string|null, runtime: string|null, command: string}|null}
+ * @returns {{program: string, event: string, delegates: string[], guard: string|null, runtime: string|null,
+ *   interpreter: string|null, searchPath: string[]|null, command: string}|null}
  */
 export function bridgeLine(table, event) {
   const lines = commandsOf(table, event).flatMap(({ command }) => {
-    const words = commandWords(command);
-    if (!/(^|\/)agy-hook$/.test(words[0])) return [];
+    const words = commandWords(command), start = words.slice(0, 2).findIndex((word) => /(^|\/)agy-hook$/.test(word));
+    if (start < 0) return [];
+    const interpreter = start ? words[0] : null;
+    if (interpreter !== null && interpreter !== BRIDGE_INTERPRETER) throw new Error(`${command}: unknown bridge interpreter ${interpreter}`);
     /** @type {string[]} */ const delegates = [];
-    let guard = null, runtime = null;
-    for (let at = 2; at < words.length; at += 2) {
+    let guard = null, runtime = null, searchPath = null;
+    for (let at = start + 2; at < words.length; at += 2) {
       const [flag, value] = [words[at], words[at + 1]];
       if (value === undefined) throw new Error(`${command}: ${flag} has no value`);
       if (flag === '--delegate') delegates.push(value);
       else if (flag === '--guard') guard = value;
       else if (flag === '--runtime') runtime = value;
+      else if (flag === '--search-path') searchPath = value.split(':');
       else throw new Error(`${command}: unknown bridge flag ${flag}`);
     }
-    return [{ program: words[0], event: words[1], delegates, guard, runtime, command }];
+    if ((interpreter === null) !== (searchPath === null)) throw new Error(`${command}: the bridge interpreter and --search-path come together`);
+    if (searchPath && !searchPath.every((directory) => isAbsolute(directory))) throw new Error(`${command}: --search-path must list absolute directories`);
+    return [{ program: words[start], event: words[start + 1], delegates, guard, runtime, interpreter, searchPath, command }];
   });
   if (lines.length > 1) throw new Error(`agy hooks file: ${lines.length} bridge lines on ${event}`);
   return lines[0] ?? null;
