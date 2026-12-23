@@ -26,7 +26,7 @@ export const PROBED = Object.freeze({
  * @type {Readonly<Record<string, Readonly<{modes: readonly string[], binary: (options: {harnessBin?: string, env: Record<string, string|undefined>}) => string}>>>}
  */
 export const RUNNABLE = Object.freeze({
-  agy: Object.freeze({ modes: Object.freeze(['interactive']), binary: ({ harnessBin, env }) => resolveBinary({ harnessBin, env }) }),
+  agy: Object.freeze({ modes: Object.freeze(['interactive', 'print']), binary: ({ harnessBin, env }) => resolveBinary({ harnessBin, env }) }),
 });
 
 /** The sha256 of a file's bytes (a symlink is followed), as lowercase hex. @param {string} file */

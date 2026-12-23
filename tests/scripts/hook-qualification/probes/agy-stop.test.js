@@ -389,3 +389,26 @@ test('a fake agy stop-fail-open run through cli.mjs fails open on the missing an
   const driver = timelineOf(join(output, 'timeline.jsonl')).filter((line) => line.source === 'driver').map((line) => line.kind ?? `phase ${line.phase}`);
   assert.deepEqual(driver, ['phase missing', 'turn', 'phase timeout', 'turn', 'phase denial', 'turn']);
 });
+
+test('a fake agy print stop-retry run resumes one conversation for its second turn and passes the same retry Stop check', { timeout: 120000 }, async (t) => {
+  // Break caught: print turns in two conversations, or turns the verdict cannot split because the driver wrote no turn line.
+  const path = realpathSync(scratch(t));
+  const { runProbe } = await load('cli.mjs');
+  const { PROBES } = await load('agy.mjs');
+  const output = join(path, 'run');
+  const verdict = await runProbe({ harness: 'agy', probe: 'stop-retry', mode: 'print', output, harnessBin: fakeElf(join(path, 'agy')), hostEnv: { HOME: path },
+    harnessExec: () => [process.execPath, FAKE_AGY, MAIN_MODEL], network: () => ['lo'] });
+  assert.equal(verdict.passed, true, JSON.stringify(verdict.checks.filter((c) => c.status !== 'passed')));
+  assert.equal(PROBES['stop-retry'].print.expect, PROBES['stop-retry'].expect);
+  assert.equal(retryCheck(verdict).length, 1);
+  assert.equal(new Set(verdict.findings.stopRetry.map((turn) => turn.id)).size, 2);
+  assert.equal(verdict.findings.stopRetryConversations.length, 1);
+  assert.equal(JSON.parse(readFileSync(join(output, 'result-2.json'), 'utf8')).conversation_id, verdict.findings.stopRetryConversations[0]);
+});
+
+test('the agy probes that fill no contract cell have no print program and are refused in print mode', async (t) => {
+  const { runProbe } = await load('cli.mjs');
+  const { PROBES } = await load('agy.mjs');
+  assert.deepEqual(Object.keys(PROBES).filter((name) => PROBES[name].print), ['delivery', 'stop-retry', 'outer-timeout', 'outer-kill']);
+  await assert.rejects(runProbe({ harness: 'agy', probe: 'cancel', mode: 'print', output: join(scratch(t), 'run'), network: () => ['lo'] }), /the agy cancel probe has no print-mode program/);
+});
