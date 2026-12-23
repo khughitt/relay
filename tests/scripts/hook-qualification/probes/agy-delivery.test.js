@@ -312,3 +312,16 @@ test('the agy print driver resumes the first turn\'s conversation, and refuses a
   await assert.rejects(drive([envelope('c1'), envelope('c2')], [{ prompt: 'one' }, { prompt: 'two', resume: true }]), /print turn 2 resumed conversation c1 but ran in c2/);
   await assert.rejects(drive([], [{ prompt: 'one', resume: true }]), /the first print turn starts the conversation/);
 });
+
+test('a run its driver failed keeps failing when its directory is judged again', { timeout: 120000 }, async (t) => {
+  // Break caught: `cli.mjs verdict DIR` printing PASS for a pilot whose agy -p exited non-zero after its hooks had run.
+  const path = realpathSync(scratch(t)), output = join(path, 'run'), wrapper = join(path, 'failing-agy.sh');
+  writeFileSync(wrapper, `#!/bin/sh\n'${process.execPath}' '${FAKE_AGY}' '${MAIN_MODEL}' "$@"\ncase "$1" in --version) exit 0;; esac\nexit 3\n`, { mode: 0o755 });
+  const { runProbe } = await load('cli.mjs');
+  const { loadRun, judgeRun } = await load('verdict.mjs');
+  await assert.rejects(runProbe({ harness: 'agy', probe: 'delivery', mode: 'print', output, harnessBin: fakeElf(join(path, 'agy')), hostEnv: { HOME: path },
+    harnessExec: () => ['/bin/sh', wrapper], network: () => ['lo'] }), /print turn 1 failed/);
+  const verdict = judgeRun(loadRun(output));
+  assert.equal(verdict.passed, false);
+  assert.deepEqual(verdict.checks.filter((c) => c.status === 'failed').map((c) => [c.name, c.detail]), [['driver', 'print turn 1 failed; see stderr-1.log']]);
+});

@@ -375,7 +375,10 @@ export async function runProbe({ harness, probe, output, mode = 'interactive', r
     }
   } catch (error) {
     failure = error;
-    log(`failed: ${error instanceof Error ? error.message : error}`);
+    const message = error instanceof Error ? error.message : String(error);
+    log(`failed: ${message}`);
+    // In the run directory, so judging it again later (`verdict DIR`) fails too, whatever the hooks recorded.
+    writeFileSync(join(root, 'driver-failure.json'), `${JSON.stringify({ message }, null, 2)}\n`, { mode: 0o600 });
   } finally {
     if (terminal) { await terminal.snapshot('final').catch(() => {}); terminal.close(); }
     await delay(2000);
