@@ -58,7 +58,7 @@ export function hookTable(text, harness) {
  * @param {any} hooks @param {string} routeKey @param {string} harness @param {TableFormat} [format]
  */
 export function wiresRoute(hooks, routeKey, harness, format = 'settings') {
-  const { event } = routeOf(routeKey);
+  const { event } = routeOf(routeKey, harness);
   return relayHooks(hooks, event, format).some((hook) => hook.routeKey === routeKey && hook.harness === harness);
 }
 
@@ -74,12 +74,7 @@ export const wiresHarness = (hooks, harness, format = 'settings') => Object.keys
  * @param {any} hooks @param {string} event @param {TableFormat} [format] @returns {{harness: string|null, routeKey: string|undefined}[]}
  */
 function relayHooks(hooks, event, format = 'settings') {
-  if (format === 'agy') {
-    return relayLines(hooks, event).map((line) => {
-      const argv = commandWords(line.command), flag = argv.lastIndexOf('--harness');
-      return { harness: flag >= 0 ? argv[flag + 1] ?? null : null, routeKey: line.event };
-    });
-  }
+  if (format === 'agy') return relayLines(hooks, event).map((line) => ({ harness: line.harness, routeKey: line.event }));
   const groups = hooks?.[event];
   if (groups === undefined) return [];
   if (!Array.isArray(groups)) throw new Error(`hooks.${event} is not a list`);
@@ -134,7 +129,7 @@ const settingsFlag = (harness) => (harness === 'agy' ? '--settings agy=FILE' : '
  */
 export function driftText(alarm, wiring, cutovers) {
   const { harness, version, mode, event = '', role = '', check = '', evidence = [] } = alarm;
-  const native = routeOf(event).event;
+  const native = routeOf(event, harness).event;
   const lines = [`relay contract drift: ${harness} ${version} ${mode}, route ${event} (${role}): ${check} drifted. ${evidence.join('; ').slice(0, EVIDENCE)}`];
   const wired = wiring.filter((entry) => entry.wired !== false);
   if (!wired.length) {

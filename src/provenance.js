@@ -10,7 +10,7 @@ import { isAbsolute, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { verified } from './model-identity.js';
 
-export const STATE_FILE = 'tasks-model';
+const STATE_FILE = 'tasks-model';
 /** relay hook gives these effects at most this long (within its work deadline), so a hung write
  * cannot starve notices, registry publication or observers. */
 export const PROVENANCE_MS = 500;
@@ -40,7 +40,7 @@ const valuesFor = (model) => model === null ? { ...BARE } : { TASKS_AGENT: `${HA
 /** Exports that read the state at command time: the whole file must be one stamp-grammar line,
  * read by awk under the C locale, never evaluated. An absent file is an unknown model.
  * @param {string} statePath */
-export function readerExports(statePath) {
+function readerExports(statePath) {
   const q = shellQuote(statePath);
   const awk = `LC_ALL=C awk 'NR == 1 && /^[!-?A-~]+$/ { m = $0; next } { m = ""; exit } END { printf "%s", m }' ${q} 2>/dev/null`;
   return [

@@ -202,6 +202,21 @@ export function seedClaudeHome(home, work) {
 }
 
 /**
+ * The config.toml of a private Codex home: the scripted local provider, a trusted work directory and a quiet terminal.
+ * @param {string} work @param {string} baseUrl
+ */
+export function codexConfigToml(work, baseUrl) {
+  return [
+    'model = "mock-model"', 'model_provider = "relay_scripted"', 'approval_policy = "on-request"', 'sandbox_mode = "workspace-write"',
+    'cli_auth_credentials_store = "file"',
+    `[projects.${JSON.stringify(work)}]`, 'trust_level = "trusted"',
+    '[model_providers.relay_scripted]', 'name = "relay scripted"', `base_url = ${JSON.stringify(baseUrl)}`, 'wire_api = "responses"',
+    'request_max_retries = 0', 'stream_max_retries = 0', 'supports_websockets = false', 'requires_openai_auth = false',
+    '[tui]', 'screen_reader_detection_done = true', 'show_tooltips = false', '',
+  ].join('\n');
+}
+
+/**
  * A predicate over the raw hook payloads a selection recorder wrote (`payloads/<event>-<index>-...json`):
  * true once one of the event's payloads carries every given top-level field value.
  * @param {string} root @param {string} event @param {Record<string, unknown>} fields
@@ -297,11 +312,12 @@ export async function codexExecTurns({ executable, args, env, cwd, root, owner, 
  * and one expected to fail may say so), and `interactive` drives one startup session through its context
  * (waitFor, has, payload, submit, keys, delay) before the driver exits it.
  * @param {{runDir: string, mode: string, claude?: string, label: string, replies: unknown[], sleep?: number, program?: SessionProgram,
- *   firstPrompt?: string, resumePrompt?: string, firstAnswer?: string, resumedAnswer?: string, model?: string, timeoutMs?: number}} options
+ *   clear?: boolean, firstPrompt?: string, resumePrompt?: string, clearPrompt?: string,
+ *   firstAnswer?: string, resumedAnswer?: string, clearedAnswer?: string, model?: string, timeoutMs?: number}} options
  */
-export async function runClaudeTurns({ runDir, mode, claude, label, replies, sleep = 0, program,
-  firstPrompt = 'selection first', resumePrompt = 'selection resumed',
-  firstAnswer = 'selection first turn done', resumedAnswer = 'selection resumed turn done',
+export async function runClaudeTurns({ runDir, mode, claude, label, replies, sleep = 0, program, clear = false,
+  firstPrompt = 'selection first', resumePrompt = 'selection resumed', clearPrompt = 'selection cleared',
+  firstAnswer = 'selection first turn done', resumedAnswer = 'selection resumed turn done', clearedAnswer = 'selection cleared turn done',
   model = 'claude-haiku-5-5', timeoutMs = 120000 }) {
   requireThat(typeof label === 'string' && label.length > 0, 'runClaudeTurns needs a caller-supplied label');
   requireThat(Array.isArray(replies) && replies.length > 0, 'runClaudeTurns needs a caller-supplied stub reply program');
@@ -343,7 +359,7 @@ export async function runClaudeTurns({ runDir, mode, claude, label, replies, sle
     } else if (mode === 'interactive') {
       const terminal = privateTmux({ root, label, owner, log: driver });
       try {
-        const round = async (/** @type {string} */ prompt, /** @type {string} */ answer, /** @type {string|null} */ resume, /** @type {number} */ number) => {
+        const round = async (/** @type {string} */ prompt, /** @type {string} */ answer, /** @type {string|null} */ resume, /** @type {number} */ number, /** @type {boolean} */ runClear = false) => {
           const args = [common, '--permission-mode', 'default', ...(resume ? ['--resume', resume] : []),
             '--debug', 'hooks', '--debug-file', join(root, `debug-${number}.log`)].flat();
           await terminal.start(['env', '-i', ...Object.entries(env).map(([key, value]) => `${key}=${value}`), executable, ...args].map(shellQuote).join(' '), work);
@@ -351,14 +367,23 @@ export async function runClaudeTurns({ runDir, mode, claude, label, replies, sle
           await terminal.submit(prompt);
           await terminal.waitFor('turn reply', async () => (await terminal.pane()).includes(answer));
           await delay(Math.round(sleep * 1000) + 4000);
+          if (runClear) {
+            await terminal.submit('/clear');
+            await terminal.waitFor('SessionStart clear payload', payloadSeen(root, 'SessionStart', { source: 'clear' }), 60000);
+            await delay(Math.round(sleep * 1000) + 1000);
+            await terminal.waitFor('prompt ready after clear', async () => (await terminal.pane()).includes('for shortcuts'), 60000);
+            await terminal.submit(clearPrompt);
+            await terminal.waitFor('cleared turn reply', async () => (await terminal.pane()).includes(clearedAnswer), 60000);
+            await delay(Math.round(sleep * 1000) + 4000);
+          }
           await terminal.submit('/exit');
           await terminal.waitFor('session exit', async () => !(await terminal.alive()));
         };
-        await round(firstPrompt, firstAnswer, null, 1);
+        await round(firstPrompt, firstAnswer, null, 1, false);
         const projects = readdirSync(join(home, '.claude/projects'), { recursive: true, withFileTypes: true });
         const transcripts = projects.filter((entry) => entry.isFile() && /^[0-9a-f-]{36}\.jsonl$/.test(entry.name));
         requireThat(transcripts.length === 1, `expected one interactive transcript, found ${transcripts.length}`);
-        await round(resumePrompt, resumedAnswer, transcripts[0].name.slice(0, -6), 2);
+        await round(resumePrompt, resumedAnswer, transcripts[0].name.slice(0, -6), 2, clear);
       } finally {
         terminal.close();
       }
@@ -443,14 +468,7 @@ export async function runCodexTurns({ runDir, codex, label, mode = 'interactive'
     for (const dir of [env.HOME, env.CODEX_HOME, env.XDG_RUNTIME_DIR, env.XDG_CONFIG_HOME, env.XDG_STATE_HOME, env.XDG_CACHE_HOME]) {
       mkdirSync(dir, { recursive: true, mode: 0o700 });
     }
-    writeFileSync(join(env.CODEX_HOME, 'config.toml'), [
-      'model = "mock-model"', 'model_provider = "relay_scripted"', 'approval_policy = "on-request"', 'sandbox_mode = "workspace-write"',
-      'cli_auth_credentials_store = "file"',
-      `[projects.${JSON.stringify(work)}]`, 'trust_level = "trusted"',
-      '[model_providers.relay_scripted]', 'name = "relay scripted"', `base_url = ${JSON.stringify(provider.baseUrl)}`, 'wire_api = "responses"',
-      'request_max_retries = 0', 'stream_max_retries = 0', 'supports_websockets = false', 'requires_openai_auth = false',
-      '[tui]', 'screen_reader_detection_done = true', 'show_tooltips = false', '',
-    ].join('\n'), { mode: 0o600 });
+    writeFileSync(join(env.CODEX_HOME, 'config.toml'), codexConfigToml(work, provider.baseUrl), { mode: 0o600 });
     const driver = (/** @type {string} */ message) => writeFileSync(join(root, 'driver.log'), `${new Date().toISOString()} ${message}\n`, { flag: 'a', mode: 0o600 });
     const version = await owner.run(executable, ['--version'], { cwd: work, env, timeout: 10000 });
     requireThat(version.code === 0, `codex --version failed: ${version.stderr}`);

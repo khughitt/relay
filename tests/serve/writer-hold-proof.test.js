@@ -23,7 +23,7 @@ import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { validBroadcastObservation } from '../../src/interaction/hold.js';
+import { validBroadcastObservation } from '../../src/interaction/broadcast.js';
 import { applyObservation } from '../../src/serve/broadcast/evidence.js';
 import { createDisposableHost } from '../fixtures/writer-hold/disposable-host.js';
 

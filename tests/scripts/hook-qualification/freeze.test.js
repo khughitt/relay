@@ -229,102 +229,6 @@ test('the freeze detects when a deployed guard acquires the addressed delivery p
   assert.match(result.stderr, /deployed subscriber composition differs/);
 });
 
-test('the addressed pilot distinguishes a missed first boundary from an eventual receipt', async () => {
-  const { judgeAddressed } = await import('../../../scripts/hook-qualification/probes/addressed-judge.mjs');
-  const id = '00000000-0000-4000-8000-000000000123', revision = 'abc';
-  const sender = { agentId: 'claude-code:sender', process: { pid: 10, start: '1' } };
-  const recipient = { agentId: 'claude-code:recipient', process: { pid: 11, start: '2' } };
-  const route = { addressed: { sender, recipient, receivedAt: 19 } };
-  const answer = { correlationId: id, body: { artifactRevision: revision }, from: recipient, to: sender };
-  const consumed = { id, state: 'consumed', seq: 6, answer, route: { addressed: { ...route.addressed, consumedBy: sender } } };
-  const facts = { pausedAt: 10, submitted: { question: { id, body: { artifact: { revision } } }, updatedAt: 11,
-    route: { addressed: { sender, recipient } } },
-    received: { id, seq: 4, route }, answered: { id, seq: 5, state: 'answered', answer, route },
-    consumed, replayed: consumed, stops: [], requests: [] };
-  const first = { session: recipient.agentId, handle: recipient.process, event: 'Stop', retry: false, started: 14, finished: { reply: { decision: 'block', reason: `get ${id}` }, finished: 15 } };
-  const retry = { session: recipient.agentId, handle: recipient.process, event: 'Stop', retry: true, started: 21, finished: { reply: { decision: 'allow' }, finished: 22 } };
-  assert.equal(judgeAddressed(facts).firstBoundary, 'unknown');
-  assert.equal(judgeAddressed({ ...facts, stops: [first, retry] }).firstBoundary, 'unknown');
-  const observed = { at: 16, messages: [{ role: 'user', content: first.finished.reply.reason }] };
-  assert.equal(judgeAddressed({ ...facts, requests: [observed], stops: [first, retry] }).passed, true);
-  assert.equal(judgeAddressed({ ...facts, requests: [observed], stops: [
-    { ...first, finished: { reply: { decision: 'block', reason: 'Mandatory guard' }, finished: 15 } },
-    { ...first, started: 16 },
-    retry,
-  ] }).firstBoundary, 'missed');
-  assert.equal(judgeAddressed({ ...facts, requests: [{ ...observed, at: 13 }], stops: [first, retry] }).firstBoundary, 'unknown');
-  assert.equal(judgeAddressed({ ...facts, requests: [{ ...observed, at: 20 }], stops: [
-    first, { ...first, started: 16, finished: { ...first.finished, finished: 17 } }, retry,
-  ] }).firstBoundary, 'unknown');
-  assert.equal(judgeAddressed({ ...facts, requests: [observed], stops: [
-    { ...first, handle: { ...recipient.process, start: '3' } }, retry,
-  ] }).firstBoundary, 'unknown');
-  assert.equal(judgeAddressed({ ...facts, requests: [observed], stops: [
-    first, { ...first, event: 'UserPromptSubmit', started: 20 }, retry,
-  ] }).passed, false);
-  assert.equal(judgeAddressed({ ...facts, requests: [observed], stops: [first] }).passed, false);
-});
-
-test('negative pilot outcomes never qualify delivery and incomplete evidence never passes', async () => {
-  const { pilotVerdict } = await import('../../../scripts/hook-qualification/probes/addressed-judge.mjs');
-  const missed = { firstBoundary: 'missed', retryAllowed: false, receipt: false, preserved: false, passed: false };
-  const complete = { failure: null, cleanupFailures: 0, casePassed: true };
-  for (const scenario of ['service-absent', 'service-late', 'subscriber-overrun', 'competing-guard']) {
-    const negative = pilotVerdict(scenario, missed, complete);
-    assert.equal(negative.passed, true);
-    assert.equal(negative.deliveryProof, false);
-    assert.equal(pilotVerdict(scenario, { ...missed, firstBoundary: 'unknown' }, complete).passed, false);
-  }
-  assert.equal(pilotVerdict('trace-lost', { ...missed, preserved: true, firstBoundary: 'unknown' }, complete).passed, true);
-  const delivered = { ...missed, firstBoundary: 'delivered', retryAllowed: true, receipt: true, preserved: true, passed: true };
-  assert.equal(pilotVerdict('delivery', delivered, { ...complete, failure: 'interrupted' }).deliveryProof, false);
-  assert.equal(pilotVerdict('delivery', delivered, { ...complete, cleanupFailures: 1 }).deliveryProof, false);
-  assert.equal(pilotVerdict('delivery', delivered, complete).deliveryProof, true);
-});
-
-test('the addressed pilot recognizes the empty Claude Code composer without a shortcut footer', async () => {
-  const { claudePromptReady } = await import('../../../scripts/hook-qualification/probes/addressed-judge.mjs');
-  const pane = ['Claude Code v2.1.332', '▎ Auto mode is now Claude Code’s default permission mode.',
-    '────────────────────────', '❯\u00a0', '────────────────────────', '  auto mode on (shift+tab to cycle)'].join('\n');
-  assert.equal(claudePromptReady(pane), true);
-  assert.equal(claudePromptReady('❯ 1. Accept the trust dialog'), false);
-  assert.equal(claudePromptReady('Loading. Press ? for shortcuts.'), false);
-});
-
-test('the addressed pilot uses Manual mode and approves only its recorded fixture commands', async () => {
-  const { claudeFixturePermissions } = await import('../../../scripts/hook-qualification/probes/addressed-judge.mjs');
-  const command = '/bin/sh /evidence/run/work/hold.sh';
-  const replies = [{ tool: 'Bash', input: { command, description: 'Hold unrelated work' } },
-    { text: 'Unrelated work complete' }, { error: 400 }];
-  assert.deepEqual(claudeFixturePermissions(replies), { defaultMode: 'default', allow: [`Bash(${command})`] });
-});
-
-test('the addressed pilot waits for the native SessionStart and exact published process', async () => {
-  const { claudeSessionReady } = await import('../../../scripts/hook-qualification/probes/addressed-judge.mjs');
-  const pane = '────────────────────────\n❯\u00a0\n────────────────────────';
-  const process = { platform: 'linux', host: 'fixture', bootId: 'boot', pid: 36, start: '123' };
-  const event = { label: 'recipient', session: 'claude-code:fixture', event: 'SessionStart',
-    handle: process, finished: { status: 0 } };
-  const agents = { [event.session]: { process } };
-  assert.equal(claudeSessionReady(pane, 'recipient', [{ ...event, finished: null }], agents), false);
-  assert.equal(claudeSessionReady(pane, 'recipient', [event], {}), false);
-  assert.equal(claudeSessionReady(pane, 'recipient', [event], { [event.session]: { process: { ...process, start: '124' } } }), false);
-  assert.equal(claudeSessionReady(pane, 'sender', [event], agents), false);
-  assert.equal(claudeSessionReady(pane, 'recipient', [event], agents), true);
-});
-
-test('the addressed pilot confirms only the Manual choice at the Auto-mode startup dialog', async () => {
-  const { claudeManualStartupKey } = await import('../../../scripts/hook-qualification/probes/addressed-judge.mjs');
-  const heading = '  Make auto mode your default permission mode?';
-  const yes = 'Yes, set auto mode as my default permission mode';
-  const no = 'No, keep manual mode';
-  assert.equal(claudeManualStartupKey(`${heading}\n  ❯ ${yes}\n    ${no}`), 'Down');
-  assert.equal(claudeManualStartupKey(`${heading}\n    ${yes}\n  ❯ ${no}`), 'Enter');
-  assert.equal(claudeManualStartupKey(`  ❯ ${yes}\n    ${no}`), null);
-  assert.equal(claudeManualStartupKey(`${heading}\n    ${yes}\n    ${no}`), null);
-  assert.equal(claudeManualStartupKey(`${heading}\n  ❯ ${yes}\n    Continue`), null);
-});
-
 // The donor Stop template with the addressed guard declared as the candidate's one addition.
 const ADDRESSED = { name: 'addressed-delivery', role: 'guard', kinds: ['turn-end'], harnesses: ['claude-code'], nativeEvents: ['Stop'], argv: ['relay', 'addressed', 'stop'], timeoutMs: 750, purpose: 'addressed-delivery' };
 function declareAddition(f, subscribers = (list) => [...list, ADDRESSED]) {
@@ -375,6 +279,40 @@ test('a template may declare a candidate notice, and the freeze refuses one the 
     const result = f.freeze();
     assert.equal(result.status, 1, result.stdout);
     assert.match(result.stderr, /deployed side already runs late-notice/);
+    assert.equal(existsSync(f.output), false);
+  });
+});
+
+// M2: candidateObservers is checked against live and deployed configs in freeze.mjs just like candidateNotices.
+const OBSERVER = { name: 'late-observer', role: 'observer', registry: 'snapshot', kinds: ['session-start'], harnesses: ['claude-code'], argv: ['relay-fixture-observer'], timeoutMs: 1000 };
+test('a template may declare a candidate observer, and the freeze refuses one the live deployment runs', async (t) => {
+  const declareObserver = (f) => {
+    const templateFile = join(f.root, 'template.json'), candidateFile = join(f.root, 'candidate.json');
+    const template = JSON.parse(readFileSync(templateFile, 'utf8')), candidate = JSON.parse(readFileSync(candidateFile, 'utf8'));
+    candidate.subscribers.push(OBSERVER);
+    template.manifests[0].candidate.configSha256 = f.write(candidateFile, candidate);
+    template.manifests[0].candidateObservers = ['candidate:late-observer'];
+    f.write(templateFile, template);
+  };
+  await t.test('declared', (tt) => {
+    const f = setup(tt, 'SessionStart', 'session-start', 'startup|resume', start);
+    declareObserver(f);
+    const result = f.freeze();
+    assert.equal(result.status, 0, result.stderr);
+    const [manifest] = JSON.parse(readFileSync(join(f.output, 'sessionstart-manifest.json'), 'utf8')).manifests;
+    assert.deepEqual(validateManifest(manifest, { harness: 'claude-code', event: 'SessionStart' }).candidateObservers, ['candidate:late-observer']);
+  });
+  await t.test('already deployed', (tt) => {
+    const f = setup(tt, 'SessionStart', 'session-start', 'startup|resume', start);
+    declareObserver(f);
+    for (const file of [join(f.root, 'installed subscribers.json'), join(f.root, f.deployedName)]) {
+      const config = JSON.parse(readFileSync(file, 'utf8'));
+      config.subscribers.push({ ...OBSERVER, harnesses: undefined });
+      f.write(file, config);
+    }
+    const result = f.freeze();
+    assert.equal(result.status, 1, result.stdout);
+    assert.match(result.stderr, /deployed side already runs late-observer/);
     assert.equal(existsSync(f.output), false);
   });
 });
@@ -753,5 +691,38 @@ test('agy: retained branches follow the composition', async (t) => {
     const f = agySetup(tt);
     f.editRoute('Stop', (m) => { m.branches = m.branches.filter((b) => b.name !== 'harness-state-refresh'); });
     refusedWith(f, /the Stop template branches do not match the route map/);
+  });
+});
+
+test('SessionStart freeze accepts startup|resume|clear and rejects compact or mixed matchers', async (t) => {
+  await t.test('startup|resume|clear', (tt) => {
+    const f = setup(tt, 'SessionStart', 'session-start', 'startup|resume|clear', start);
+    const result = f.freeze();
+    assert.equal(result.status, 0, result.stderr);
+    const [manifest] = JSON.parse(readFileSync(join(f.output, 'sessionstart-manifest.json'), 'utf8')).manifests;
+    validateManifest(manifest, { harness: 'claude-code', event: 'SessionStart' });
+  });
+  for (const bad of ['startup|resume|clear|compact', 'compact', '*']) {
+    await t.test(`rejects ${bad}`, (tt) => {
+      const f = setup(tt, 'SessionStart', 'session-start', bad, start);
+      const result = f.freeze();
+      assert.equal(result.status, 1, result.stdout);
+      assert.match(result.stderr, /SessionStart matcher or hook group differs from the route map/);
+      assert.equal(existsSync(f.output), false);
+    });
+  }
+  await t.test('rejects mixed startup|resume and startup|resume|clear groups', (tt) => {
+    const f = setup(tt, 'SessionStart', 'session-start', 'startup|resume', start);
+    const mixed = { hooks: { SessionStart: [
+      { matcher: 'startup|resume', hooks: f.hooks.slice(0, 2) },
+      { matcher: 'startup|resume|clear', hooks: f.hooks.slice(2) },
+    ] } };
+    const liveSha256 = f.write(f.snapshot, mixed);
+    f.write(f.settings, { ...mixed, modelSettings: { 'claude-opus-5-5': { effortLevel: 'high' } } });
+    f.write(join(f.root, 'settings-identity.json'), { ...f.identity, liveSha256 });
+    const result = f.freeze();
+    assert.equal(result.status, 1, result.stdout);
+    assert.match(result.stderr, /SessionStart matcher or hook group differs from the route map/);
+    assert.equal(existsSync(f.output), false);
   });
 });

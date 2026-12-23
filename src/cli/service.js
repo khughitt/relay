@@ -28,7 +28,8 @@ export async function ask(rest, {out, err}, env, stdin) {
   if (handback) tail.shift();
   if (tail.length !== 1 || !['PreToolUse', 'PostToolUse'].includes(tail[0])) throw usage('ask requires [--handback] then exactly one EVENT: PreToolUse or PostToolUse');
   try {
-    const r = await (await import('../routes/ask.js')).runAsk({ nativeEvent: tail[0], handback, stdin, env, socketPath: servePaths(paths(env).stateDir).socketPath });
+    const [{ runAsk }, { connectSocket }] = await Promise.all([import('../routes/ask.js'), import('../serve/client.js')]);
+    const r = await runAsk({ nativeEvent: tail[0], handback, stdin, env, connect: connectSocket, socketPath: servePaths(paths(env).stateDir).socketPath });
     await out(r.stdout); await err(r.stderr);
     return r.exitCode;
   } catch (caught) { const error = /** @type {import('../types.js').Failure} */ (caught);

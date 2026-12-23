@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { HOLD_LIMITS, updateHold } from '../../interaction/hold.js';
 import { validateHandle } from '../../handle.js';
 import { relayError } from '../../protocol.js';
-import { liveness, matches } from './membership.js';
+import { liveness, matches } from '../hold-membership.js';
 
 /** @typedef {import('../../types.js').HoldEntry} Hold */
 /** @typedef {import('../../types.js').PeerMember} Member */
@@ -16,7 +16,7 @@ function reply(entry, attachmentId) {
     outcome: entry.close ? 'released' : 'held', close: entry.close };
 }
 
-/** @param {Pick<import('./index.js').InboxBoundary,'serial'|'subscribe'|'processOps'> & {
+/** @param {Pick<import('../hold-membership.js').InboxBoundary,'serial'|'subscribe'|'processOps'> & {
  * get:(id:string,now:number)=>Promise<Hold>, save:(entry:Hold)=>Promise<Hold>, authorize:(actor:Member)=>Promise<void>
  * }} boundary */
 export function holdWait({ serial, subscribe, processOps, get, save, authorize }) {

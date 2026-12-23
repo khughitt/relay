@@ -27,7 +27,7 @@ export function expectAnswers(entry) {
 
 // The longest a question may wait on its route after createdAt (docs/questions.md, "Claude Code question route").
 /** @param {import("../types.js").QuestionMessage} question */
-export const expiryLimit = (question) => question.body.native === null ? 7 * 24 * 3600 * 1000 : routeOf(question).EXPIRY_MS;
+const expiryLimit = (question) => question.body.native === null ? 7 * 24 * 3600 * 1000 : routeOf(question).EXPIRY_MS;
 
 // docs/questions.md ("Local socket protocol"): an asker's own expiry is lowered to createdAt plus its route's maximum. The clamp
 // depends on the message alone, so an identical resend clamps to the stored question and reattaches.

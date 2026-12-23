@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { createProcessOps } from './bus/proc.js';
 import { runGroupLeader, CLEANUP_MS } from './child.js';
 
-export const POLL_MS = 100;
+const POLL_MS = 100;
 export const LIMITS = Object.freeze({ ready: 4 * 1024, result: 1024 * 1024, run: 8 * 1024 * 1024, control: 8 * 1024 * 1024 });
 /** @param {string} code @param {string} message */
 const protocolError = (code, message) => Object.assign(new Error(message), { code });

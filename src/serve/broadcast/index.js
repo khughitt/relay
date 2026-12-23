@@ -4,21 +4,21 @@ import { isDeepStrictEqual } from 'node:util';
 import { relayError } from '../../protocol.js';
 import { monotonicMs } from '../../identity/addressed.js';
 import { holdFields, isUuid } from '../../interaction/shape.js';
-import { applyHoldClock, broadcastDigest, broadcastRowIndex, closeBroadcast, holdExemption, holdMember,
-  HOLD_LIMITS, LOCAL_ISSUER, holdTerminal, holdText, holdTime, isBroadcastPurpose, receiveBroadcast, requireBroadcastAcquisition,
-  STRONG_HOLD_LIMITS, updateBroadcast, validStrongCoverage } from '../../interaction/hold.js';
+import { broadcastDigest, broadcastRowIndex, broadcastTerminal, clockBroadcast, closeBroadcast, receiveBroadcast,
+  requireBroadcastAcquisition, STRONG_HOLD_LIMITS, updateBroadcast, validStrongCoverage } from '../../interaction/broadcast.js';
+import { holdExemption, holdMember, HOLD_LIMITS, holdText, holdTime, isBroadcastPurpose } from '../../interaction/hold.js';
 import { applyObservation, fresh, replayCheck } from './evidence.js';
-import { boundMember, inventory } from '../quiet-host/membership.js';
+import { actorOf, boundMember, inventory, matches } from '../hold-membership.js';
 
 /** @typedef {import('../../types.js').BroadcastEntry} Broadcast */
 /** @typedef {import('../../types.js').StrongHoldEntry} StrongHold */
-/** @typedef {import('../quiet-host/verifier.js').Request} Frame */
+/** @typedef {import('../hold-verifier.js').Request} Frame */
 /** @typedef {import('../../types.js').BroadcastRow} Row */
 /** @typedef {import('../../types.js').PeerMember} Member */
 /** @typedef {import('../../types.js').AddressedActor} Actor */
 /** @typedef {import('../../types.js').BroadcastPrompt} Prompt */
-/** @typedef {import('../quiet-host/index.js').QuietHostOptions} HostOptions */
-/** @typedef {Omit<import('../quiet-host/index.js').InboxBoundary,'store'|'subscribe'> & {
+/** @typedef {import('../hold-membership.js').HoldHost} HostOptions */
+/** @typedef {Omit<import('../hold-membership.js').InboxBoundary,'store'|'subscribe'> & {
  * store: Awaited<ReturnType<typeof import('../../interaction/store.js').loadStore>>['store']
  * }} InboxBoundary */
 /** @param {import('../../types.js').Entry|null} entry @returns {entry is Broadcast} */
@@ -28,14 +28,10 @@ function idOf(value) {
   if (typeof value !== 'string' || !isUuid(value)) throw relayError('INVALID_INPUT', 'broadcast operation needs a UUID');
   return value;
 }
-/** @param {unknown} value @returns {Actor} */
-const actorOf = (value) => isDeepStrictEqual(value, LOCAL_ISSUER) ? LOCAL_ISSUER : holdMember(value);
 /** @param {Broadcast} entry @param {Actor} actor */
 const issuerOrRecovery = (entry, actor) => 'kind' in actor || isDeepStrictEqual(entry.issuer, actor);
 /** @param {Broadcast} entry @returns {Prompt} */
 const prompt = ({id, purpose, issuer}) => ({ id, purpose, issuer: 'kind' in issuer ? issuer : { kind: 'agent', ...issuer } });
-/** @param {Row} row @param {Member} member */
-const matches = (row, member) => row.agentId === member.agentId && isDeepStrictEqual(row.process, member.process);
 /** @param {Broadcast} entry */
 const openResult = (entry) => ({ id: entry.id, revision: 1, deadline: entry.deadline, snapshot: entry.snapshot });
 /** @param {Broadcast} entry */
@@ -155,7 +151,7 @@ export function createBroadcast({ store, serial, current, commit, clock, process
     const allHeld = !entry.close && (!entry.acquisitionEnded || entry.acquiredAt !== null)
       && coverageCurrent && rows.length > 0 && missing.length === 0 && lateJoiners.length === 0
       && !entry.inventoryUnavailable && !entry.overflow && !members.inventoryUnavailable && !members.overflow && entry.gaps.length === 0;
-    const verdict = entry.close ? (holdTerminal(entry) ? 'released' : 'release-requested')
+    const verdict = entry.close ? (broadcastTerminal(entry) ? 'released' : 'release-requested')
       : allHeld ? (entry.purpose === 'save-for-shutdown' ? 'ready-for-shutdown' : 'all-held') : 'incomplete';
     return { ...entry, rows, missing, lateJoiners, issuanceRevision:1, observationTime:now,
       coverageCurrent, currentInventoryUnavailable:members.inventoryUnavailable, currentInventoryOverflow:members.overflow, verdict };
@@ -252,7 +248,7 @@ export function createBroadcast({ store, serial, current, commit, clock, process
         const entry = purpose === 'information' ? { ...frame, purpose, text: proposal.text, gaps: [] }
           : { ...frame, purpose, scope: proposal.scope, exemption: proposal.exemption, gaps: proposal.externalGaps,
             acquisitionEnded: false, acquiredAt: null, configuration: /** @type {string} */ (configuration) };
-        return openResult(await save(applyHoldClock(entry, now).entry));
+        return openResult(await save(clockBroadcast(entry, now).entry));
       });
     },
     /** @param {Record<string,any>} input */
@@ -315,8 +311,8 @@ export function createBroadcast({ store, serial, current, commit, clock, process
           const status = strongStatus(entry,now,members,coverageCurrent);
           const acquired = entry.acquiredAt === null && (status.verdict === 'all-held' || status.verdict === 'ready-for-shutdown');
           if (acquired && now < entry.deadline) {
-            await save(updateBroadcast(entry,now,'acquired',{acquiredAt:now}));
-            return {...status,acquiredAt:now,coverage:evidence};
+            const {seq,updatedAt,log} = await save(updateBroadcast(entry,now,'acquired',{acquiredAt:now}));
+            return {...status,seq,updatedAt,log,acquiredAt:now,coverage:evidence};
           }
           return {...status,coverage:evidence};
         }

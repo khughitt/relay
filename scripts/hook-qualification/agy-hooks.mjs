@@ -70,13 +70,13 @@ function commandsOf(table, event) {
  * The relay lines of one event: commands running `relay.js hook`, bare or behind a capture program's
  * `--`. A relay line is matched by its full command.
  * @param {Record<string, any[]>} table @param {string} event
- * @returns {{program: string, event: string, delegates: string[], guard: string|null, runtime: string|null, command: string}[]}
+ * @returns {{program: string, harness: string|null, event: string, command: string}[]}
  */
 export function relayLines(table, event) {
   return commandsOf(table, event).flatMap(({ command }) => {
     const words = commandWords(command), dash = words.indexOf('--');
     const hook = parseRelayHookCommand(dash < 0 ? words : words.slice(dash + 1));
-    return hook ? [{ program: words[dash < 0 ? 0 : dash + 1], event: hook.event, delegates: [], guard: null, runtime: null, command }] : [];
+    return hook ? [{ program: words[dash < 0 ? 0 : dash + 1], harness: hook.harness, event: hook.event, command }] : [];
   });
 }
 

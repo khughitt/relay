@@ -69,7 +69,7 @@ test('a real hung verifier times out while another socket can still write', asyn
   const { dirname, join } = await import('node:path');
   const { serveSocket } = await import('../../../src/serve/socket.js');
   const { connectSocket } = await import('../../../src/serve/client.js');
-  const { holdVerifier } = await import('../../../src/serve/quiet-host/verifier.js');
+  const { holdVerifier } = await import('../../../src/serve/hold-verifier.js');
   const { createProcessOps } = await import('../../../src/bus/proc.js');
   const { stateDir } = await tempState(t);
   const executable = join(stateDir, 'verifier');

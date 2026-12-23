@@ -10,7 +10,7 @@ import { relayError } from '../protocol.js';
 /** @typedef {{pid: number, start: string, state: string}} Member */
 
 /** @param {string} text @returns {{pid: number, pgrp: number, state: string, start: string}|null} */
-export function parseGroupStat(text) {
+function parseGroupStat(text) {
   const open = text.indexOf('('), close = text.lastIndexOf(')');
   if (open < 0 || close < open) return null;
   const pid = Number(text.slice(0, open).trim()), after = text.slice(close + 1).trim().split(/\s+/);

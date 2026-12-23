@@ -1,12 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { commandWords, deployedRelayBinding, parseRelayHookCommand } from '../../../scripts/hook-qualification/hook-settings.mjs';
+import { selectionFinding } from '../../../scripts/hook-qualification/contract/cells.mjs';
 import { shellQuote } from '../../../src/install/hooks.js';
 
 const root = dirname(dirname(dirname(dirname(fileURLToPath(import.meta.url)))));
@@ -439,6 +439,20 @@ test('the route verdict passes every matcher case of the six routes, ask hook in
   assert.match(routeVerdict(run, 'Notification:idle_prompt').stdout, /notification_type=permission_prompt .*\(outside the route\) PASS/);
 });
 
+test('a run\'s recorded version is the dotted number the contract pin uses, for every harness', async (t) => {
+  // Break caught: a pre-release suffix kept by one reader and dropped by the pin makes the route another version.
+  const { recordedVersion } = await import(pathToFileURL(selection).href);
+  const dir = scratch(t);
+  for (const [harness, file, text, version] of [
+    ['claude-code', 'claude-version.txt', '2.1.360-rc.1 (Claude Code)\n', '2.1.360'], ['codex', 'codex-version.txt', 'codex-cli 0.178.0-alpha.1\n', '0.178.0'],
+  ]) {
+    writeFileSync(join(dir, file), text);
+    assert.equal(recordedVersion(dir, harness), version);
+    writeFileSync(join(dir, file), 'development build\n');
+    assert.throws(() => recordedVersion(dir, harness), new RegExp(`${file} holds no version`));
+  }
+});
+
 test('the route verdict leaves a case that was not shown unestablished', (t) => {
   // Break caught: a run that never elicited AskUserQuestion or idle_prompt must not pass those cases.
   const run = routeRun(t, { cases: ['prompt', 'bash', 'permission', 'failure', 'end'] });
@@ -671,240 +685,264 @@ test('codex selection rejects mismatched harness bindings, another session mode 
   assert.match(wrongHarness.stdout, /harness codex \(expected claude-code\) FAIL/);
 });
 
-// ---- agy: the recorder rewrite of hq's file, the per-conversation verdict and the conversation driver ----
+// ---- Claude Code SessionStart:clear qualification (relay-a4e976) ----
 
-const { agyGroup } = await import(pathToFileURL(join(root, 'scripts/hook-qualification/agy-hooks.mjs')).href);
-const { selectionFinding } = await import(pathToFileURL(join(root, 'scripts/hook-qualification/contract/cells.mjs')).href);
-const { CONVERSATION_A, CONVERSATION_B, agyPayload, driveAgyRun, hqAgyFile } = await import('../../fixtures/agy-selection.mjs');
-const selectionModule = () => import(pathToFileURL(selection).href);
-const { planHooks } = await import(pathToFileURL(join(root, 'src/install/hooks.js')).href);
-const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
+const widenedSessionStartSettings = () => ({ hooks: {
+  SessionStart: [
+    { matcher: 'startup|resume|clear|compact', hooks: [{ type: 'command', timeout: 5, command: 'lore hook checkout-rules' }] },
+    { matcher: 'startup|resume|clear', hooks: [{ type: 'command', timeout: 5, command: 'tasks notices --pretty' }] },
+    { matcher: 'startup|resume|clear', hooks: [{ type: 'command', timeout: 600, command: relayHook('SessionStart') }] },
+    { matcher: 'compact', hooks: [{ type: 'command', timeout: 5, command: "/usr/bin/env -u CLAUDE_ENV_FILE 'PATH=/home/u/.local/bin:/usr/bin:/bin' /usr/bin/python3 ~/lore/hooks/claude-profile" }] },
+  ],
+  Stop: [{ hooks: [{ type: 'command', timeout: 600, command: relayHook('Stop') }] }],
+} });
 
-/** A prepared agy selection run from an hq-shaped file. @param {any} t @param {any} [file] */
-async function agyPrepared(t, file = hqAgyFile()) {
-  const { prepareSelection } = await selectionModule();
-  const dir = scratch(t), source = join(dir, 'agy-hooks.json'), runDir = join(dir, 'agy-run');
-  writeFileSync(source, `${JSON.stringify(file, null, 2)}\n`);
-  prepareSelection({ settings: source, output: runDir, side: 'candidate', harness: 'agy', planHooks, relayBin: join(root, 'bin/relay.js') });
-  return { dir, source, runDir };
+function clearSelectionRun(t, name, { mode = 'interactive', version = '2.1.355', events = null, ignoreMatchers = false } = {}) {
+  const dir = join(scratch(t), name), source = join(dir, 'settings.json'), runDir = join(dir, 'run');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(source, JSON.stringify(widenedSessionStartSettings()));
+  const prepared = invoke(dir, ['prepare', '--settings', source, '--output', runDir, '--side', 'candidate']);
+  assert.equal(prepared.status, 0, prepared.stderr);
+  writeJson(join(runDir, 'probe.json'), { side: 'candidate', sleep: 0, mode, program: 'default', ...(mode === 'interactive' ? { clear: true } : {}) });
+  writeFileSync(join(runDir, 'claude-version.txt'), `${version} (Claude Code)\n`);
+  const cwd = join(runDir, 'work');
+  const s1 = '11111111-1111-4111-8111-111111111111', s2 = '22222222-2222-4222-8222-222222222222';
+  const defaultEvents = mode === 'interactive'
+    ? [
+      { hook_event_name: 'SessionStart', source: 'startup', session_id: s1, transcript_path: `/t/${s1}.jsonl`, cwd, model: 'claude-haiku-5-5' },
+      { hook_event_name: 'Stop', session_id: s1, transcript_path: `/t/${s1}.jsonl`, cwd, stop_hook_active: false },
+      { hook_event_name: 'SessionStart', source: 'resume', session_id: s1, transcript_path: `/t/${s1}.jsonl`, cwd, model: 'claude-haiku-5-5' },
+      { hook_event_name: 'Stop', session_id: s1, transcript_path: `/t/${s1}.jsonl`, cwd, stop_hook_active: false },
+      { hook_event_name: 'SessionStart', source: 'clear', session_id: s2, transcript_path: `/t/${s2}.jsonl`, cwd },
+      { hook_event_name: 'Stop', session_id: s2, transcript_path: `/t/${s2}.jsonl`, cwd, stop_hook_active: false },
+    ]
+    : [
+      { hook_event_name: 'SessionStart', source: 'startup', session_id: s1, transcript_path: `/t/${s1}.jsonl`, cwd, model: 'claude-haiku-5-5' },
+      { hook_event_name: 'Stop', session_id: s1, transcript_path: `/t/${s1}.jsonl`, cwd, stop_hook_active: false },
+      { hook_event_name: 'SessionStart', source: 'resume', session_id: s1, transcript_path: `/t/${s1}.jsonl`, cwd, model: 'claude-haiku-5-5' },
+      { hook_event_name: 'Stop', session_id: s1, transcript_path: `/t/${s1}.jsonl`, cwd, stop_hook_active: false },
+    ];
+  for (const payload of events ?? defaultEvents) fireHooks(join(runDir, 'home/.claude/settings.json'), payload, { ignoreMatchers });
+  return { runDir, s1, s2, cwd };
 }
 
-/** Judges both routes of an agy run against the driver's recorded conversations. @param {string} runDir */
-async function judgeAgy(runDir) {
-  const { judgeAgySelection, agyConversations } = await selectionModule();
-  return judgeAgySelection(runDir, { expected: agyConversations(runDir) });
-}
+test('SessionStart clear verdict passes with one attributed clear on a new session id and rejects missing, duplicate, misattributed or compact-substituted evidence', async (t) => {
+  // Break caught: widened SessionStart must prove one clear firing per selected handler on a distinct session UUID,
+  // reject missing/duplicate/reused-id/split-id clear evidence, and never count compaction as a new session.
+  const { judgeRoute } = await import(pathToFileURL(selection).href);
+  const good = clearSelectionRun(t, 'good');
+  assert.equal(invoke(dirname(good.runDir), ['verdict', good.runDir]).status, 0);
+  const goodRoute = judgeRoute([good.runDir], { route: 'SessionStart', version: '2.1.355', mode: 'interactive' });
+  assert.equal(goodRoute.ok, true, goodRoute.reports[0].checks.join(' | '));
+  assert.deepEqual(goodRoute.reports[0].cases, ['clear', 'resume', 'startup']);
 
-test('agy prepare replaces each deployed relay line with the planned one and leaves no host command in the recorder file', async (t) => {
-  // Break caught: a host command (relay v0.5.0, the bridge, harness-state-refresh, lore) running inside the probe, or two relay lines on one event.
-  const { source, runDir } = await agyPrepared(t);
-  const before = sha(`${JSON.stringify(hqAgyFile(), null, 2)}\n`);
-  const { name, table } = agyGroup(readFileSync(join(runDir, 'home/.gemini/config/hooks.json'), 'utf8'));
-  assert.equal(name, 'hq');
-  assert.deepEqual(Object.keys(table).sort(), ['PreToolUse', 'SessionStart', 'Stop']);
-  for (const [event, entries] of Object.entries(table)) {
-    entries.forEach((entry, index) => {
-      assert.deepEqual(Object.keys(entry).sort(), entry.timeout === undefined ? ['command', 'type'] : ['command', 'timeout', 'type']);
-      assert.deepEqual(commandWords(entry.command), [process.execPath, selection, 'record', runDir, 'candidate', event, String(index), '0'], `${event} ${index}`);
-    });
-  }
-  const text = readFileSync(join(runDir, 'home/.gemini/config/hooks.json'), 'utf8');
-  for (const host of ['relay-0.5.0', 'agy-hook', 'harness-state-refresh', 'lore', 'mindful', 'healing', '/home/u/']) assert.equal(text.includes(host), false, host);
-  const expected = readJson(join(runDir, 'expected-entries.json'));
-  const relayOf = (entry) => parseRelayHookCommand(commandWords(entry.command));
-  for (const event of ['SessionStart', 'Stop']) {
-    const relays = expected[event].filter((entry) => relayOf(entry) !== null);
-    assert.equal(relays.length, 1, event);
-    assert.deepEqual(relayOf(relays[0]), { entry: join(root, 'bin/relay.js'), harness: 'agy', outer: '60000', config: join(runDir, 'cfg/subscribers.json'), event });
-  }
-  assert.deepEqual(expected.SessionStart.map((entry) => entry.index), [0, 1, 2, 3]);
-  assert.equal(relayOf(expected.SessionStart[2]).entry, join(root, 'bin/relay.js'), 'the planned line takes the deployed line\'s place');
-  assert.equal(expected.Stop[1].command, '/home/u/.local/bin/agy-hook Stop --guard /home/u/.local/bin/stop-guard');
-  assert.equal(relayOf(expected.PreToolUse[0]).entry, '/opt/relay-0.5.0/bin/relay.js', 'a relay line outside the agy bindings is only recorded');
-  assert.equal(sha(readFileSync(source)), before, 'the saved selection input is never written');
-  assert.equal(readFileSync(join(runDir, 'source.sha256'), 'utf8'), `${before}  ${source}\n`);
-  assert.deepEqual(readJson(join(runDir, 'probe.json')), { harness: 'agy', side: 'candidate', sleep: 0 });
-  // Two deployed relay lines on one event collapse to the one planned line.
-  const doubled = hqAgyFile();
-  doubled.hq.Stop.push({ ...doubled.hq.Stop[0] });
-  const twice = await agyPrepared(t, doubled);
-  assert.equal(readJson(join(twice.runDir, 'expected-entries.json')).Stop.filter((entry) => relayOf(entry) !== null).length, 1);
+  // Missing clear fails both judgeSelection and judgeRoute.
+  const { s1, s2, cwd } = good;
+  const baseTwo = [
+    { hook_event_name: 'SessionStart', source: 'startup', session_id: s1, transcript_path: `/t/${s1}.jsonl`, cwd, model: 'm' },
+    { hook_event_name: 'Stop', session_id: s1, transcript_path: `/t/${s1}.jsonl`, cwd, stop_hook_active: false },
+    { hook_event_name: 'SessionStart', source: 'resume', session_id: s1, transcript_path: `/t/${s1}.jsonl`, cwd, model: 'm' },
+    { hook_event_name: 'Stop', session_id: s1, transcript_path: `/t/${s1}.jsonl`, cwd, stop_hook_active: false },
+  ];
+  const missing = clearSelectionRun(t, 'missing-clear', { events: baseTwo });
+  assert.equal(invoke(dirname(missing.runDir), ['verdict', missing.runDir]).status, 1);
+  const missingRoute = judgeRoute([missing.runDir], { route: 'SessionStart', version: '2.1.355', mode: 'interactive' });
+  assert.equal(missingRoute.ok, false);
+  assert.ok(missingRoute.reports[0].checks.includes('case clear: not shown FAIL'));
+
+  // Duplicate clear (two clear invocations) fails both verdicts.
+  const dup = clearSelectionRun(t, 'dup-clear', { events: [
+    ...baseTwo,
+    { hook_event_name: 'SessionStart', source: 'clear', session_id: s2, transcript_path: `/t/${s2}.jsonl`, cwd },
+    { hook_event_name: 'SessionStart', source: 'clear', session_id: s2, transcript_path: `/t/${s2}.jsonl`, cwd },
+    { hook_event_name: 'Stop', session_id: s2, transcript_path: `/t/${s2}.jsonl`, cwd, stop_hook_active: false },
+  ] });
+  assert.equal(invoke(dirname(dup.runDir), ['verdict', dup.runDir]).status, 1);
+  const dupRoute = judgeRoute([dup.runDir], { route: 'SessionStart', version: '2.1.355', mode: 'interactive' });
+  assert.equal(dupRoute.ok, false);
+  assert.equal(selectionFinding('probe', dupRoute.reports[0], 'SessionStart').finding.status, 'drift', 'duplicate clear is drift, not unknown');
+
+  // Reused session_id (clear has s1 instead of new s2) fails both verdicts as drift.
+  const reused = clearSelectionRun(t, 'reused-id', { events: [
+    ...baseTwo,
+    { hook_event_name: 'SessionStart', source: 'clear', session_id: s1, transcript_path: `/t/${s1}.jsonl`, cwd },
+    { hook_event_name: 'Stop', session_id: s1, transcript_path: `/t/${s1}.jsonl`, cwd, stop_hook_active: false },
+  ] });
+  assert.equal(invoke(dirname(reused.runDir), ['verdict', reused.runDir]).status, 1);
+  const reusedRoute = judgeRoute([reused.runDir], { route: 'SessionStart', version: '2.1.355', mode: 'interactive' });
+  assert.equal(reusedRoute.ok, false);
+  assert.equal(selectionFinding('probe', reusedRoute.reports[0], 'SessionStart').finding.status, 'drift');
+
+  // Split session_id across selected handlers on clear fails both verdicts as drift.
+  const split = clearSelectionRun(t, 'split-id');
+  const clearFiles = readdirSync(join(split.runDir, 'payloads')).filter((f) => f.startsWith('SessionStart-2-')).sort();
+  const clearPayloadFile = clearFiles.find((f) => readJson(join(split.runDir, 'payloads', f)).source === 'clear');
+  const mutated = readJson(join(split.runDir, 'payloads', clearPayloadFile));
+  mutated.session_id = '33333333-3333-4333-8333-333333333333';
+  writeJson(join(split.runDir, 'payloads', clearPayloadFile), mutated);
+  assert.equal(invoke(dirname(split.runDir), ['verdict', split.runDir]).status, 1);
+  const splitRoute = judgeRoute([split.runDir], { route: 'SessionStart', version: '2.1.355', mode: 'interactive' });
+  assert.equal(splitRoute.ok, false);
+  assert.equal(selectionFinding('probe', splitRoute.reports[0], 'SessionStart').finding.status, 'drift');
+
+  // Compaction cannot substitute for clear, and firing relay on compact fails; compact on s1 alongside clear on s2 passes judgeRoute as outside the route.
+  const compactOnly = clearSelectionRun(t, 'compact-instead', { events: [
+    ...baseTwo,
+    { hook_event_name: 'SessionStart', source: 'compact', session_id: s1, transcript_path: `/t/${s1}.jsonl`, cwd, model: 'm' },
+  ] });
+  assert.equal(invoke(dirname(compactOnly.runDir), ['verdict', compactOnly.runDir]).status, 1);
+  assert.equal(judgeRoute([compactOnly.runDir], { route: 'SessionStart', version: '2.1.355', mode: 'interactive' }).ok, false);
+
+  const compactWithClear = clearSelectionRun(t, 'compact-and-clear', { events: [
+    ...baseTwo,
+    { hook_event_name: 'SessionStart', source: 'compact', session_id: s1, transcript_path: `/t/${s1}.jsonl`, cwd, model: 'm' },
+    { hook_event_name: 'SessionStart', source: 'clear', session_id: s2, transcript_path: `/t/${s2}.jsonl`, cwd },
+    { hook_event_name: 'Stop', session_id: s2, transcript_path: `/t/${s2}.jsonl`, cwd, stop_hook_active: false },
+  ] });
+  const routeCompact = judgeRoute([compactWithClear.runDir], { route: 'SessionStart', version: '2.1.355', mode: 'interactive' });
+  assert.equal(routeCompact.ok, true, routeCompact.reports[0].checks.join(' | '));
+  assert.deepEqual(routeCompact.reports[0].cases, ['clear', 'resume', 'startup']);
+  assert.ok(routeCompact.reports[0].checks.some((line) => /source=compact expected \[0,3\] .*\(outside the route\) PASS/.test(line)));
+
+  // Compaction claiming a brand-new session id fails judgeRoute as drift.
+  const compactNewId = clearSelectionRun(t, 'compact-new-id', { events: [
+    ...baseTwo,
+    { hook_event_name: 'SessionStart', source: 'compact', session_id: '44444444-4444-4444-8444-444444444444', transcript_path: '/t/4.jsonl', cwd, model: 'm' },
+    { hook_event_name: 'SessionStart', source: 'clear', session_id: s2, transcript_path: `/t/${s2}.jsonl`, cwd },
+    { hook_event_name: 'Stop', session_id: s2, transcript_path: `/t/${s2}.jsonl`, cwd, stop_hook_active: false },
+  ] });
+  assert.equal(judgeRoute([compactNewId.runDir], { route: 'SessionStart', version: '2.1.355', mode: 'interactive' }).ok, false);
+
+  // Print mode keeps startup and resume passing and excuses clear only when named notApplicable.
+  const printRun = clearSelectionRun(t, 'print', { mode: 'print' });
+  assert.equal(invoke(dirname(printRun.runDir), ['verdict', printRun.runDir]).status, 0);
+  const printExcused = judgeRoute([printRun.runDir], { route: 'SessionStart', version: '2.1.355', mode: 'print', notApplicable: ['clear'] });
+  assert.equal(printExcused.ok, true, printExcused.reports[0].checks.join(' | '));
+  assert.deepEqual(printExcused.reports[0].cases, ['resume', 'startup']);
+  assert.ok(printExcused.reports[0].checks.includes('case clear: not applicable in print mode'));
+
+  // Missing session_id on present startup/resume payloads fails clear attribution in judgeRoute as drift (F3).
+  const missingPriorId = clearSelectionRun(t, 'missing-prior-id', { events: [
+    { hook_event_name: 'SessionStart', source: 'startup', transcript_path: '/t/s1.jsonl', cwd, model: 'm' },
+    { hook_event_name: 'Stop', session_id: s1, transcript_path: `/t/${s1}.jsonl`, cwd, stop_hook_active: false },
+    { hook_event_name: 'SessionStart', source: 'resume', transcript_path: '/t/s1.jsonl', cwd, model: 'm' },
+    { hook_event_name: 'Stop', session_id: s1, transcript_path: `/t/${s1}.jsonl`, cwd, stop_hook_active: false },
+    { hook_event_name: 'SessionStart', source: 'clear', session_id: s2, transcript_path: `/t/${s2}.jsonl`, cwd },
+    { hook_event_name: 'Stop', session_id: s2, transcript_path: `/t/${s2}.jsonl`, cwd, stop_hook_active: false },
+  ] });
+  const missingPriorRoute = judgeRoute([missingPriorId.runDir], { route: 'SessionStart', version: '2.1.355', mode: 'interactive' });
+  assert.equal(missingPriorRoute.ok, false);
+  assert.equal(selectionFinding('probe', missingPriorRoute.reports[0], 'SessionStart').finding.status, 'drift');
+
+  // Timing variant (--sleep 8) requires SessionStart:clear timeout evidence in debug-2.log (two round-2 timeouts for startup|resume|clear) (F2).
+  const timed = clearSelectionRun(t, 'timed-clear');
+  const timedExpected = readJson(join(timed.runDir, 'expected-entries.json'));
+  timedExpected.SessionStart[0].timeout = 600;
+  writeJson(join(timed.runDir, 'expected-entries.json'), timedExpected);
+  const timedLog = readFileSync(join(timed.runDir, 'selection.log'), 'utf8').split('\n').filter((line) => !(line.startsWith('candidate SessionStart 1 ') && line.includes(' end '))).join('\n');
+  writeFileSync(join(timed.runDir, 'selection.log'), timedLog);
+  const timeoutLine = `2026-12-22T00:00:00.000Z [DEBUG] Hooks: SessionStart ['/usr/bin/node' '/x/selection.mjs' 'record' '/run' 'candidate' 'SessionStart' '1' '8'] timed out after 5000ms (5010ms)\n`;
+  writeFileSync(join(timed.runDir, 'debug-1.log'), timeoutLine);
+  writeFileSync(join(timed.runDir, 'debug-2.log'), timeoutLine);
+  assert.equal(invoke(dirname(timed.runDir), ['verdict', '--sleep', '8', timed.runDir]).status, 1, 'one debug-2 timeout cannot cover both resume and clear');
+  writeFileSync(join(timed.runDir, 'debug-2.log'), timeoutLine.repeat(2));
+  assert.equal(invoke(dirname(timed.runDir), ['verdict', '--sleep', '8', timed.runDir]).status, 0, 'two debug-2 timeouts cover resume and clear');
 });
 
-test('agy prepare refuses a file with no deployed relay line on a binding, a matcher on a binding event and a sleep', async (t) => {
-  // Break caught: a selection run that silently times no relay line, or a pooled matcher case agy does not have.
-  const { prepareSelection } = await selectionModule();
+test('mapSelection passes both real old and new Claude SessionStart shapes (personal and work) across startup, resume and clear', (t) => {
+  // Break caught (relay-41a213, review-spec-8 I1): old personal /clear runs only lore while new adds tasks notices and
+  // relay, and tasks widens startup|resume -> startup|resume|clear. Work home similarly widens claude-profile.
   const dir = scratch(t);
-  const attempt = (file, extra = {}, name = 'run') => {
-    const source = join(dir, `${name}.json`);
-    writeFileSync(source, JSON.stringify(file));
-    return () => prepareSelection({ settings: source, output: join(dir, name), side: 'candidate', harness: 'agy', planHooks, relayBin: join(root, 'bin/relay.js'), ...extra });
+  const compactCmd = "/usr/bin/env -u CLAUDE_ENV_FILE 'PATH=/home/u/.local/bin:/usr/bin:/bin' /usr/bin/python3 ~/lore/hooks/claude-profile";
+  const oldRelay = "'/usr/bin/node' '/opt/relay/v0.5.0/bin/relay.js' hook --harness claude-code --outer-ms 600000 --subscribers '/cfg/donor-2.json' SessionStart";
+  const newRelay = "'/usr/bin/node' '/opt/relay/v0.16.0/bin/relay.js' hook --harness claude-code --outer-ms 600000 --subscribers '/cfg/claude-v0.16.0.json' SessionStart";
+  const prep = (name, side, sessionStart) => {
+    const src = join(dir, `${name}.json`), runDir = join(dir, `${name}-run`);
+    writeJson(src, { hooks: { SessionStart: sessionStart } });
+    const res = invoke(dir, ['prepare', '--settings', src, '--output', runDir, '--side', side]);
+    assert.equal(res.status, 0, res.stderr);
+    return runDir;
   };
-  const noRelay = hqAgyFile();
-  noRelay.hq.Stop.shift();
-  assert.throws(attempt(noRelay, {}, 'no-relay'), /Stop: no deployed relay line/);
-  const matcher = hqAgyFile();
-  matcher.hq.SessionStart = [{ matcher: 'startup', hooks: matcher.hq.SessionStart }];
-  assert.throws(attempt(matcher, {}, 'matcher'), /SessionStart: agy has no matcher/);
-  assert.throws(attempt(hqAgyFile(), { sleep: 2 }, 'sleep'), /agy selection takes no --sleep/);
-  assert.throws(attempt(hqAgyFile(), { planHooks: undefined }, 'no-plan'), /planHooks/);
-});
 
-test('agy prepare runs from the CLI against a relay checkout', (t) => {
-  const dir = scratch(t), source = join(dir, 'agy-hooks.json'), runDir = join(dir, 'cli-run');
-  writeFileSync(source, JSON.stringify(hqAgyFile()));
-  const result = invoke(dir, ['prepare', '--harness', 'agy', '--relay', root, '--settings', source, '--output', runDir, '--side', 'candidate']);
-  assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(JSON.parse(result.stdout).events, { SessionStart: 4, Stop: 3, PreToolUse: 1 });
-});
+  // Personal home: old vs new.
+  const personalOld = prep('personal-old', 'baseline', [
+    { matcher: 'startup|resume|clear|compact', hooks: [{ type: 'command', timeout: 5, command: 'lore hook checkout-rules' }] },
+    { matcher: 'startup|resume', hooks: [{ type: 'command', timeout: 5, command: 'tasks notices --pretty' }] },
+    { matcher: 'startup|resume', hooks: [{ type: 'command', timeout: 600, command: oldRelay }] },
+  ]);
+  const personalNew = prep('personal-new', 'candidate', [
+    { matcher: 'startup|resume|clear|compact', hooks: [{ type: 'command', timeout: 5, command: 'lore hook checkout-rules' }] },
+    { matcher: 'startup|resume|clear', hooks: [{ type: 'command', timeout: 5, command: 'tasks notices --pretty' }] },
+    { matcher: 'startup|resume|clear', hooks: [{ type: 'command', timeout: 600, command: newRelay }] },
+    { matcher: 'compact', hooks: [{ type: 'command', timeout: 5, command: compactCmd }] },
+  ]);
+  const personalManifest = join(dir, 'personal-manifest.json');
+  const writePersonal = (clearOver = {}) => writeJson(personalManifest, { manifests: [
+    { harness: 'claude-code', event: 'SessionStart', baselineKind: 'deployed-relay-plus-native', branches: [
+      { name: 'lore-checkout-rules', role: 'native', migrates: false, settingsEntry: 'lore' },
+      { name: 'tasks-notices', role: 'native', migrates: false, settingsEntry: 'tasks' },
+      { name: 'deployed-relay', role: 'deployed-relay' },
+    ], replacementMap: [{ invocation: 'familiar', baseline: 'deployed-relay:familiar', candidate: 'candidate:familiar' }] },
+    { harness: 'claude-code', event: 'SessionStart', case: 'clear', baselineKind: 'native-only', branches: [
+      { name: 'lore-checkout-rules', role: 'native', migrates: false, settingsEntry: 'lore' },
+    ], candidateBranches: [
+      { name: 'tasks-notices', role: 'native', settingsEntry: 'tasks', fixture: 'relay-fixture-native', argv: ['@FIXTURE@/bin/relay-fixture-native'] },
+    ], replacementMap: [], ...clearOver },
+  ] });
+  writePersonal();
+  const mappedPersonal = invoke(dir, ['map', personalManifest, personalOld, personalNew, 'SessionStart']);
+  assert.equal(mappedPersonal.status, 0, mappedPersonal.stderr || mappedPersonal.stdout);
+  assert.match(mappedPersonal.stdout, /SessionStart \[clear\] baseline: .*lore=lore-checkout-rules PASS/);
+  assert.match(mappedPersonal.stdout, /SessionStart \[clear\] candidate: .*PASS/);
+  assert.match(mappedPersonal.stdout, /SessionStart \[startup\] candidate: .*PASS/);
+  assert.match(mappedPersonal.stdout, /SessionStart \[resume\] candidate: .*PASS/);
 
-test('the agy verdict passes each conversation showing every selected entry once on SessionStart and on Stop', async (t) => {
-  // Break caught: a verdict that never passes cannot qualify agy; case all is the one case agy has.
-  const { runDir } = await agyPrepared(t);
-  driveAgyRun(runDir);
-  const report = await judgeAgy(runDir);
-  assert.equal(report.ok, true, JSON.stringify(report));
-  for (const event of ['SessionStart', 'Stop']) {
-    const route = report.routes[event];
-    assert.deepEqual(route.cases, ['all']);
-    assert.equal(route.version, '1.6.1');
-    assert.equal(route.mode, 'interactive');
-    assert.ok(route.checks.every((line) => line.endsWith(' PASS')), route.checks.join('\n'));
-    assert.ok(route.checks.some((line) => line.startsWith(`${event} conversation A (${CONVERSATION_A}) expected`)), route.checks.join('\n'));
-    assert.ok(route.checks.some((line) => line.startsWith(`${event} conversation B (${CONVERSATION_B}) expected`)), route.checks.join('\n'));
-    assert.equal(selectionFinding('label', route, event).finding.status, 'passed');
-  }
-});
+  // Omitting candidateBranches on clear fails mapSelection (tasks is unaccounted on clear).
+  writePersonal({ candidateBranches: undefined });
+  assert.equal(invoke(dir, ['map', personalManifest, personalOld, personalNew, 'SessionStart']).status, 1);
 
-test('the agy verdict fails a missing dispatch, a duplicate entry and a cross-conversation entry, each as drift', async (t) => {
-  // Break caught (Review Focus 1): judgeRoute's pooled grouping passes entries seen in different conversations or a missing second dispatch.
-  const home = (runDir) => join(runDir, 'home');
-  const fixtures = {
-    missing: { route: 'Stop', drive: () => ({ b: { Stop: { skip: [1] } } }) },
-    duplicate: { route: 'SessionStart', drive: () => ({ a: { SessionStart: { twice: [2] } } }) },
-    // In conversation A's window, entry 1 of Stop reports conversation B: per conversation, A misses it and B has it twice.
-    cross: { route: 'Stop', drive: (runDir) => ({ a: { Stop: { payloadFor: { 1: agyPayload('Stop', CONVERSATION_B, home(runDir)) } } } }) },
-    // Swapped: each window fires entry 1 under the other conversation, so per-conversation counts alone would balance.
-    swapped: { route: 'Stop', drive: (runDir) => ({ a: { Stop: { payloadFor: { 1: agyPayload('Stop', CONVERSATION_B, home(runDir)) } } },
-      b: { Stop: { payloadFor: { 1: agyPayload('Stop', CONVERSATION_A, home(runDir)) } } } }) },
-    // A third conversation that no driver window expected.
-    stranger: { route: 'SessionStart', drive: (runDir) => ({ b: { SessionStart: { payloadFor: { 0: agyPayload('SessionStart', 'c0ffee00-0000-4000-8000-000000000000', home(runDir)) } } } }) },
-  };
-  for (const [name, { route, drive }] of Object.entries(fixtures)) {
-    const { runDir } = await agyPrepared(t);
-    driveAgyRun(runDir, drive(runDir));
-    const report = await judgeAgy(runDir);
-    assert.equal(report.ok, false, name);
-    const judged = report.routes[route];
-    assert.ok(judged.checks.some((line) => line.endsWith(' FAIL')), `${name}: ${judged.checks.join('\n')}`);
-    assert.deepEqual(judged.cases, [], name);
-    assert.equal(selectionFinding('label', judged, route).finding.status, 'drift', `${name}: ${judged.checks.join('\n')}`);
-    const other = route === 'Stop' ? 'SessionStart' : 'Stop';
-    assert.equal(selectionFinding('label', report.routes[other], other).finding.status, 'passed', `${name}: the other route is untouched`);
-  }
-});
+  // Widening a retained entry onto compact (outside bindingCases) or narrowing it fails mapSelection.
+  const badCompact = prep('personal-bad-compact', 'candidate', [
+    { matcher: 'startup|resume|clear|compact', hooks: [{ type: 'command', timeout: 5, command: 'lore hook checkout-rules' }] },
+    { matcher: 'startup|resume|clear|compact', hooks: [{ type: 'command', timeout: 5, command: 'tasks notices --pretty' }] },
+    { matcher: 'startup|resume|clear', hooks: [{ type: 'command', timeout: 600, command: newRelay }] },
+    { matcher: 'compact', hooks: [{ type: 'command', timeout: 5, command: compactCmd }] },
+  ]);
+  const badNarrow = prep('personal-bad-narrow', 'candidate', [
+    { matcher: 'startup|resume|clear', hooks: [{ type: 'command', timeout: 5, command: 'lore hook checkout-rules' }] },
+    { matcher: 'startup|resume|clear', hooks: [{ type: 'command', timeout: 5, command: 'tasks notices --pretty' }] },
+    { matcher: 'startup|resume|clear', hooks: [{ type: 'command', timeout: 600, command: newRelay }] },
+    { matcher: 'compact', hooks: [{ type: 'command', timeout: 5, command: compactCmd }] },
+  ]);
+  writePersonal();
+  assert.equal(invoke(dir, ['map', personalManifest, personalOld, badCompact, 'SessionStart']).status, 1, 'widening onto compact is outside bindingCases');
+  assert.equal(invoke(dir, ['map', personalManifest, personalOld, badNarrow, 'SessionStart']).status, 1, 'narrowing a retained matcher fails');
 
-test('the agy verdict fails a driver window with no single conversation, a timed-out turn and a repeated conversation as drift', async (t) => {
-  // Break caught: a /new that starts no new conversation, or a turn that never completed, read as a pass or as inconclusive.
-  const cases = {
-    none: (list) => [list[0], { ...list[1], conversationId: null, seen: [] }],
-    timeout: (list) => [list[0], { ...list[1], completed: false }],
-    same: (list) => [list[0], { ...list[1], conversationId: list[0].conversationId }],
-    one: (list) => [list[0]],
-  };
-  for (const [name, conversations] of Object.entries(cases)) {
-    const { runDir } = await agyPrepared(t);
-    driveAgyRun(runDir, { conversations });
-    const report = await judgeAgy(runDir);
-    assert.equal(report.ok, false, name);
-    for (const event of ['SessionStart', 'Stop']) assert.equal(selectionFinding('label', report.routes[event], event).finding.status, 'drift', name);
-  }
-});
-
-test('only an unreadable or incomplete agy run directory leaves the verdict unestablished', async (t) => {
-  // Break caught: a crashed session judged as drift, or a missing conversation record judged at all.
-  const { judgeAgySelection, agyConversations } = await selectionModule();
-  const { runDir } = await agyPrepared(t);
-  assert.throws(() => agyConversations(runDir), /conversations\.json/);
-  driveAgyRun(runDir);
-  const expected = agyConversations(runDir);
-  rmSync(join(runDir, 'expected-entries.json'));
-  assert.throws(() => judgeAgySelection(runDir, { expected }), /expected-entries\.json/);
-  assert.equal(selectionFinding('label', { error: 'incomplete' }, 'Stop').finding.status, 'unknown');
-  const bad = await agyPrepared(t);
-  driveAgyRun(bad.runDir);
-  writeFileSync(join(bad.runDir, 'conversations.json'), JSON.stringify({ schema: 1, conversations: [{ label: 'A' }] }));
-  assert.throws(() => agyConversations(bad.runDir), /conversations\.json is incomplete/);
-});
-
-test('the agy verdict runs from the CLI and judgeRoute refuses an agy run', async (t) => {
-  // Break caught: the pooled matcher grouping judging an agy run.
-  const { judgeRoute } = await selectionModule();
-  const { runDir } = await agyPrepared(t);
-  driveAgyRun(runDir, { b: { Stop: { skip: [2] } } });
-  const result = invoke(dirname(runDir), ['verdict', '--harness', 'agy', runDir]);
-  assert.equal(result.status, 1, result.stderr);
-  assert.match(result.stdout, /\(SessionStart, 1\.6\.1 interactive\) .*PASS/);
-  assert.match(result.stdout, /Stop conversation B \([^)]+\) expected \[0,1,2\] fired \{"0":1,"1":1,"2":0\} case all FAIL/);
-  assert.match(result.stdout, /SOME FAIL/);
-  assert.throws(() => judgeRoute([runDir], { harness: 'agy', route: 'Stop', version: '1.6.1', mode: 'interactive' }), /judgeAgySelection/);
-  assert.throws(() => judgeRoute([runDir], { route: 'Stop', version: '1.6.1', mode: 'interactive' }), /judgeAgySelection/);
-});
-
-test('the agy selection run records the binary identity beside its version', async (t) => {
-  // Break caught: Task 7's identity check reading a version with no binary path or digest.
-  const { recordedVersion, recordedBinary } = await selectionModule();
-  const { runDir } = await agyPrepared(t);
-  const binary = { path: '/opt/agy/1.6.1/agy', sha256: 'b'.repeat(64), version: '1.6.1' };
-  driveAgyRun(runDir, { binary });
-  assert.equal(recordedVersion(runDir, 'agy'), '1.6.1');
-  assert.deepEqual(recordedBinary(runDir), binary);
-  writeJson(join(runDir, 'probe.json'), { ...readJson(join(runDir, 'probe.json')), binary: { path: 'agy', sha256: 'x', version: '1.6.1' } });
-  assert.throws(() => recordedBinary(runDir), /binary identity/);
-  assert.throws(() => recordedVersion(runDir, 'agy'), /binary identity/);
-});
-
-const hasTmux = spawnSync('sh', ['-c', 'command -v tmux'], { env: { PATH: '/usr/bin:/bin' } }).status === 0;
-const FAKE_AGY = join(root, 'tests/fixtures/fake-agy.mjs');
-
-/** A scratch directory whose cleanup, also on failure or timeout, ends every process naming it, then removes it. */
-const fakeRunDir = (t) => {
-  const path = realpathSync(mkdtempSync(join(tmpdir(), 'relay-selection-agy-')));
-  t.after(() => {
-    for (const name of readdirSync('/proc')) {
-      if (!/^\d+$/.test(name) || Number(name) === process.pid) continue;
-      let named = false;
-      for (const file of ['cmdline', 'environ']) { try { named ||= readFileSync(join('/proc', name, file), 'utf8').includes(path); } catch {} }
-      if (named) { try { process.kill(Number(name), 'SIGKILL'); } catch {} }
-    }
-    rmSync(path, { recursive: true, force: true });
-  });
-  return path;
-};
-
-test('a fake agy selection run drives conversation A, then /new and conversation B, and its verdict passes', { skip: !hasTmux, timeout: 180000 }, async (t) => {
-  // Break caught: a driver that records one conversation, or a selection run whose record names no binary.
-  const { runSelection, recordedBinary } = await selectionModule();
-  const path = fakeRunDir(t), source = join(path, 'agy-hooks.json'), output = join(path, 'run');
-  writeFileSync(source, JSON.stringify(hqAgyFile()));
-  const binary = join(path, 'agy-bin', 'agy');
-  mkdirSync(dirname(binary), { recursive: true });
-  writeFileSync(binary, Buffer.concat([Buffer.from([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1]), Buffer.from(' fake agy, never executed\n')]), { mode: 0o755 });
-  await runSelection({ harness: 'agy', settings: source, output, side: 'candidate', mode: 'interactive', harnessBin: binary, hostEnv: { HOME: join(path, 'host-home') },
-    harnessExec: () => [process.execPath, FAKE_AGY, 'gemini-fake-main'], network: () => ['lo'], turnTiming: { quietMs: 1000, limitMs: 30000 } });
-  assert.deepEqual(recordedBinary(output), { path: binary, sha256: sha(readFileSync(binary)), version: '1.6.1' });
-  const conversations = readJson(join(output, 'conversations.json')).conversations;
-  assert.deepEqual(conversations.map((item) => [item.label, item.completed, typeof item.conversationId]), [['A', true, 'string'], ['B', true, 'string']]);
-  assert.notEqual(conversations[0].conversationId, conversations[1].conversationId);
-  const report = await judgeAgy(output);
-  assert.equal(report.ok, true, JSON.stringify(report.routes, null, 2));
-});
-
-test('a fake agy selection run refuses a visible network interface and a non-interactive mode before anything runs', async (t) => {
-  const { runSelection } = await selectionModule();
-  const dir = scratch(t), source = join(dir, 'agy-hooks.json');
-  writeFileSync(source, JSON.stringify(hqAgyFile()));
-  await assert.rejects(runSelection({ harness: 'agy', settings: source, output: join(dir, 'net'), side: 'candidate', mode: 'interactive', network: () => ['lo', 'eth0'] }), /only loopback/);
-  await assert.rejects(runSelection({ harness: 'agy', settings: source, output: join(dir, 'print'), side: 'candidate', mode: 'print', network: () => ['lo'] }), /interactive/);
-  assert.deepEqual(readdirSync(dir).sort(), ['agy-hooks.json']);
+  // Work home: old vs new (claude-profile has no explicit timeout and widens startup|resume -> startup|resume|clear; no tasks notices).
+  const workOld = prep('work-old', 'baseline', [
+    { matcher: 'startup|resume|clear|compact', hooks: [{ type: 'command', timeout: 5, command: 'lore hook checkout-rules' }] },
+    { matcher: 'startup|resume', hooks: [{ type: 'command', command: '~/lore/hooks/claude-profile' }] },
+    { matcher: 'startup|resume', hooks: [{ type: 'command', timeout: 600, command: oldRelay }] },
+  ]);
+  const workNew = prep('work-new', 'candidate', [
+    { matcher: 'startup|resume|clear|compact', hooks: [{ type: 'command', timeout: 5, command: 'lore hook checkout-rules' }] },
+    { matcher: 'startup|resume|clear', hooks: [{ type: 'command', command: '~/lore/hooks/claude-profile' }] },
+    { matcher: 'startup|resume|clear', hooks: [{ type: 'command', timeout: 600, command: newRelay }] },
+    { matcher: 'compact', hooks: [{ type: 'command', timeout: 5, command: compactCmd }] },
+  ]);
+  const workManifest = join(dir, 'work-manifest.json');
+  writeJson(workManifest, { manifests: [
+    { harness: 'claude-code', event: 'SessionStart', baselineKind: 'deployed-relay-plus-native', branches: [
+      { name: 'lore-checkout-rules', role: 'native', migrates: false, settingsEntry: 'lore' },
+      { name: 'claude-profile', role: 'native', migrates: false },
+      { name: 'deployed-relay', role: 'deployed-relay' },
+    ], replacementMap: [{ invocation: 'familiar', baseline: 'deployed-relay:familiar', candidate: 'candidate:familiar' }] },
+    { harness: 'claude-code', event: 'SessionStart', case: 'clear', baselineKind: 'native-only', branches: [
+      { name: 'lore-checkout-rules', role: 'native', migrates: false, settingsEntry: 'lore' },
+    ], candidateBranches: [
+      { name: 'claude-profile', role: 'native', fixture: 'relay-fixture-native', argv: ['@FIXTURE@/bin/relay-fixture-native'] },
+    ], replacementMap: [] },
+  ] });
+  const mappedWork = invoke(dir, ['map', workManifest, workOld, workNew, 'SessionStart']);
+  assert.equal(mappedWork.status, 0, mappedWork.stderr || mappedWork.stdout);
 });

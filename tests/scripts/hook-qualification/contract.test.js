@@ -1,10 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { dirname, join, relative } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { readFileSync, readdirSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { readStore, recordCutovers, storePath, updateStore } from '../../../src/qualification/index.js';
 import { bindingsFor } from '../../../src/install/hooks.js';
 import { contractBlock, decodeFinding, liveCells } from '../../../scripts/hook-qualification/contract/cells.mjs';
@@ -13,50 +11,25 @@ import { selectHarnessSettings } from '../../../scripts/hook-qualification/contr
 import { runAttempt } from '../../../scripts/hook-qualification/contract/attempt.mjs';
 import { recoverAlarm, watchPass } from '../../../scripts/hook-qualification/contract/watch.mjs';
 import { pruneRuns, survivorsOf } from '../../../scripts/hook-qualification/contract/supervisor.mjs';
-import { desktopNotifier, wiresRoute } from '../../../scripts/hook-qualification/contract/alarms.mjs';
+import { desktopNotifier, driftText, wiresRoute } from '../../../scripts/hook-qualification/contract/alarms.mjs';
 import * as claude from '../../../scripts/hook-qualification/probes/claude.mjs';
 import * as codex from '../../../scripts/hook-qualification/probes/codex.mjs';
 import { prepareSelection } from '../../../scripts/hook-qualification/selection.mjs';
 import { fireHooks } from '../../fixtures/hook-harness.mjs';
 import { fixtureHost } from '../../fixtures/contract-host.js';
+import { CONTRACT, cell, check, ok, outerFindings, root, scratch, verdicts } from '../../fixtures/probe-verdicts.js';
 import { createProcessOps } from '../../../src/bus/proc.js';
-import { detectHarnesses, harnessErrorHolds, HARNESS_ERROR, readVersion } from '../../../scripts/hook-qualification/contract/host.mjs';
-import { ownedProcesses, versionIn } from '../../../scripts/hook-qualification/live.mjs';
+import { detectHarnesses, harnessErrorHolds, HARNESS_ERROR } from '../../../scripts/hook-qualification/contract/host.mjs';
 import { relayHook } from '../../fixtures/six-routes.mjs';
 
-const root = dirname(dirname(dirname(dirname(fileURLToPath(import.meta.url)))));
-const CONTRACT = join(root, 'scripts/hook-qualification/contract.mjs');
 const VERSION = '2.1.336';
-const scratch = (t) => { const dir = mkdtempSync(join(tmpdir(), 'relay-contract-')); t.after(() => rmSync(dir, { recursive: true, force: true })); return dir; };
-const check = (name, status, detail = `${name} detail`) => ({ name, status, detail });
-const ok = [check('probe-record', 'passed'), check('relay-clean', 'passed'), check('cleanup', 'passed')];
 
-/** One outer probe's findings: each named event exercised and contained unless its entry says otherwise. */
-function outerFindings(events, extra = {}) {
-  return { behaviour: 'blocks: the guarded tool call did not run', reached: Object.keys(events), boundMs: 5000, unattributed: [], unrecorded: [],
-    events: Object.fromEntries(Object.entries(events).map(([event, entry]) => [event, { exercised: true, longestMs: 1000, unmeasured: 0, survivors: 0, incidents: 0, ...entry }])), ...extra };
-}
 /** Both outer probes of one run with the same findings; their run-wide checks are not what a cell reads. */
 function outerProbes(events, extra = {}) {
   const probe = { passed: false, findings: { outerFailure: outerFindings(events, extra) }, checks: [...ok, check('outer timeout containment', 'failed'), check('cleanup', 'failed')] };
   return { 'outer-timeout': probe, 'outer-kill': probe };
 }
 const outerCell = (probes, event = 'Stop') => liveCells({ harness: 'codex', label: 'x', probes, route: { event, role: 'observer' }, kind: 'turn-end' }).outerFailure;
-
-/** Probe verdicts of one print-mode run: some checks pass, some fail, one probe never finished. */
-function verdicts() {
-  const kinds = Object.values(claude.KINDS).filter((kind) => !['needs-input', 'needs-approval'].includes(kind));
-  return {
-    delivery: { passed: false, findings: { SessionStartContext: { size: 10000, outcome: 'intact' }, UserPromptSubmitContext: { size: 10000, outcome: 'missing' }, PreToolUseContext: { size: 10000, outcome: 'intact' },
-      observed: { seen: kinds.filter((kind) => kind !== 'turn-error'), missing: ['turn-error'] } },
-    checks: [...ok, check('context SessionStart', 'passed'), check('context UserPromptSubmit', 'failed', 'no 10000-character context'), check('context PreToolUse', 'passed'), check('prompt blocked', 'passed'),
-      check('tool allowed', 'passed'), check('tool denied', 'passed'), check('observers', 'failed', 'missing turn-error')] },
-    'stop-retry': { passed: true, findings: {}, checks: [...ok, check('retry Stop', 'passed'), check('model requests', 'passed')] },
-    'outer-timeout': { error: 'timed out waiting for turn done' },
-    'outer-kill': { passed: true, findings: { outerFailure: outerFindings({ SessionStart: {}, UserPromptSubmit: {}, PreToolUse: {}, Stop: {}, StopFailure: {}, SessionEnd: {} }) },
-      checks: [...ok, check('outer kill containment', 'passed'), check('outer kill delivered', 'passed')] },
-  };
-}
 
 /** The contract block one print-mode run of 2.1.336 writes from those verdicts. */
 function printBlock(version = VERSION, at = '2026-12-04T10:05:00.000Z') {
@@ -68,7 +41,6 @@ function printBlock(version = VERSION, at = '2026-12-04T10:05:00.000Z') {
     decode: (event) => event === 'StopFailure' ? { status: 'drift', evidence: ['decoded.facts.error: live object, timed string'] } : { status: 'passed', evidence: [`${event} decoded`] },
     notApplicable: (event) => absentIn('claude-code', 'print', event) });
 }
-const cell = (block, event, role, name) => block.routes.find((route) => route.event === event && route.role === role)?.[name];
 
 test('one run writes cells of every status in one block, each judged on its own', () => {
   // Break caught: a run must leave a passed Stop retry flag beside drifted and unknown cells, and mark what print mode cannot show not-applicable.
@@ -517,6 +489,16 @@ test('the wiring scan matches the route key only on hook commands of the alarm\'
   assert.equal(wiresRoute(hooks, 'Stop', 'codex'), false, 'a Claude Code hook never shows a Codex route wired');
 });
 
+test('the wiring scan and the drift text read a route key by the alarm harness\'s own matcher table', () => {
+  // Break caught: both read every harness's route key against Claude Code's matcher fields.
+  assert.throws(() => wiresRoute({}, 'Notification:idle_prompt', 'codex'), /Notification has no known matcher field/);
+  assert.throws(() => wiresRoute({}, 'SessionStart:startup', 'agy', 'agy'), /SessionStart has no known matcher field/);
+  assert.equal(wiresRoute({}, 'SessionStart:startup', 'codex'), false);
+  const alarm = (harness, event) => ({ id: 'x', kind: 'drift', harness, version: '1.0.0', mode: 'interactive', raised: '', lastRaised: '', cleared: null, attempt: 'a', event, role: 'observer', check: 'decode', text: '' });
+  assert.throws(() => driftText(alarm('codex', 'Notification:idle_prompt'), [], []), /Notification has no known matcher field/);
+  assert.match(driftText(alarm('codex', 'SessionStart:startup'), [{ file: '/h.json', wired: true }], []), /out of hooks\.SessionStart by hand/);
+});
+
 test('a run past its deadline is killed with its process group and recorded as deadline', async (t) => {
   // Break caught: a hung harness must not outlive the run's limit, nor leave a grandchild behind.
   const dir = scratch(t), fixture = fixtureHost({ root: dir, behaviour: { args: ['hang'] }, deadlineMs: 1500 });
@@ -793,500 +775,102 @@ test('a watch pass probes Codex in interactive and print mode, and the preflight
   assert.equal(print.cause, 'the codex binary /nonexistent/codex is not executable', 'print mode goes past the tmux check');
 });
 
-// agy in the manual contract run (Task 7): a run-only harness whose binary identity is pinned. Fake binaries are
-// ELF-headed files the kernel cannot execute; tests "run" one only through tests/fixtures/marker-binary.mjs, which
-// appends to that binary's marker file, so an absent marker file shows the binary never ran.
-const { createHash } = await import('node:crypto');
-const { realpathSync } = await import('node:fs');
-const { pathToFileURL } = await import('node:url');
-const agy = await import('../../../scripts/hook-qualification/probes/agy.mjs');
-const { AGY_BINDINGS } = await import('../../../scripts/hook-qualification/hook-settings.mjs');
-const { declaredSettings, main } = await import('../../../scripts/hook-qualification/contract/command.mjs');
-const { IdentityMismatch, probeMain, probeRun } = await import('../../../scripts/hook-qualification/contract/probe.mjs');
-const { wiringOf } = await import('../../../scripts/hook-qualification/contract/alarms.mjs');
-const { parseQualification } = await import('../../../src/install/qualification.js');
-const { fakeBinary } = await import('../../fixtures/marker-binary.mjs');
-const { driveAgyRun, hqAgyFile } = await import('../../fixtures/agy-selection.mjs');
-const { planHooks } = await import(pathToFileURL(join(root, 'src/install/hooks.js')).href);
+test('hourly contract watch over widened Claude SessionStart keeps one relay writer, shows clear interactively, marks clear not-applicable in print, and preserves pre-cutover hosts', async (t) => {
+  // Break caught (hq-98b239 design §6, review round 8 M1 & I2): planHooks defaults to startup|resume; laying it over
+  // widened startup|resume|clear settings left two relay writers and an unshown clear case, while unquoted PATH=...
+  // broke commandWords. Pre-cutover startup|resume hosts must stay on startup|resume so clear is not published early.
+  const workload = join(root, 'scripts/hook-qualification/workload.json');
+  const bindings = bindingsFor('claude-code');
+  const compactCmd = "/usr/bin/env -u CLAUDE_ENV_FILE 'PATH=/home/u/.local/bin:/usr/bin:/bin' /usr/bin/python3 ~/lore/hooks/claude-profile";
+  const hostSettingsFor = (relayMatcher) => ({ hooks: {
+    SessionStart: [
+      { matcher: 'startup|resume|clear|compact', hooks: [{ type: 'command', timeout: 5, command: 'lore hook checkout-rules' }] },
+      { matcher: 'startup|resume|clear', hooks: [{ type: 'command', timeout: 5, command: 'tasks notices --pretty' }] },
+      { matcher: relayMatcher, hooks: [{ type: 'command', timeout: 600, command: relayHook('SessionStart') }] },
+      { matcher: 'compact', hooks: [{ type: 'command', timeout: 5, command: compactCmd }] },
+    ],
+    Stop: [{ hooks: [{ type: 'command', timeout: 600, command: relayHook('Stop') }] }],
+  } });
 
-const AGY_VERSION = '1.6.1';
-const MARKER_BINARY = join(root, 'tests/fixtures/marker-binary.mjs');
-const TEMPLATES = join(root, 'scripts/hook-qualification/agy-route-templates.json');
-const WORKLOAD = join(root, 'scripts/hook-qualification/workload.json');
-const sha = (file) => createHash('sha256').update(readFileSync(file)).digest('hex');
-/** Runs a fake binary through marker-binary.mjs, with an environment built key by key. */
-const runFake = (binary, args) => spawnSync(process.execPath, [MARKER_BINARY, binary, ...args], { encoding: 'utf8',
-  env: { PATH: '/usr/bin:/bin', HOME: dirname(binary), LANG: 'C.UTF-8', GEMINI_API_KEY: 'fake-test-key' } });
-/** readVersion for a fake binary, with its parser: it runs the binary, so its marker records the read. */
-const fakeVersion = (binary) => {
-  const result = runFake(binary, ['--version']), version = versionIn(result.stdout ?? '');
-  return result.status === 0 && version ? { version } : { error: `${result.stdout}${result.stderr}` };
-};
-const runs = (marker) => (existsSync(marker) ? readFileSync(marker, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line)) : []);
-const identityOf = (binary, version = AGY_VERSION) => ({ path: realpathSync(binary), sha256: sha(binary), version });
-const writeJson = (file, value) => { writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`); return file; };
-/** hq's launcher shape: `agy` on PATH, a shell script that would exec the real binary. Its runs append to `marker`. */
-function launcher(dir, marker) {
-  const bin = join(dir, 'launcher-bin');
-  mkdirSync(bin, { recursive: true });
-  writeFileSync(join(bin, 'agy'), `#!/bin/sh\necho "$@" >> '${marker}'\nexec "\${AGY_BIN:-$HOME/.local/share/agy/agy}" "$@"\n`, { mode: 0o755 });
-  return bin;
-}
-/** An agy hooks file with hq's Stop relay line removed (the route cut over to the bridge). */
-const unwiredStop = () => { const file = hqAgyFile(); file.hq.Stop = file.hq.Stop.filter((entry) => !entry.command.includes('relay.js')); return file; };
+  const manifestDir = join(scratch(t), 'claude-start-manifest');
+  mkdirSync(join(manifestDir, 'fixture', 'cwd'), { recursive: true });
+  const manifestFile = join(manifestDir, 'start.json');
+  writeFileSync(manifestFile, JSON.stringify({ schema: 1, host: 'host-a', manifests: [{
+    harness: 'claude-code', event: 'SessionStart', fixture: 'fixture',
+    payload: { session_id: 's1', transcript_path: '/t/s1.jsonl', hook_event_name: 'SessionStart', source: 'startup', model: 'claude-haiku-5-5' },
+  }] }));
 
-/** Probe verdicts of one agy run; `stopGuard` is the stop-retry check's status. */
-function agyProbes({ stopGuard = 'passed' } = {}) {
-  const outer = { passed: true, findings: { outerFailure: outerFindings({ SessionStart: {}, Stop: {} }) }, checks: [...ok] };
-  return {
-    delivery: { passed: true, findings: { SessionStartContext: { size: 10000, outcome: 'intact' }, observed: { seen: Object.values(agy.KINDS), missing: [] } },
-      checks: [...ok, check('context SessionStart', 'passed'), check('observers', 'passed'), check('stop allowed', 'passed')] },
-    'stop-retry': { passed: stopGuard === 'passed', findings: {}, checks: [...ok, check('retry Stop', stopGuard)] },
-    'outer-timeout': outer, 'outer-kill': outer,
+  const runClaudeWatch = async (name, { relayMatcher, mode }) => {
+    const dir = join(scratch(t), name), hostSettings = join(dir, 'settings.json'), runDir = join(dir, 'run');
+    mkdirSync(runDir, { recursive: true });
+    writeFileSync(hostSettings, JSON.stringify(hostSettingsFor(relayMatcher), null, 2));
+    let plannedSettings = null;
+    const findings = await harnessSelection({
+      harness: 'claude-code', runDir, mode, version: '2.1.355', binary: '/usr/bin/claude', label: `claude-watch-${name}`,
+      bindings, settings: hostSettings, manifestSets: [manifestFile], workload, checkout: root,
+      run: async ({ settings, output, side, mode: runMode, program }) => {
+        if (program === null) plannedSettings = JSON.parse(readFileSync(settings, 'utf8'));
+        const prepared = prepareSelection({ settings, output, side });
+        writeFileSync(join(prepared.runDir, 'probe.json'), JSON.stringify({ side, sleep: 0, mode: runMode, program: program ?? 'default' }));
+        writeFileSync(join(prepared.runDir, 'claude-version.txt'), '2.1.355 (Claude Code)\n');
+        const cwd = join(prepared.runDir, 'work');
+        const s1 = '11111111-1111-4111-8111-111111111111', s2 = '22222222-2222-4222-8222-222222222222';
+        if (program === null) {
+          const settingsFile = join(prepared.runDir, 'home/.claude/settings.json');
+          fireHooks(settingsFile, { session_id: s1, transcript_path: `/t/${s1}.jsonl`, cwd, hook_event_name: 'SessionStart', source: 'startup', model: 'claude-haiku-5-5' });
+          fireHooks(settingsFile, { session_id: s1, transcript_path: `/t/${s1}.jsonl`, cwd, hook_event_name: 'Stop', stop_hook_active: false });
+          fireHooks(settingsFile, { session_id: s1, transcript_path: `/t/${s1}.jsonl`, cwd, hook_event_name: 'SessionStart', source: 'resume', model: 'claude-haiku-5-5' });
+          fireHooks(settingsFile, { session_id: s1, transcript_path: `/t/${s1}.jsonl`, cwd, hook_event_name: 'Stop', stop_hook_active: false });
+          if (runMode === 'interactive' && relayMatcher === 'startup|resume|clear') {
+            fireHooks(settingsFile, { session_id: s2, transcript_path: `/t/${s2}.jsonl`, cwd, hook_event_name: 'SessionStart', source: 'clear' });
+            fireHooks(settingsFile, { session_id: s2, transcript_path: `/t/${s2}.jsonl`, cwd, hook_event_name: 'Stop', stop_hook_active: false });
+          }
+        }
+        return prepared;
+      },
+    });
+    return { findings, plannedSettings };
   };
-}
-/** The contract block one agy run writes from those verdicts. */
-const agyBlock = ({ stopGuard = 'passed', at = '2026-12-21T10:05:00.000Z' } = {}) => contractBlock({ harness: 'agy', version: AGY_VERSION, mode: 'interactive',
-  platform: process.platform, relayCommit: 'c'.repeat(40), at, note: 'agy fixture run', routes: routesFor('agy', agy, AGY_BINDINGS), label: 'agy fixture',
-  probes: agyProbes({ stopGuard }), selection: (event) => ({ finding: { status: 'passed', evidence: [`${event} PASS`] }, cases: ['all'] }),
-  decode: (event) => ({ status: 'passed', evidence: [`${event} decoded`] }), notApplicable: (event) => absentIn('agy', 'interactive', event) });
 
-test('an agy block has exactly SessionStart (notice, observer) and Stop (guard, observer), its retryFlag cells not-applicable, and validates', () => {
-  // Break caught: agy routes taken from anything but its contract bindings and the delivery probe's roles, or a
-  // retryFlag cell agy has no retry flag for.
-  assert.deepEqual(routesFor('agy', agy, AGY_BINDINGS).map(({ event, role }) => `${event}/${role}`), ['SessionStart/notice', 'SessionStart/observer', 'Stop/guard', 'Stop/observer']);
-  const block = agyBlock();
-  for (const route of block.routes) assert.equal(route.retryFlag.status, 'not-applicable', `${route.event}/${route.role}`);
-  assert.equal(cell(block, 'Stop', 'guard', 'liveDelivery').status, 'passed', 'stop-retry fills the Stop guard');
-  const record = parseQualification(JSON.stringify({ schema: 2, harness: 'agy', build: [], contract: [block] }));
-  assert.equal(record.contract.length, 1);
-});
+  // Widened interactive: one relay writer (startup|resume|clear), compact group kept, clear shown & decoded.
+  const wideInt = await runClaudeWatch('wide-interactive', { relayMatcher: 'startup|resume|clear', mode: 'interactive' });
+  const relayGroupsInt = wideInt.plannedSettings.hooks.SessionStart.filter((g) => g.hooks.some((h) => h.command.includes('relay.js')));
+  assert.equal(relayGroupsInt.length, 1, 'exactly one relay SessionStart writer');
+  assert.equal(relayGroupsInt[0].matcher, 'startup|resume|clear');
+  assert.ok(wideInt.plannedSettings.hooks.SessionStart.some((g) => g.matcher === 'compact' && g.hooks[0].command === compactCmd));
+  assert.equal(wideInt.findings.selection('SessionStart').finding.status, 'passed', wideInt.findings.selection('SessionStart').finding.evidence.join('; '));
+  assert.deepEqual(wideInt.findings.selection('SessionStart').cases, ['clear', 'resume', 'startup']);
+  assert.equal(wideInt.findings.decode('SessionStart').status, 'passed', wideInt.findings.decode('SessionStart').evidence.join('; '));
 
-test('wiring reads an agy hooks file through agy-hooks.mjs, and only for agy', (t) => {
-  const dir = scratch(t), live = writeJson(join(dir, 'agy-hooks.json'), hqAgyFile());
-  const claude = writeJson(join(dir, 'claude.json'), { hooks: { Stop: [{ hooks: [{ type: 'command', command: relayHook('Stop') }] }] } });
-  // Read for agy, every file is an agy= file and goes through agyGroup: a Claude Code file declared agy= is refused, so
-  // it may wire the route; declared untyped, it never reaches an agy read (wiringFiles).
-  assert.deepEqual(wiringOf('agy', 'Stop', [live, claude]).map((entry) => entry.wired), [true, null]);
-  assert.deepEqual(wiringOf('claude-code', 'Stop', [live, claude]).map((entry) => entry.wired), [false, true], 'Claude Code reads an agy file as wiring nothing, as before');
-  const broken = writeJson(join(dir, 'broken.json'), { a: { enabled: true }, b: { enabled: true } });
-  assert.equal(wiringOf('agy', 'Stop', [broken])[0].wired, null, 'a file agyGroup refuses may wire the route');
-  // agy's run takes its live file from the files declared agy=FILE alone: exactly one, never chosen by content.
-  assert.equal(selectHarnessSettings('agy', [live]), live);
-  assert.equal(selectHarnessSettings('agy', [live, live]), live, 'one file declared twice is one file');
-  assert.equal(selectHarnessSettings('agy', []), null, 'no agy= file');
-  assert.equal(selectHarnessSettings('agy', [live, broken]), null, 'two agy= files: the run cannot tell which is live');
-  assert.equal(selectHarnessSettings('codex', [claude, live]), null, 'an agy file is never the Codex hooks table');
-});
+  // Widened print: one relay writer, clear not-applicable in print, selection & decode pass on startup|resume.
+  const widePrint = await runClaudeWatch('wide-print', { relayMatcher: 'startup|resume|clear', mode: 'print' });
+  assert.equal(widePrint.plannedSettings.hooks.SessionStart.filter((g) => g.hooks.some((h) => h.command.includes('relay.js'))).length, 1);
+  assert.equal(widePrint.findings.selection('SessionStart').finding.status, 'passed', widePrint.findings.selection('SessionStart').finding.evidence.join('; '));
+  assert.deepEqual(widePrint.findings.selection('SessionStart').cases, ['resume', 'startup']);
+  assert.match(widePrint.findings.selection('SessionStart').finding.evidence[0], /case clear: not applicable in print mode/);
+  assert.equal(widePrint.findings.decode('SessionStart').status, 'passed', widePrint.findings.decode('SessionStart').evidence.join('; '));
 
-test('--settings agy=FILE declares an agy hooks file; any other item is untyped, and another HARNESS= prefix is a usage error', (t) => {
-  // Break caught: an agy file inferred from its content, or a mistyped declaration read as an untyped path.
-  assert.deepEqual(declaredSettings(['/h/claude.json', 'agy=/h/agy.json', '/h/a=b/hooks.json', './c=d.json', 'agy=rel/agy.json']),
-    { settings: ['/h/claude.json', '/h/a=b/hooks.json', './c=d.json'], agy: ['/h/agy.json', 'rel/agy.json'] });
-  assert.deepEqual(declaredSettings([]), { settings: [], agy: [] });
-  for (const item of ['codex=/h/hooks.json', 'claude-code=/h/settings.json', 'gemini=/h/x.json', '=/h/x.json', 'c=d.json']) {
-    assert.throws(() => declaredSettings([item]), /--settings .*: only agy=FILE is a declaration/, item);
-  }
-  assert.throws(() => declaredSettings(['agy=']), /--settings agy=FILE names no file/);
-  const dir = scratch(t);
-  const env = { PATH: '/usr/bin:/bin', HOME: dir, RELAY_STATE_DIR: join(dir, 'state'), LANG: 'C.UTF-8', GEMINI_API_KEY: 'fake-test-key' };
-  const result = spawnSync(process.execPath, [CONTRACT, 'recovered', '--alarm', 'x', '--settings', `codex=${join(dir, 'hooks.json')}`], { encoding: 'utf8', env, timeout: 30000 });
-  assert.equal(result.status, 2, result.stdout + result.stderr);
-  assert.match(result.stderr, /--settings codex=.*: only agy=FILE is a declaration/);
-});
+  // Pre-cutover interactive: stays on startup|resume, never widens or publishes clear prematurely (Sequencing I2).
+  const preInt = await runClaudeWatch('pre-interactive', { relayMatcher: 'startup|resume', mode: 'interactive' });
+  const relayGroupsPre = preInt.plannedSettings.hooks.SessionStart.filter((g) => g.hooks.some((h) => h.command.includes('relay.js')));
+  assert.equal(relayGroupsPre.length, 1);
+  assert.equal(relayGroupsPre[0].matcher, 'startup|resume');
+  assert.equal(preInt.findings.selection('SessionStart').finding.status, 'passed');
+  assert.deepEqual(preInt.findings.selection('SessionStart').cases, ['resume', 'startup']);
 
-test('a path holding = after a / stays an untyped Claude Code file for the Claude Code run', async (t) => {
-  // Break caught: every item with an = read as a declaration, which would change the meaning of an untyped path.
-  const dir = scratch(t);
-  mkdirSync(join(dir, 'a=b'));
-  const claudeFile = writeJson(join(dir, 'a=b', 'settings.json'), { hooks: { Stop: [{ hooks: [{ type: 'command', command: relayHook('Stop') }] }] } });
-  const env = { PATH: '/usr/bin:/bin', HOME: dir, RELAY_STATE_DIR: join(dir, 'state') };
-  await assert.rejects(main(['run', '--harness', 'claude-code', '--mode', 'print', '--reason', 'x', '--settings', claudeFile],
-    { env, network: () => ['lo', 'eth0'], versionOf: () => assert.fail('nothing reaches version detection') }), /refusing to run: interfaces lo, eth0 are visible/);
-});
-
-/** A fake agy binary, the live and saved agy files, and the documented argv of a manual agy run. */
-function agyRunFixture(t) {
-  const dir = scratch(t), marker = join(dir, 'agy.marker');
-  const binary = fakeBinary(join(dir, 'agy-1.6.1'), { marker });
-  const live = writeJson(join(dir, 'live-agy-hooks.json'), hqAgyFile()), saved = writeJson(join(dir, 'saved-agy-hooks.json'), hqAgyFile());
-  const env = { PATH: '/usr/bin:/bin', HOME: dir, RELAY_STATE_DIR: join(dir, 'state'), GEMINI_API_KEY: 'fake-test-key' };
-  const argv = (overrides = {}) => {
-    const options = { harness: 'agy', mode: 'interactive', reason: 'agy pilot under the host-use grant', 'selection-input': saved, settings: `agy=${live}`,
-      'manifest-set': TEMPLATES, 'expect-binary-sha256': sha(binary), 'harness-bin': binary, ...overrides };
-    return ['run', ...Object.entries(options).filter(([, value]) => value !== undefined).flatMap(([key, value]) => [`--${key}`, value])];
-  };
-  return { dir, marker, binary, live, saved, env, argv, network: () => ['lo'] };
-}
-
-test('the documented agy run argv parses against a fake host up to version detection; without --reason it is refused', async (t) => {
-  const { binary, env, argv, network } = agyRunFixture(t), seen = [];
-  const versionOf = (bin) => { seen.push(bin); return { error: 'stopped at version detection' }; };
-  await assert.rejects(main(argv(), { env, network, versionOf }), /cannot read the agy version: stopped at version detection/);
-  assert.deepEqual(seen, [realpathSync(binary)], 'version detection ran once, on the resolved binary');
-  await assert.rejects(main(argv({ reason: undefined }), { env, network, versionOf }), /run needs --harness, --mode and --reason/);
-  await assert.rejects(main(argv({ mode: 'print' }), { env, network, versionOf }), /agy is probed in interactive mode, not print/);
-  assert.equal(seen.length, 1);
-});
-
-test('agy needs --selection-input and --expect-binary-sha256; other harnesses and commands refuse them', async (t) => {
-  // Break caught: a run of agy planning over the live file, or --selection-input accepted where it means nothing.
-  const { dir, env, argv, network, saved, live } = agyRunFixture(t);
-  const versionOf = () => assert.fail('nothing reaches version detection');
-  await assert.rejects(main(argv({ 'selection-input': undefined }), { env, network, versionOf }), /run --harness agy needs --selection-input FILE/);
-  await assert.rejects(main(argv({ 'expect-binary-sha256': undefined }), { env, network, versionOf }), /run --harness agy needs --expect-binary-sha256 SHA/);
-  await assert.rejects(main(argv({ 'expect-binary-sha256': 'ABC' }), { env, network, versionOf }), /64 lowercase hex digits/);
-  await assert.rejects(main(argv({ 'selection-input': live }), { env, network, versionOf }), /is the declared live settings file/);
-  const claudeFile = writeJson(join(dir, 'claude.json'), { permissions: {} });
-  await assert.rejects(main([...argv(), '--settings', claudeFile], { env, network, versionOf: () => ({ error: 'stopped at version detection' }) }),
-    /cannot read the agy version/, 'an untyped file beside the agy= file is allowed and never read as agy');
-  await assert.rejects(main(argv({ settings: claudeFile, 'selection-input': saved }).concat(['--settings', claudeFile]), { env, network, versionOf: () => ({ error: 'x' }) }),
-    /run --harness agy needs exactly one --settings agy=FILE/);
-  const codexHooks = writeJson(join(dir, 'codex-hooks.json'), { hooks: {} });
-  await assert.rejects(main(['run', '--harness', 'codex', '--mode', 'interactive', '--reason', 'x', '--settings', codexHooks, '--selection-input', saved], { env, network, versionOf }),
-    /go with --harness agy only, not codex/);
-  await assert.rejects(main(['recovered', '--alarm', 'x', '--settings', live, '--selection-input', saved], { env, network, versionOf }), /never a wiring path/);
-  await assert.rejects(main(['probe', '--harness', 'agy', '--mode', 'interactive', '--version', AGY_VERSION, '--run-dir', dir, '--harness-bin', saved, '--expect-binary-sha256', 'a'.repeat(64)],
-    { env, probe: () => assert.fail('the probe does not start') }), /probe --harness agy needs --selection-input FILE/);
-  await assert.rejects(main(['probe', '--harness', 'codex', '--mode', 'interactive', '--version', '0.177.3', '--run-dir', dir, '--harness-bin', '/usr/bin/true', '--selection-input', saved],
-    { env, probe: () => assert.fail('the probe does not start') }), /go with --harness agy only, not codex/);
-});
-
-test('the agy run needs exactly one --settings agy=FILE: an untyped live file, none or two are refused before anything runs', async (t) => {
-  // Break caught: the agy run accepted with no agy= file, its live file inferred from an untyped one, or one of two picked.
-  const { dir, env, argv, network, live, marker } = agyRunFixture(t);
-  const versionOf = () => assert.fail('nothing reaches version detection');
-  await assert.rejects(main(argv({ settings: live }), { env, network, versionOf }), /run --harness agy needs exactly one --settings agy=FILE, the live agy hooks file \(none was declared/);
-  const other = writeJson(join(dir, 'other-agy-hooks.json'), hqAgyFile());
-  await assert.rejects(main([...argv(), '--settings', `agy=${other}`], { env, network, versionOf }), /needs exactly one --settings agy=FILE.*\(2 were declared/);
-  const unreadable = writeJson(join(dir, 'disabled-agy-hooks.json'), { hq: { enabled: false } });
-  await assert.rejects(main(argv({ settings: `agy=${unreadable}` }), { env, network, versionOf }), /--settings agy=.*disabled-agy-hooks\.json is not a readable agy hooks file: agy hooks file: group hq is not enabled/);
-  assert.equal(existsSync(marker), false, 'the binary never ran');
-  assert.equal(existsSync(storePath('agy', env)), false, 'no attempt was reserved');
-});
-
-test('a launcher binary is refused for agy, from --harness-bin, $AGY_BIN or PATH, and never runs', async (t) => {
-  const { dir, env, argv, network } = agyRunFixture(t), marker = join(dir, 'launcher.marker'), bin = launcher(dir, marker);
-  const versionOf = () => assert.fail('nothing reaches version detection');
-  await assert.rejects(main(argv({ 'harness-bin': join(bin, 'agy') }), { env, network, versionOf }), /refusing to run agy: .*is not an ELF executable/);
-  await assert.rejects(main(argv({ 'harness-bin': undefined }), { env: { ...env, PATH: `${bin}:/usr/bin:/bin` }, network, versionOf }), /refusing to run agy: no agy binary at .*\.local\/share\/agy\/agy/);
-  await assert.rejects(main(argv({ 'harness-bin': undefined }), { env: { ...env, AGY_BIN: join(bin, 'agy') }, network, versionOf }), /is not an ELF executable/);
-  assert.equal(existsSync(marker), false, 'the launcher never ran');
-});
-
-test('a starting sha256 other than --expect-binary-sha256 is refused before anything runs the binary, reserving no attempt', async (t) => {
-  // Break caught (Review Focus 11): an unauthorized binary executed, or an attempt used up, before the identity check.
-  const { env, argv, network, marker } = agyRunFixture(t);
-  await assert.rejects(main(argv({ 'expect-binary-sha256': 'e'.repeat(64) }), { env, network, versionOf: fakeVersion }),
-    new RegExp(`has sha256 [0-9a-f]{64}, not the granted --expect-binary-sha256 ${'e'.repeat(64)}; nothing was run and no attempt was reserved`));
-  assert.equal(existsSync(marker), false, 'the binary never ran');
-  assert.equal(existsSync(storePath('agy', env)), false, 'the attempt store is unchanged');
-  assert.equal(existsSync(join(env.RELAY_STATE_DIR, 'contract-runs')), false, 'no run directory');
-});
-
-test('run hands the probe --selection-input and --expect-binary-sha256 beside the live --settings; the saved copy never enters the wiring scan', async (t) => {
-  // Break caught (Review Focus 5): the saved selection copy reaching the probe as wiring, or changing the live wiring verdict.
-  const { dir, env, argv, network, binary, live, saved } = agyRunFixture(t);
-  let captured = null;
-  const attempt = async (host, run) => {
-    captured = { host, run, argv: host.command({ harness: run.harness, mode: run.mode, version: run.version, binary: run.binary, runDir: join(dir, 'run') }) };
-    return { launched: true, attempt: 'fixture', outcome: 'failed-to-run', reason: 'fixture' };
-  };
-  assert.equal(await main(argv(), { env, network, versionOf: fakeVersion, attempt }), 1);
-  assert.deepEqual([captured.run.harness, captured.run.version, captured.run.binary], ['agy', AGY_VERSION, realpathSync(binary)]);
-  const after = (flag) => captured.argv[captured.argv.indexOf(flag) + 1];
-  assert.deepEqual([after('--settings'), after('--selection-input'), after('--expect-binary-sha256'), after('--harness-bin')], [`agy=${live}`, saved, sha(binary), realpathSync(binary)]);
-  let options = null;
-  const probeArgv = captured.argv.slice(captured.argv.indexOf('probe'));
-  assert.equal(await main(probeArgv, { env, probe: async (given) => { options = given; return 0; } }), 0);
-  assert.deepEqual([options.harness, options.settings, options.selectionInput, options.expectSha256, options.manifestSets], ['agy', live, saved, sha(binary), [TEMPLATES]]);
-  const untypedProbe = probeArgv.map((word) => (word === `agy=${live}` ? live : word));
-  await assert.rejects(main(untypedProbe, { env, probe: () => assert.fail('the probe does not start') }), /probe --harness agy takes its --settings as agy=FILE/);
-
-  const files = captured.host.settingsFiles({ cutovers: [] }, 'agy');
-  assert.deepEqual(files, [live], 'only the live file is a wiring path');
-  assert.deepEqual(captured.host.settingsFiles({ cutovers: [{ target: '/h/claude.json' }] }, 'claude-code'), ['/h/claude.json'],
-    'an agy= file is never a Claude Code or Codex wiring path, and an agy alarm reads no cutover target');
-  const verdict = () => JSON.stringify(wiringOf('agy', 'Stop', files, captured.host.readSettings));
-  const before = verdict();
-  writeJson(saved, unwiredStop());
-  assert.equal(verdict(), before, 'a changed saved copy leaves the wiring verdict');
-  rmSync(saved);
-  assert.equal(verdict(), before, 'a removed saved copy leaves the wiring verdict');
-});
-
-test('run resolves the relative paths it is given before the probe starts in its own run directory', async (t) => {
-  // Break caught: the runbook's relative --manifest-set looked up inside the run directory, which used up a granted live attempt.
-  const { dir, env, argv, network, binary, live, saved } = agyRunFixture(t);
-  const here = (file) => relative(process.cwd(), file), workload = writeJson(join(dir, 'workload.json'), {});
-  let words = [];
-  const attempt = async (host, run) => {
-    words = host.command({ ...run, runDir: join(dir, 'run') });
-    return { launched: true, attempt: 'fixture', outcome: 'failed-to-run', reason: 'fixture' };
-  };
-  const given = argv({ 'selection-input': here(saved), settings: `agy=${here(live)}`, 'manifest-set': here(TEMPLATES), 'harness-bin': here(binary), workload: here(workload) });
-  await main([...given, '--manifest-set', `${here(TEMPLATES)}=${here(saved)}`], { env, network, versionOf: fakeVersion, attempt });
-  const after = (flag) => words.flatMap((word, index) => (word === flag ? [words[index + 1]] : []));
-  assert.deepEqual([after('--selection-input'), after('--settings'), after('--manifest-set'), after('--workload')],
-    [[saved], [`agy=${live}`], [TEMPLATES, `${TEMPLATES}=${saved}`], [workload]]);
-  assert.deepEqual(after('--harness-bin'), [realpathSync(binary)]);
-});
-
-test('an agy drift alarm names the live file, is listed by alarms, and recovered clears it once the live file no longer wires the route, never running PATH\'s agy', async (t) => {
-  // Break caught: recovered resolving agy's installed version through PATH (hq's launcher), or a saved copy deciding recovery.
-  const dir = scratch(t), live = writeJson(join(dir, 'live-agy-hooks.json'), hqAgyFile()), saved = writeJson(join(dir, 'saved-agy-hooks.json'), hqAgyFile());
-  const blockFile = writeJson(join(dir, 'block.json'), agyBlock({ stopGuard: 'failed' }));
-  const fixture = fixtureHost({ root: dir, behaviour: { args: ['block', blockFile] }, agySettings: [live] });
-  const result = await runAttempt(fixture.host, { harness: 'agy', version: AGY_VERSION, mode: 'interactive', binary: '/usr/bin/true', by: 'manual: fixture', preflight: { ok: true } });
-  assert.equal(result.outcome, 'completed');
-  const drift = fixture.notices.filter((alarm) => alarm.kind === 'drift');
-  assert.deepEqual(drift.map((alarm) => `${alarm.harness} ${alarm.event} ${alarm.role} ${alarm.check}`).sort(), ['agy Stop guard liveDelivery', 'agy Stop guard nativeReply']);
-  const alarm = drift.find((entry) => entry.check === 'liveDelivery');
-  assert.deepEqual(alarm.files, [live]);
-  assert.ok(alarm.text.includes(`${live} wires Stop: no cutover is recorded for it; edit the relay hook command ending in Stop out of the Stop list of its agy hooks group by hand`), alarm.text);
-  assert.ok(alarm.text.includes(`contract.mjs recovered --alarm ${alarm.id} --settings agy=FILE...`), alarm.text);
-
-  const marker = join(dir, 'launcher.marker'), bin = launcher(dir, marker);
-  const env = { PATH: bin, HOME: dir, RELAY_STATE_DIR: join(dir, 'state'), LANG: 'C.UTF-8', GEMINI_API_KEY: 'fake-test-key' };
-  const cli = (...args) => spawnSync(process.execPath, [CONTRACT, ...args], { encoding: 'utf8', env, timeout: 30000 });
-  const listed = cli('alarms');
-  assert.equal(listed.status, 0, listed.stderr);
-  assert.ok(listed.stdout.includes(alarm.id), 'alarms lists the agy alarm');
-  const held = cli('recovered', '--alarm', alarm.id, '--settings', `agy=${live}`);
-  assert.equal(held.status, 1, held.stderr);
-  assert.match(held.stdout, /refused: .*live-agy-hooks\.json still wires Stop; the installed agy version is unknown has no liveDelivery observation/);
-  writeJson(saved, unwiredStop());
-  rmSync(saved);
-  assert.equal(cli('recovered', '--alarm', alarm.id, '--settings', `agy=${live}`).status, 1, 'changing or removing the saved copy recovers nothing');
-  writeJson(live, unwiredStop());
-  const cleared = cli('recovered', '--alarm', alarm.id, '--settings', `agy=${live}`);
-  assert.equal(cleared.status, 0, cleared.stdout + cleared.stderr);
-  assert.match(cleared.stdout, /cleared: .*no relay hook for Stop remains/);
-  assert.equal((await readStore(storePath('agy', fixture.env), 'agy')).alarms.find((entry) => entry.id === alarm.id).cleared.reason, 'no relay hook for Stop remains in ' + live);
-  assert.equal(existsSync(marker), false, 'the launcher on PATH never ran');
-});
-
-/** One agy drift alarm on Stop, raised by a fixture attempt whose host declares `agySettings` and untyped `settings`. */
-async function agyStopAlarm(dir, { agySettings, settings = [] }) {
-  const blockFile = writeJson(join(dir, 'block.json'), agyBlock({ stopGuard: 'failed' }));
-  const fixture = fixtureHost({ root: dir, behaviour: { args: ['block', blockFile] }, settings, agySettings });
-  const result = await runAttempt(fixture.host, { harness: 'agy', version: AGY_VERSION, mode: 'interactive', binary: '/usr/bin/true', by: 'manual: fixture', preflight: { ok: true } });
-  assert.equal(result.outcome, 'completed');
-  const alarm = fixture.notices.find((entry) => entry.kind === 'drift' && entry.check === 'liveDelivery');
-  const env = { PATH: '/usr/bin:/bin', HOME: dir, RELAY_STATE_DIR: join(dir, 'state'), LANG: 'C.UTF-8', GEMINI_API_KEY: 'fake-test-key' };
-  const recovered = (...items) => spawnSync(process.execPath, [CONTRACT, 'recovered', '--alarm', alarm.id, ...items.flatMap((item) => ['--settings', item])],
-    { encoding: 'utf8', env, timeout: 30000 });
-  return { alarm, recovered };
-}
-
-test('an untyped file is never read as agy: hooks-less files, an enabled-carrying Claude Code value or hq\'s own agy file declared untyped hold no agy alarm', async (t) => {
-  // Break caught (reviews M2, N2): an untyped file read as agy, so an empty Codex hooks file, a Claude Code settings file
-  // without hooks or one with `sandbox.enabled` reads `wired: null` (or a stray agy file wires) and the agy alarm never clears.
-  const dir = scratch(t), live = writeJson(join(dir, 'live-agy-hooks.json'), hqAgyFile());
-  const empty = writeJson(join(dir, 'codex-hooks.json'), {});
-  const claudeFile = writeJson(join(dir, 'claude-settings.json'), { permissions: { allow: [] }, model: 'x' });
-  const sandbox = writeJson(join(dir, 'claude-sandbox.json'), { sandbox: { enabled: true }, permissions: {} });
-  const stray = writeJson(join(dir, 'stray-agy-hooks.json'), hqAgyFile());
-  const untyped = [empty, claudeFile, sandbox, stray];
-  const { alarm, recovered } = await agyStopAlarm(dir, { agySettings: [live], settings: untyped });
-  assert.deepEqual(alarm.files, [live], 'only the agy= file is named');
-  const held = recovered(`agy=${live}`, ...untyped);
-  assert.equal(held.status, 1, held.stderr);
-  assert.match(held.stdout, /refused: .*live-agy-hooks\.json still wires Stop; /);
-  assert.doesNotMatch(held.stdout, /cannot be read|stray-agy-hooks|claude-sandbox|codex-hooks|claude-settings/);
-  writeJson(live, unwiredStop());
-  const cleared = recovered(`agy=${live}`, ...untyped);
-  assert.equal(cleared.status, 0, cleared.stdout + cleared.stderr);
-  assert.match(cleared.stdout, new RegExp(`cleared: .*no relay hook for Stop remains in ${live}$`, 'm'));
-});
-
-test('an agy= file agyGroup refuses is wired: null and holds the agy alarm (a group without enabled, disabled, two groups, not JSON); recovered clears once it reads unwired', async (t) => {
-  // Break caught (review N1): an agy= file agyGroup refuses read as wiring nothing, so recovered clears an agy alarm
-  // while a relay line may remain.
-  const dir = scratch(t), live = writeJson(join(dir, 'live-agy-hooks.json'), hqAgyFile());
-  const group = hqAgyFile().hq, noEnabled = { ...group };
-  delete noEnabled.enabled;
-  const refused = {
-    'group g is not enabled': { g: noEnabled },
-    'group hq is not enabled': { hq: { ...group, enabled: false } },
-    'expected exactly one group, found 2': { a: { enabled: true }, b: group },
-    // A Claude Code settings file declared agy= is read as agy too, strictly: its `hooks` key is no enabled group.
-    'group hooks is not enabled': { hooks: { Stop: [{ hooks: [{ type: 'command', command: relayHook('Stop') }] }] } },
-  };
-  for (const [error, value] of Object.entries(refused)) {
-    const entry = wiringOf('agy', 'Stop', [writeJson(join(dir, 'probe.json'), value)])[0];
-    assert.equal(entry.wired, null, error);
-    assert.match(entry.error, new RegExp(error), error);
-  }
-  writeFileSync(join(dir, 'probe.json'), 'not json');
-  assert.equal(wiringOf('agy', 'Stop', [join(dir, 'probe.json')])[0].wired, null, 'not JSON');
-
-  const { alarm, recovered } = await agyStopAlarm(dir, { agySettings: [live] });
-  assert.deepEqual(alarm.files, [live]);
-  for (const [error, value] of Object.entries(refused)) {
-    writeJson(live, value);
-    const held = recovered(`agy=${live}`);
-    assert.equal(held.status, 1, held.stderr);
-    assert.match(held.stdout, new RegExp(`refused: .*live-agy-hooks\\.json cannot be read \\(agy hooks file: ${error}\\)`), error);
-  }
-  writeFileSync(live, '{ not json');
-  assert.equal(recovered(`agy=${live}`).status, 1, 'a malformed agy= file holds the alarm');
-  writeJson(live, unwiredStop());
-  const cleared = recovered(`agy=${live}`);
-  assert.equal(cleared.status, 0, cleared.stdout + cleared.stderr);
-  assert.match(cleared.stdout, /cleared: .*no relay hook for Stop remains/);
-});
-
-/**
- * probeRun's agy seams: a selection run that runs the fake binary and records its identity (then `after`), and live
- * probes that run it and record `record(name, binary)` in probe.json.
- */
-function agyProbeSeams({ selectionVersion = AGY_VERSION, after = () => {}, record = (probe, binary) => identityOf(binary) } = {}) {
-  const calls = { selection: [], probes: [] };
-  return {
-    calls,
-    selectionRun: async (options) => {
-      calls.selection.push(options);
-      runFake(options.harnessBin, ['selection']);
-      prepareSelection({ settings: options.settings, output: options.output, side: options.side, harness: 'agy', planHooks, relayBin: join(root, 'bin/relay.js') });
-      driveAgyRun(options.output, { binary: identityOf(options.harnessBin, selectionVersion) });
-      after();
-      return { runDir: options.output };
-    },
-    liveProbe: async ({ probe, output, harnessBin }) => {
-      calls.probes.push(probe);
-      mkdirSync(output, { recursive: true });
-      runFake(harnessBin, [probe]);
-      writeJson(join(output, 'probe.json'), { harness: 'agy', probe, binary: record(probe, harnessBin) });
-      return agyProbes()[probe];
-    },
-  };
-}
-
-/** probeRun's options for an agy run over the fake binary. */
-function agyProbeOptions(t, overrides = {}) {
-  const fixture = agyRunFixture(t), runDir = join(fixture.dir, 'run');
-  mkdirSync(runDir);
-  return { fixture, options: { harness: 'agy', mode: 'interactive', version: AGY_VERSION, runDir, binary: fixture.binary, settings: fixture.live, selectionInput: fixture.saved,
-    expectSha256: sha(fixture.binary), manifestSets: [TEMPLATES], workload: WORKLOAD, checkout: root, network: fixture.network, now: () => new Date('2026-12-21T10:05:00Z'),
-    versionOf: fakeVersion, identityOf: () => ({ commit: 'c'.repeat(40), dirty: false }), ...overrides } };
-}
-
-test('an agy probe plans selection over --selection-input with agy\'s own bindings and writes a block parseQualification accepts', async (t) => {
-  const { fixture, options } = agyProbeOptions(t);
-  const seams = agyProbeSeams();
-  const block = await probeRun({ ...options, selectionRun: seams.selectionRun, liveProbe: seams.liveProbe });
-  assert.deepEqual(seams.calls.selection.map((call) => [call.settings, call.harnessBin, call.program]), [[fixture.saved, fixture.binary, null]], 'one selection run, over the saved copy');
-  assert.deepEqual(seams.calls.probes, ['delivery', 'stop-retry', 'outer-timeout', 'outer-kill']);
-  assert.deepEqual(block.routes.map(({ event, role }) => `${event}/${role}`), ['SessionStart/notice', 'SessionStart/observer', 'Stop/guard', 'Stop/observer']);
-  for (const route of block.routes) {
-    assert.equal(route.selection.status, 'passed', `${route.event}/${route.role}: ${route.selection.evidence.join('; ')}`);
-    assert.equal(route.decode.status, 'passed', `${route.event}/${route.role}: the selection run's payloads against agy-route-templates.json`);
-    assert.deepEqual(route.cases, ['all']);
-    assert.equal(route.retryFlag.status, 'not-applicable');
-  }
-  parseQualification(JSON.stringify({ schema: 2, harness: 'agy', build: [], contract: [block] }));
-  assert.deepEqual(runs(fixture.marker).map((args) => args[0]), ['--version', 'selection', 'delivery', 'stop-retry', 'outer-timeout', 'outer-kill', '--version']);
-});
-
-/** Runs probeMain and returns what it left: its exit code, failure.json and whether block.json exists. */
-async function probeOutcome(options) {
-  const code = await probeMain(options);
-  const failure = join(options.runDir, 'failure.json');
-  return { code, failure: existsSync(failure) ? JSON.parse(readFileSync(failure, 'utf8')) : null, block: existsSync(join(options.runDir, 'block.json')) };
-}
-
-test('an agy probe refuses a binary whose sha256 is not the granted one before its first --version', async (t) => {
-  const { fixture, options } = agyProbeOptions(t, { expectSha256: 'f'.repeat(64) });
-  const seams = agyProbeSeams();
-  const outcome = await probeOutcome({ ...options, ...seams });
-  assert.equal(outcome.code, 1);
-  assert.equal(outcome.block, false);
-  assert.match(outcome.failure.cause, new RegExp(`binary identity mismatch before the first --version: pinned .* sha256 ${'f'.repeat(64)} .*; found .* sha256 ${sha(fixture.binary)}`));
-  assert.equal(existsSync(fixture.marker), false, 'the binary never ran');
-});
-
-test('a binary replaced by another of the same version between selection and a live probe is refused before the replacement runs', async (t) => {
-  // Break caught (Review Focus 7 and 11): the live probe launching a replaced binary, its evidence entering the block.
-  const { fixture, options } = agyProbeOptions(t);
-  const replacement = join(fixture.dir, 'replacement.marker'), pinned = sha(fixture.binary);
-  const seams = agyProbeSeams({ after: () => fakeBinary(fixture.binary, { marker: replacement, version: AGY_VERSION }) });
-  const outcome = await probeOutcome({ ...options, ...seams });
-  assert.equal(existsSync(replacement), false, 'the replacement never ran');
-  assert.deepEqual(seams.calls.probes, [], 'no live probe launched');
-  assert.equal(outcome.code, 1);
-  assert.equal(outcome.block, false, 'no block');
-  assert.match(outcome.failure.cause, /binary identity mismatch before the delivery probe's launch/);
-  assert.equal(outcome.failure.pinned.sha256, pinned);
-  assert.equal(outcome.failure.found.sha256, sha(fixture.binary));
-  assert.notEqual(outcome.failure.found.sha256, pinned);
-  assert.equal(outcome.failure.established, false);
-});
-
-test('a run that recorded an inner version other than the pin is refused, and an IdentityMismatch never becomes an unknown cell', async (t) => {
-  // Break caught: the per-probe catch swallowing the mismatch into an unknown cell, so the rest of the block is written.
-  const innerAt = (name) => (probe, binary) => ({ ...identityOf(binary), ...(probe === name ? { version: '1.6.2' } : {}) });
-  for (const [label, seamOptions, when, launched] of [
-    ['selection', { selectionVersion: '1.6.2' }, /after the selection run: .*found .* version 1\.6\.2/, []],
-    ['delivery', { record: innerAt('delivery') }, /after the delivery probe: .*found .* version 1\.6\.2/, ['delivery']],
-    ['outer-kill', { record: innerAt('outer-kill') }, /after the outer-kill probe/, ['delivery', 'stop-retry', 'outer-timeout', 'outer-kill']],
+  // Duplicate or unsupported host SessionStart relay shapes are refused explicitly instead of appending a second writer.
+  for (const [label, sessionStart, pattern] of [
+    ['two groups', [...hostSettingsFor('startup|resume|clear').hooks.SessionStart, { matcher: 'startup|resume', hooks: [{ type: 'command', timeout: 600, command: relayHook('SessionStart') }] }], /duplicate relay writers/],
+    ['two hooks in one group', [{ matcher: 'startup|resume|clear', hooks: [{ type: 'command', timeout: 600, command: relayHook('SessionStart') }, { type: 'command', timeout: 600, command: relayHook('SessionStart') }] }], /duplicate relay writers/],
+    ['shared group with native', [{ matcher: 'startup|resume|clear', hooks: [{ type: 'command', timeout: 5, command: 'tasks notices --pretty' }, { type: 'command', timeout: 600, command: relayHook('SessionStart') }] }], /shares its group/],
+    ['widened onto compact', [{ matcher: 'startup|resume|clear|compact', hooks: [{ type: 'command', timeout: 600, command: relayHook('SessionStart') }] }], /unsupported/],
+    ['wildcard matcher', [{ matcher: '*', hooks: [{ type: 'command', timeout: 600, command: relayHook('SessionStart') }] }], /unsupported/],
+    ['reordered pre-cutover', [{ matcher: 'resume|startup', hooks: [{ type: 'command', timeout: 600, command: relayHook('SessionStart') }] }], /unsupported/],
   ]) {
-    const { options } = agyProbeOptions(t);
-    const seams = agyProbeSeams(seamOptions);
-    const outcome = await probeOutcome({ ...options, ...seams });
-    assert.equal(outcome.block, false, `${label}: no block`);
-    assert.match(outcome.failure?.cause ?? '', when, label);
-    assert.equal(outcome.failure.found.version, '1.6.2', label);
-    assert.deepEqual(seams.calls.probes, launched, `${label}: nothing launched after the mismatch`);
-  }
-  assert.ok(new IdentityMismatch('x', { path: '/a', sha256: 'a', version: '1' }, null) instanceof Error);
-});
-
-/**
- * The binary identity probes/agy.mjs prepare records (as the agy selection run and every live agy probe call it) for
- * a fake binary run through marker-binary.mjs. The Gemini stand-in it starts is stopped before this returns.
- */
-async function preparedIdentity(binary, dir) {
-  const run = mkdtempSync(join(dir, 'prepare-'));
-  const dirs = Object.fromEntries(['requests', 'work', 'state'].map((name) => [name, join(run, name)]));
-  for (const path of Object.values(dirs)) mkdirSync(path, { recursive: true });
-  const owner = ownedProcesses({ timeoutMs: 30000 });
-  try {
-    const session = await agy.prepare({ root: run, dirs, harnessBin: binary, hostEnv: { HOME: join(dir, 'host-home') }, harnessExec: (path) => [process.execPath, MARKER_BINARY, path],
-      settings: '{}\n', owner, definition: { script: () => () => ({ text: 'unused' }) }, timeline: join(run, 'timeline.jsonl') });
-    await session.stop();
-    return session.record.binary;
-  } finally {
-    owner.close();
-  }
-}
-
-test('an agy --version with a pre-release suffix pins the version agy\'s prepare records, so the run writes its block rather than an IdentityMismatch', async (t) => {
-  // Break caught (review M1): the contract pin (host.mjs readVersion) and agy's prepare reading --version with different
-  // parsers, so a suffixed version reserves an attempt, launches the binary and then refuses as IdentityMismatch.
-  const suffixed = '1.6.1-rc.1';
-  const { fixture, options } = agyProbeOptions(t);
-  fakeBinary(fixture.binary, { marker: fixture.marker, version: suffixed });
-  const script = join(fixture.dir, 'agy-suffixed');
-  writeFileSync(script, `#!/bin/sh\necho "agy ${suffixed}"\n`, { mode: 0o755 });
-  const pinned = readVersion(script, '/usr/bin:/bin');
-  assert.deepEqual(pinned, { version: '1.6.1' }, 'the contract run pins the dotted version');
-  const recorded = await preparedIdentity(fixture.binary, fixture.dir);
-  const seams = agyProbeSeams({ selectionVersion: recorded.version, record: () => recorded });
-  const outcome = await probeOutcome({ ...options, version: pinned.version, expectSha256: sha(fixture.binary), ...seams });
-  assert.equal(outcome.failure?.cause, undefined, 'no failure');
-  assert.equal(outcome.code, 0);
-  assert.equal(outcome.block, true);
-  assert.deepEqual(recorded, identityOf(fixture.binary, pinned.version), 'prepare records the pinned version');
-});
-
-test('readVersion and agy\'s prepare read the same version from the same --version output', async (t) => {
-  // Break caught (review M1): either side keeping a parser of its own.
-  const dir = scratch(t), marker = join(dir, 'agy.marker');
-  for (const [printed, version] of [['1.6.1-rc.1', '1.6.1'], ['1.6.1+build.7', '1.6.1'], ['1.7', '1.7'], ['1.6.2', '1.6.2']]) {
-    const binary = fakeBinary(join(dir, `agy-${printed}`), { marker, version: printed }), script = join(dir, `agy-${printed}.sh`);
-    writeFileSync(script, `#!/bin/sh\necho "agy ${printed}"\n`, { mode: 0o755 });
-    assert.deepEqual(readVersion(script, '/usr/bin:/bin'), { version }, `readVersion of agy ${printed}`);
-    assert.equal((await preparedIdentity(binary, dir)).version, version, `prepare of agy ${printed}`);
+    const badDir = join(scratch(t), `bad-${label.replace(/\s+/g, '-')}`), badSettings = join(badDir, 'settings.json');
+    mkdirSync(badDir, { recursive: true });
+    writeFileSync(badSettings, JSON.stringify({ hooks: { SessionStart: sessionStart, Stop: hostSettingsFor('startup|resume').hooks.Stop } }, null, 2));
+    await assert.rejects(harnessSelection({ harness: 'claude-code', runDir: join(badDir, 'run'), mode: 'interactive', version: '2.1.355',
+      binary: '/usr/bin/claude', label, bindings, settings: badSettings, manifestSets: [manifestFile], workload, checkout: root }), pattern, label);
   }
 });

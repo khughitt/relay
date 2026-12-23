@@ -11,7 +11,7 @@ import { openInbox } from '../../../src/serve/inbox.js';
 import { serveSocket } from '../../../src/serve/socket.js';
 import { servePaths } from '../../../src/serve/socket-path.js';
 import { connectSocket } from '../../../src/serve/client.js';
-import { holdVerifier } from '../../../src/serve/quiet-host/verifier.js';
+import { holdVerifier } from '../../../src/serve/hold-verifier.js';
 
 const { hqRevision, cases } = JSON.parse(await readFile(new URL('../../fixtures/quiet-host/cases.json', import.meta.url)));
 const executableSource = new URL('../../fixtures/quiet-host/verifier.mjs', import.meta.url);

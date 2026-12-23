@@ -13,10 +13,11 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { QUALIFICATION_ROLES } from '../../../src/install/qualification.js';
 import { compareLive, decodedOf } from '../decode.mjs';
-import { bindingsOf } from '../hook-settings.mjs';
+import { bindingsOf, isRouteBinding, matcherLiterals } from '../hook-settings.mjs';
 import { checkoutIdentity, interfaces, runProbe } from '../probes/cli.mjs';
 import { buildTimedInput } from '../run.mjs';
-import { agyConversations, judgeAgySelection, judgeRoute, recordedBinary, runSelection } from '../selection.mjs';
+import { judgeRoute, runSelection } from '../selection.mjs';
+import { agyConversations, judgeAgySelection, recordedBinary } from '../selection-agy.mjs';
 import { contractBlock, decodeFinding, selectionFinding } from './cells.mjs';
 import { HARNESS_ERROR, readVersion, sha256Of } from './host.mjs';
 
@@ -102,11 +103,36 @@ function askUnknown(runDir) {
 }
 
 /**
+ * Preserve a single host `startup|resume|clear` SessionStart matcher when planning Claude Code bindings over the
+ * host hook table, so the contract watch replaces that group in place (one relay writer) instead of appending a
+ * second `startup|resume` group. Pre-cutover `startup|resume` hosts stay on `startup|resume`, and widening onto
+ * `compact` or duplicate relay writers is never silently adopted.
+ * @param {string} harness @param {Record<string, any>} hostHooks @param {{event: string, matcher?: string, outerMs?: number}[]} bindings
+ */
+function effectiveBindings(harness, hostHooks, bindings) {
+  if (harness !== 'claude-code' || !Array.isArray(hostHooks?.SessionStart)) return bindings;
+  const matches = hostHooks.SessionStart.flatMap((/** @type {any} */ group) => Array.isArray(group?.hooks)
+    ? group.hooks.filter((/** @type {any} */ hook) => typeof hook?.command === 'string' && isRouteBinding(hook, 'SessionStart', 'claude-code')).map(() => group)
+    : []);
+  if (matches.length === 0) return bindings;
+  if (matches.length > 1) throw new ProbeFailure('host SessionStart settings already have duplicate relay writers', true);
+  const [group] = matches;
+  if (group.hooks.length !== 1) throw new ProbeFailure('host SessionStart relay hook shares its group with another hook', true);
+  const defaultMatcher = bindings.find((binding) => binding.event === 'SessionStart')?.matcher;
+  if (group.matcher === defaultMatcher) return bindings;
+  const literals = matcherLiterals(group.matcher);
+  if (literals !== null && [...new Set(literals)].sort().join('|') === 'clear|resume|startup') {
+    return bindings.map((binding) => binding.event === 'SessionStart' ? { ...binding, matcher: group.matcher } : binding);
+  }
+  throw new ProbeFailure(`host SessionStart relay matcher ${JSON.stringify(group.matcher ?? null)} is unsupported (expected ${defaultMatcher} or startup|resume|clear)`, true);
+}
+
+/**
  * The selection file a harness's selection run starts from. Claude Code and Codex: the installer's own bindings
  * planned over the host's hook table, as `relay install` would write them. agy: the saved copy of hq's agy hooks
  * file itself (`settings`, from --selection-input), whose relay lines the agy selection run replaces with the
  * planned ones; relay does not install agy settings.
- * @param {{harness: string, runDir: string, settings: string|null, checkout: string, bindings: {event: string}[]}} options
+ * @param {{harness: string, runDir: string, settings: string|null, checkout: string, bindings: {event: string, matcher?: string, outerMs?: number}[]}} options
  */
 async function selectionFile({ harness, runDir, settings, checkout, bindings }) {
   if (harness === 'agy') {
@@ -117,9 +143,10 @@ async function selectionFile({ harness, runDir, settings, checkout, bindings }) 
   const installer = join(runDir, 'installer');
   mkdirSync(installer, { recursive: true, mode: 0o700 });
   const host = settings !== null && existsSync(settings) ? { hooks: JSON.parse(readFileSync(settings, 'utf8')).hooks ?? {} } : { hooks: {} };
+  const plannedBindings = effectiveBindings(harness, host.hooks, bindings);
   const settingsFile = join(installer, harness === 'codex' ? 'hooks.json' : 'settings.json');
   writeFileSync(settingsFile, planHooks({ text: JSON.stringify(host, null, 2), harness, relayBin: join(checkout, 'bin/relay.js'),
-    subscribersPath: join(installer, 'subscribers.json'), nodeBin: process.execPath, bindings }), { mode: 0o600 });
+    subscribersPath: join(installer, 'subscribers.json'), nodeBin: process.execPath, bindings: plannedBindings }), { mode: 0o600 });
   return settingsFile;
 }
 
@@ -156,6 +183,7 @@ export async function harnessSelection({ harness, runDir, mode, version, binary,
   const runFor = (/** @type {string} */ event) => runs[harness === 'agy' ? 'conversations' : harness === 'claude-code' && event === 'SessionStart' ? 'default' : 'routes'];
   const excused = (/** @type {string} */ event) => {
     const out = runFor(event);
+    if (harness === 'claude-code' && event === 'SessionStart' && mode === 'print') return ['clear'];
     return harness === 'claude-code' && event === 'PreToolUse' && mode === 'print' && typeof out === 'string' && askUnknown(out) ? ['AskUserQuestion'] : [];
   };
   /** @type {Map<string, any>} */

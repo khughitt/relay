@@ -14,7 +14,7 @@
 import { readFileSync } from 'node:fs';
 import { isEntry } from './entry.mjs';
 import { statistics } from './statistics.mjs';
-import { validateManifest, checkRetainedWork, presentsInDispatch } from './baseline.mjs';
+import { validateManifest, checkRetainedWork, eventRelayed, presentsInDispatch } from './baseline.mjs';
 import { ADDRESSED_WORK_SHA256, FIXTURE_WORK_SHA256 } from './fixture-programs.mjs';
 
 /** @param {string} runtime */
@@ -60,6 +60,10 @@ export function judge(samples, workload) {
   if (additions.size !== 1) failures.push('the candidate-only addition metadata differs across results');
   const notices = new Set(samples.map((r) => JSON.stringify([r.manifest?.candidateNotices ?? null, r.notices ?? null])));
   if (notices.size !== 1) failures.push('the candidate notice metadata differs across results');
+  const observers = new Set(samples.map((r) => JSON.stringify([r.manifest?.candidateObservers ?? null, r.observers ?? null])));
+  if (observers.size !== 1) failures.push('the candidate observer metadata differs across results');
+  const addedBranches = new Set(samples.map((r) => JSON.stringify([r.manifest?.candidateBranches ?? null, r.candidateBranches ?? null])));
+  if (addedBranches.size !== 1) failures.push('the candidate native branch metadata differs across results');
   const schedule = q.schedules[route.harness];
   if (!schedule) failures.push(`${route.harness} has no verified scheduling evidence; its routes stay unmeasured`);
   for (const r of samples) {
@@ -71,9 +75,13 @@ export function judge(samples, workload) {
     if (manifest.host !== r.host) failures.push(`${where}: the baseline manifest is for ${manifest.host}; each host freezes its own deployment`);
     const ancestor = r.harnessAncestor;
     if (!Number.isInteger(ancestor?.pid) || ancestor.resolved !== ancestor.pid) failures.push(`${where}: the harness ancestor check is ${ancestor ? `failed (hooks resolved session ${ancestor.resolved ?? 'none'}, not the route process ${ancestor.pid})` : 'missing'}`);
-    const relayed = Array.isArray(manifest.inventory?.relayedEvents) ? manifest.inventory.relayedEvents.includes(route.event) : null;
+    let relayed = null;
+    try { relayed = Array.isArray(manifest.inventory?.relayedEvents) ? eventRelayed(manifest.inventory, route.event, manifest.case) : null; }
+    catch (error) { failures.push(`${where}: ${/** @type {Error} */ (error).message}`); continue; }
     if (relayed === null) failures.push(`${where}: the manifest records no deployment inventory`);
-    else if (relayed !== (manifest.baselineKind === 'deployed-relay-plus-native')) failures.push(`${where}: the deployment ${relayed ? 'relays' : 'does not relay'} ${route.event} but the baseline is ${manifest.baselineKind}`);
+    else if (relayed !== (manifest.baselineKind === 'deployed-relay-plus-native')) {
+      failures.push(`${where}: the deployment ${relayed ? 'relays' : 'does not relay'} ${route.event}${manifest.case ? ` case ${manifest.case}` : ''} but the baseline is ${manifest.baselineKind}`);
+    }
     if (manifest.baselineKind === 'deployed-relay-plus-native' && r.deployedDigest !== manifest.deployed.packageSha256) failures.push(`${where}: the deployed package run is not the frozen deployed artifact`);
     if (schedule && manifest.schedule.kind !== schedule.kind) failures.push(`${where}: the baseline is scheduled ${manifest.schedule.kind}; ${route.harness} runs matching hooks ${schedule.kind}`);
     try { checkRetainedWork(manifest, r.workLists ?? { baseline: [], candidate: [] }); } catch (error) { failures.push(`${where}: ${/** @type {Error} */ (error).message}`); }
@@ -83,7 +91,9 @@ export function judge(samples, workload) {
     }
     if (presentsInDispatch(manifest)) judgePresentation(r, where, manifest.candidateOnly, c.concurrent.batchSize, failures);
     else if (manifest.candidateOnly !== undefined) judgeAddition(r, where, manifest.candidateOnly, failures);
-    for (const notice of manifest.candidateNotices ?? []) judgeNotice(r, where, notice, failures);
+    for (const notice of manifest.candidateNotices ?? []) judgeDeclaredSubscriber(r, where, notice, 'notice', failures);
+    for (const observer of manifest.candidateObservers ?? []) judgeDeclaredSubscriber(r, where, observer, 'observer', failures);
+    for (const branch of manifest.candidateBranches ?? []) judgeCandidateBranch(r, where, branch, failures);
     judgeConditions(r, where, manifest, c, failures, incomplete, rows);
     const warm = r.conditions?.warm;
     if (warm?.baseline?.length && warm?.candidate?.length) {
@@ -219,15 +229,24 @@ function judgePresentation(r, where, addition, batchSize, failures) {
 }
 
 /**
- * A declared candidate notice's own evidence: its selected program ran the standard fixture work. Its
- * one run per timed candidate sample is in that sample's invocation count, and its cost inside the
+ * A declared candidate notice's or observer's own evidence: its selected program ran the standard fixture
+ * work. Its one run per timed candidate sample is in that sample's invocation count, and its cost inside the
  * candidate durations the unchanged gates judge.
- * @param {any} r @param {string} where @param {string} notice @param {string[]} failures
+ * @param {any} r @param {string} where @param {string} invocation @param {'notice'|'observer'} role @param {string[]} failures
  */
-function judgeNotice(r, where, notice, failures) {
-  const n = Array.isArray(r.notices) ? r.notices.find((/** @type {any} */ x) => x?.invocation === notice) : undefined;
-  if (!n || !/^[0-9a-f]{64}$/.test(n.sha256 ?? '')) { failures.push(`${where}: the candidate notice ${notice} has no selected program evidence`); return; }
-  if (n.work !== FIXTURE_WORK_SHA256 || r.fixtures?.candidate?.[notice] !== FIXTURE_WORK_SHA256) failures.push(`${where}: the candidate notice ${notice} ran work that is not the standard fixture work`);
+function judgeDeclaredSubscriber(r, where, invocation, role, failures) {
+  const selected = r[`${role}s`];
+  const evidence = Array.isArray(selected) ? selected.find((/** @type {any} */ x) => x?.invocation === invocation) : undefined;
+  if (!evidence || !/^[0-9a-f]{64}$/.test(evidence.sha256 ?? '')) { failures.push(`${where}: the candidate ${role} ${invocation} has no selected program evidence`); return; }
+  if (evidence.work !== FIXTURE_WORK_SHA256 || r.fixtures?.candidate?.[invocation] !== FIXTURE_WORK_SHA256) failures.push(`${where}: the candidate ${role} ${invocation} ran work that is not the standard fixture work`);
+}
+
+/** @param {any} r @param {string} where @param {{name: string, fixture: string}} branch @param {string[]} failures */
+function judgeCandidateBranch(r, where, branch, failures) {
+  const b = Array.isArray(r.candidateBranches) ? r.candidateBranches.find((/** @type {any} */ x) => x?.name === branch.name) : undefined;
+  if (!b || b.fixture !== branch.fixture || b.work !== FIXTURE_WORK_SHA256 || r.fixtures?.candidate?.[branch.name] !== FIXTURE_WORK_SHA256) {
+    failures.push(`${where}: the candidate native branch ${branch.name} ran work that is not the standard fixture work`);
+  }
 }
 
 /** Every branch had started before the first one finished. @param {{startedMs: number, elapsedMs: number}[]|undefined} branches */

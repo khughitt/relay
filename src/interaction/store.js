@@ -1,5 +1,5 @@
 // @ts-check
-import { holdTerminal } from './hold.js';
+import { broadcastTerminal } from './broadcast.js';
 import { isAddressedNotice, NOTICE_SLOTS, slotOpen } from './addressed-notice.js';
 import { validateMember } from '../identity/addressed.js';
 import { relayError, ensurePrivateDir, checkPrivate } from './support.js';
@@ -130,7 +130,7 @@ function makeStore(p, entries, start, io) {
   // retained questions, notices or past holds.
   /** @param {import('../types.js').StoredEntry} entry @returns {entry is (import('../types.js').HoldEntry|import('../types.js').StrongHoldEntry) & {seq:number}} */
   const blocks = (entry) => entry.kind === 'hold' && entry.purpose !== 'information'
-    && (entry.purpose === 'quiet-host' ? entry.state === 'active' : !holdTerminal(entry));
+    && (entry.purpose === 'quiet-host' ? entry.state === 'active' : !broadcastTerminal(entry));
   const blocking = new Map([...entries.values()].filter(blocks).map((entry) => [entry.id, entry]));
   // Quiet-host verdicts count every open launch; like holds, keep them indexed.
   const openLaunches = new Map([...entries.values()].filter((entry) => entry.kind === 'launch' && entry.state === 'open')

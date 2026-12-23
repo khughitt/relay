@@ -206,7 +206,7 @@ export async function main(rawArgs, { env = process.env,
       if (family === 'inbox') return await (await import('../src/cli/desk.js')).cliInbox(action, args, f, output, env);
       if (family === 'addressed') return await (await import('../src/cli/addressed/index.js')).cliAddressed(action, args, f, output, env, whoami, stdin);
       if (family === 'broadcast') return await (await import('../src/cli/broadcast.js')).cliBroadcast(action, args, f, output, env, whoami, stdin);
-      if (family === 'quiet-host') return await (await import('../src/cli/quiet-host.js')).cliQuietHost(action, args, f, output, env, whoami, stdin);
+      if (family === 'quiet-host') return await (await import('../src/cli/quiet-host.js')).cliQuietHost(action, args, f, output, env, whoami);
       if (family === 'peer') return await (await import('../src/cli/peer.js')).cliPeer(action, args, f, output, env, whoami, stdin);
     }
     if (cmdName === 'presence') return await (await import('../src/cli/desk.js')).cliPresence(rest, output, env);

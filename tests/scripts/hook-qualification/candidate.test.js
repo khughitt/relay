@@ -399,3 +399,72 @@ test('a set may time one matcher case of a route beside its other cases', onLinu
   assert.match(wrong.r.stderr, /claude-code:PreToolUse@AskUserQuestion: the payload is not of the manifest's matcher case/);
   assert.equal(existsSync(wrong.result), false);
 });
+
+test('Claude SessionStart clear pilots against native-only baseline with unchanged native work on both sides and new native, observer and notices charged to candidate', onLinux, (t) => {
+  // Break caught (relay-41a213, review-spec-8 I1): /clear keeps lore on both sides and adds native tasks notices,
+  // familiar observer (first subscriber, targeted by failure probes when replacementMap is empty) and five notices.
+  const f = prepared(t), config = join(f.root, 'fixture', 'config'), out = join(f.root, 'out');
+  const write = (file, value) => { writeFileSync(file, `${JSON.stringify(value)}\n`, { mode: 0o600 }); return createHash('sha256').update(readFileSync(file)).digest('hex'); };
+  const noticeNames = ['tasks-halt-notice', 'lore-stale-notice', 'git-index-repair', 'lore-profile-notice', 'mindful-capture-notice'];
+  const subscribers = [
+    subscriber('familiar', 'relay-fixture-observer', { role: 'observer', registry: 'snapshot', harnesses: ['claude-code'] }),
+    ...noticeNames.map((name) => subscriber(name, 'relay-fixture-notice', { role: 'notice', registry: undefined, harnesses: ['claude-code'] })),
+  ];
+  const candidateSha256 = write(join(config, 'candidate-clear.json'), template({ subscribers }));
+  write(join(config, 'candidate-empty.json'), { schema: 3, searchPath: [], subscribers: [] });
+  const setFile = join(f.root, 'clear-set.json');
+  const writeSet = (over = {}) => write(setFile, { schema: 1, host: 'h', manifests: [{
+    schema: 1, host: 'h', harness: 'claude-code', version: '2.1.355', mode: 'interactive', event: 'SessionStart', case: 'clear',
+    baselineKind: 'native-only',
+    settings: { repository: 'hq', commit: '9'.repeat(40), path: 'harnesses/claude/settings.json', blob: '8'.repeat(40) },
+    inventory: { relayedEvents: ['SessionStart'], relayedCases: { SessionStart: ['startup', 'resume'] } },
+    schedule: { kind: 'parallel', evidence: 'https://code.claude.com/docs/en/hooks#hook-handler-fields' },
+    fixture: 'fixture',
+    payload: { session_id: 'qualification-clear', transcript_path: '/t/clear.jsonl', hook_event_name: 'SessionStart', source: 'clear' },
+    candidate: { config: 'candidate-clear.json', configSha256: candidateSha256 },
+    noSubscriber: { candidate: 'candidate-empty.json' },
+    branches: [{ name: 'lore-checkout-rules', role: 'native', migrates: false, settingsEntry: 'lore', fixture: 'relay-fixture-native', argv: ['@FIXTURE@/bin/relay-fixture-native'] }],
+    candidateBranches: [{ name: 'tasks-notices', role: 'native', settingsEntry: 'tasks', fixture: 'relay-fixture-native', argv: ['@FIXTURE@/bin/relay-fixture-native'] }],
+    candidateObservers: ['candidate:familiar'],
+    candidateNotices: noticeNames.map((name) => `candidate:${name}`),
+    replacementMap: [],
+    ...over,
+  }] });
+  writeSet();
+  // Six-subscriber Claude Code SessionStart does not admit at 20 s; measure at 30 s per Plan Amendment 2
+  // with every latency bound from workload.json unchanged.
+  const workload30s = join(f.root, 'workload-30s.json');
+  const clearWorkload = structuredClone(workload);
+  clearWorkload.qualification.outerMs = 30000;
+  write(workload30s, clearWorkload);
+  const runPilot = (targetOut) => spawnSync(process.execPath, [runner, '--candidate', fileURLToPath(new URL('../../..', import.meta.url)),
+    '--baseline-manifest', setFile, '--workload', workload30s,
+    '--output', targetOut, '--pilot'], { encoding: 'utf8', env: { PATH: '/usr/bin:/bin', HOME: f.root, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
+  const r = runPilot(out);
+  const result = join(out, 'claude-code-SessionStart_clear', `${process.version}-pilot.json`);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(existsSync(result), true, r.stdout + r.stderr);
+  assert.match(r.stdout, /pilot: every condition ran once and cleaned up/, r.stdout);
+  const value = JSON.parse(readFileSync(result, 'utf8'));
+  assert.equal(value.route.outerMs, 30000);
+  for (const name of ['warm', 'cold', 'concurrent']) {
+    for (const s of value.conditions[name].baseline) assert.deepEqual([s.ok, s.invocations, s.branches.map((b) => b.name)], [true, 0, ['lore-checkout-rules']], `${name} baseline`);
+    for (const s of value.conditions[name].candidate) assert.deepEqual([s.ok, s.invocations, s.branches.map((b) => b.name)], [true, 7, ['candidate-relay', 'lore-checkout-rules', 'tasks-notices']], `${name} candidate`);
+  }
+  assert.equal(value.observers.length, 1);
+  assert.equal(value.observers[0].invocation, 'candidate:familiar');
+  assert.equal(value.observers[0].work, FIXTURE_WORK_SHA256);
+  assert.equal(value.notices.length, 5);
+  assert.deepEqual(value.candidateBranches, [{ name: 'tasks-notices', fixture: 'relay-fixture-native', work: FIXTURE_WORK_SHA256 }]);
+  assert.equal(value.fixtures.candidate['tasks-notices'], FIXTURE_WORK_SHA256);
+  assert.deepEqual(value.conditions.missing.map((s) => [s.ok, s.observed, s.fallback]), [[true, 'allow', false]]);
+  assert.deepEqual(value.conditions.timeout.map((s) => s.cleanup), ['complete']);
+  const failures = judge([value], clearWorkload).failures.join('\n');
+  assert.match(failures, /needs a Node 22 and a development runtime run/);
+  assert.doesNotMatch(failures, /inventory|relays|observer|notice|candidateBranch|fixture|replacement map/);
+
+  // A candidate branch that drops the fixture work (e.g. /bin/true) fails the pilot instead of understating candidate cost.
+  writeSet({ candidateBranches: [{ name: 'tasks-notices', role: 'native', settingsEntry: 'tasks', fixture: 'relay-fixture-native', argv: ['/bin/true'] }] });
+  const fake = runPilot(join(f.root, 'out-fake'));
+  assert.equal(fake.status, 1, fake.stdout + fake.stderr);
+});
