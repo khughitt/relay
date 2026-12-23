@@ -8131,9 +8131,222 @@
               }
             }
           ]
+        },
+        {
+          "version": "1.6.3",
+          "sessionMode": "print",
+          "platform": "linux",
+          "relayCommit": "d149b97c20eb95dec5ae0ad7a3b4eb977db1c9e0",
+          "note": "contract probe agy-1.6.3-print-20261223T135318Z (relay d149b97c20eb, agy 1.6.3 print): conversations selection program over the saved agy hooks file, decode --live over 1 manifest sets, live probes delivery, stop-retry, outer-timeout, outer-kill",
+          "routes": [
+            {
+              "event": "SessionStart",
+              "role": "notice",
+              "cases": [
+                "all"
+              ],
+              "contextLimit": 10000,
+              "selection": {
+                "status": "passed",
+                "at": "2026-12-23T13:53:55.946Z",
+                "evidence": [
+                  "contract probe agy-1.6.3-print-20261223T135318Z (relay d149b97c20eb, agy 1.6.3 print): selection.mjs judgeRoute SessionStart: SessionStart conversation A (a0d086c1-b64b-4cef-9df4-a84b4441c9d3) expected [0,1] fired {\"0\":1,\"1\":1} case all PASS | SessionStart conversation B (edf4a482-d484-456f-b07f-595465a14640) expected [0,1] fired {\"0\":1,\"1\":1} case all PASS"
+                ]
+              },
+              "decode": {
+                "status": "passed",
+                "at": "2026-12-23T13:53:55.946Z",
+                "evidence": [
+                  "contract probe agy-1.6.3-print-20261223T135318Z (relay d149b97c20eb, agy 1.6.3 print): decode.mjs --live SessionStart: cases all decoded with no field or entry shape the timed input lacks"
+                ]
+              },
+              "nativeReply": {
+                "status": "passed",
+                "at": "2026-12-23T13:53:55.946Z",
+                "evidence": [
+                  "native reply: contract probe agy-1.6.3-print-20261223T135318Z (relay d149b97c20eb, agy 1.6.3 print): delivery context SessionStart passed: 10000 characters intact in the first of 1 main model requests"
+                ]
+              },
+              "liveDelivery": {
+                "status": "passed",
+                "at": "2026-12-23T13:53:55.946Z",
+                "evidence": [
+                  "contract probe agy-1.6.3-print-20261223T135318Z (relay d149b97c20eb, agy 1.6.3 print): delivery context SessionStart passed: 10000 characters intact in the first of 1 main model requests"
+                ]
+              },
+              "retryFlag": {
+                "status": "not-applicable",
+                "at": "2026-12-23T13:53:55.946Z",
+                "evidence": []
+              },
+              "outerFailure": {
+                "status": "passed",
+                "at": "2026-12-23T13:53:55.946Z",
+                "evidence": [
+                  "contract probe agy-1.6.3-print-20261223T135318Z (relay d149b97c20eb, agy 1.6.3 print): outer-timeout SessionStart passed: longest 2613 ms (bound 5000 ms), 0 survivors, 0 reap incidents",
+                  "contract probe agy-1.6.3-print-20261223T135318Z (relay d149b97c20eb, agy 1.6.3 print): outer-timeout SessionStart: agy sent main request 1 2891 ms after the hanging subscriber started; Stop: no main request followed the unreplied hook",
+                  "contract probe agy-1.6.3-print-20261223T135318Z (relay d149b97c20eb, agy 1.6.3 print): outer-kill SessionStart passed: longest 1061 ms (bound 3000 ms), 0 survivors, 0 reap incidents",
+                  "contract probe agy-1.6.3-print-20261223T135318Z (relay d149b97c20eb, agy 1.6.3 print): outer-kill SessionStart: agy sent main request 1 1058 ms after the hanging subscriber started; Stop: no main request followed the unreplied hook"
+                ]
+              }
+            },
+            {
+              "event": "SessionStart",
+              "role": "observer",
+              "cases": [
+                "all"
+              ],
+              "contextLimit": null,
+              "selection": {
+                "status": "passed",
+                "at": "2026-12-23T13:53:55.946Z",
+                "evidence": [
+                  "contract probe agy-1.6.3-print-20261223T135318Z (relay d149b97c20eb, agy 1.6.3 print): selection.mjs judgeRoute SessionStart: SessionStart conversation A (a0d086c1-b64b-4cef-9df4-a84b4441c9d3) expected [0,1] fired {\"0\":1,\"1\":1} case all PASS | SessionStart conversation B (edf4a482-d484-456f-b07f-595465a14640) expected [0,1] fired {\"0\":1,\"1\":1} case all PASS"
+                ]
+              },
+              "decode": {
+                "status": "passed",
+                "at": "2026-12-23T13:53:55.946Z",
+                "evidence": [
+                  "contract probe agy-1.6.3-print-20261223T135318Z (relay d149b97c20eb, agy 1.6.3 print): decode.mjs --live SessionStart: cases all decoded with no field or entry shape the timed input lacks"
+                ]
+              },
+              "nativeReply": {
+                "status": "passed",
+                "at": "2026-12-23T13:53:55.946Z",
+                "evidence": [
+                  "native reply: contract probe agy-1.6.3-print-20261223T135318Z (relay d149b97c20eb, agy 1.6.3 print): delivery observers received session-start"
+                ]
+              },
+              "liveDelivery": {
+                "status": "passed",
+                "at": "2026-12-23T13:53:55.946Z",
+                "evidence": [
+                  "contract probe agy-1.6.3-print-20261223T135318Z (relay d149b97c20eb, agy 1.6.3 print): delivery observers received session-start"
+                ]
+              },
+              "retryFlag": {
+                "status": "not-applicable",
+                "at": "2026-12-23T13:53:55.946Z",
+                "evidence": []
+              },
+              "outerFailure": {
+                "status": "passed",
+                "at": "2026-12-23T13:53:55.946Z",
+                "evidence": [
+                  "contract probe agy-1.6.3-print-20261223T135318Z (relay d149b97c20eb, agy 1.6.3 print): outer-timeout SessionStart passed: longest 2613 ms (bound 5000 ms), 0 survivors, 0 reap incidents",
+                  "contract probe agy-1.6.3-print-20261223T135318Z (relay d149b97c20eb, agy 1.6.3 print): outer-timeout SessionStart: agy sent main request 1 2891 ms after the hanging subscriber started; Stop: no main request followed the unreplied hook",
+                  "contract probe agy-1.6.3-print-20261223T135318Z (relay d149b97c20eb, agy 1.6.3 print): outer-kill SessionStart passed: longest 1061 ms (bound 3000 ms), 0 survivors, 0 reap incidents",
+                  "contract probe agy-1.6.3-print-20261223T135318Z (relay d149b97c20eb, agy 1.6.3 print): outer-kill SessionStart: agy sent main request 1 1058 ms after the hanging subscriber started; Stop: no main request followed the unreplied hook"
+                ]
+              }
+            },
+            {
+              "event": "Stop",
+              "role": "guard",
+              "cases": [
+                "all"
+              ],
+              "contextLimit": null,
+              "selection": {
+                "status": "passed",
+                "at": "2026-12-23T13:53:55.946Z",
+                "evidence": [
+                  "contract probe agy-1.6.3-print-20261223T135318Z (relay d149b97c20eb, agy 1.6.3 print): selection.mjs judgeRoute Stop: Stop conversation A (a0d086c1-b64b-4cef-9df4-a84b4441c9d3) expected [0,1,2] fired {\"0\":1,\"1\":1,\"2\":1} case all PASS | Stop conversation B (edf4a482-d484-456f-b07f-595465a14640) expected [0,1,2] fired {\"0\":1,\"1\":1,\"2\":1} case all PASS"
+                ]
+              },
+              "decode": {
+                "status": "passed",
+                "at": "2026-12-23T13:53:55.946Z",
+                "evidence": [
+                  "contract probe agy-1.6.3-print-20261223T135318Z (relay d149b97c20eb, agy 1.6.3 print): decode.mjs --live Stop: cases all decoded with no field or entry shape the timed input lacks"
+                ]
+              },
+              "nativeReply": {
+                "status": "passed",
+                "at": "2026-12-23T13:53:55.946Z",
+                "evidence": [
+                  "native reply: contract probe agy-1.6.3-print-20261223T135318Z (relay d149b97c20eb, agy 1.6.3 print): stop-retry retry Stop passed: turn 1: denied with \"relay addressed get e0df98566693984b\", carried by main request 2, re-fired at 1 and allowed, the hook after relay skipped on the denied Stop and ran on the re-fire | turn 2: denied with \"relay addressed get 71eba3839347487b\", carried by main request 4, re-fired at 1 and allowed, the hook after relay skipped on the denied Stop and ran on the re-fire"
+                ]
+              },
+              "liveDelivery": {
+                "status": "passed",
+                "at": "2026-12-23T13:53:55.946Z",
+                "evidence": [
+                  "contract probe agy-1.6.3-print-20261223T135318Z (relay d149b97c20eb, agy 1.6.3 print): stop-retry retry Stop passed: turn 1: denied with \"relay addressed get e0df98566693984b\", carried by main request 2, re-fired at 1 and allowed, the hook after relay skipped on the denied Stop and ran on the re-fire | turn 2: denied with \"relay addressed get 71eba3839347487b\", carried by main request 4, re-fired at 1 and allowed, the hook after relay skipped on the denied Stop and ran on the re-fire"
+                ]
+              },
+              "retryFlag": {
+                "status": "not-applicable",
+                "at": "2026-12-23T13:53:55.946Z",
+                "evidence": []
+              },
+              "outerFailure": {
+                "status": "passed",
+                "at": "2026-12-23T13:53:55.946Z",
+                "evidence": [
+                  "contract probe agy-1.6.3-print-20261223T135318Z (relay d149b97c20eb, agy 1.6.3 print): outer-timeout Stop passed: longest 2610 ms (bound 5000 ms), 0 survivors, 0 reap incidents",
+                  "contract probe agy-1.6.3-print-20261223T135318Z (relay d149b97c20eb, agy 1.6.3 print): outer-timeout SessionStart: agy sent main request 1 2891 ms after the hanging subscriber started; Stop: no main request followed the unreplied hook",
+                  "contract probe agy-1.6.3-print-20261223T135318Z (relay d149b97c20eb, agy 1.6.3 print): outer-kill Stop passed: longest 950 ms (bound 3000 ms), 0 survivors, 0 reap incidents",
+                  "contract probe agy-1.6.3-print-20261223T135318Z (relay d149b97c20eb, agy 1.6.3 print): outer-kill SessionStart: agy sent main request 1 1058 ms after the hanging subscriber started; Stop: no main request followed the unreplied hook"
+                ]
+              }
+            },
+            {
+              "event": "Stop",
+              "role": "observer",
+              "cases": [
+                "all"
+              ],
+              "contextLimit": null,
+              "selection": {
+                "status": "passed",
+                "at": "2026-12-23T13:53:55.946Z",
+                "evidence": [
+                  "contract probe agy-1.6.3-print-20261223T135318Z (relay d149b97c20eb, agy 1.6.3 print): selection.mjs judgeRoute Stop: Stop conversation A (a0d086c1-b64b-4cef-9df4-a84b4441c9d3) expected [0,1,2] fired {\"0\":1,\"1\":1,\"2\":1} case all PASS | Stop conversation B (edf4a482-d484-456f-b07f-595465a14640) expected [0,1,2] fired {\"0\":1,\"1\":1,\"2\":1} case all PASS"
+                ]
+              },
+              "decode": {
+                "status": "passed",
+                "at": "2026-12-23T13:53:55.946Z",
+                "evidence": [
+                  "contract probe agy-1.6.3-print-20261223T135318Z (relay d149b97c20eb, agy 1.6.3 print): decode.mjs --live Stop: cases all decoded with no field or entry shape the timed input lacks"
+                ]
+              },
+              "nativeReply": {
+                "status": "passed",
+                "at": "2026-12-23T13:53:55.946Z",
+                "evidence": [
+                  "native reply: contract probe agy-1.6.3-print-20261223T135318Z (relay d149b97c20eb, agy 1.6.3 print): delivery observers received turn-end"
+                ]
+              },
+              "liveDelivery": {
+                "status": "passed",
+                "at": "2026-12-23T13:53:55.946Z",
+                "evidence": [
+                  "contract probe agy-1.6.3-print-20261223T135318Z (relay d149b97c20eb, agy 1.6.3 print): delivery observers received turn-end"
+                ]
+              },
+              "retryFlag": {
+                "status": "not-applicable",
+                "at": "2026-12-23T13:53:55.946Z",
+                "evidence": []
+              },
+              "outerFailure": {
+                "status": "passed",
+                "at": "2026-12-23T13:53:55.946Z",
+                "evidence": [
+                  "contract probe agy-1.6.3-print-20261223T135318Z (relay d149b97c20eb, agy 1.6.3 print): outer-timeout Stop passed: longest 2610 ms (bound 5000 ms), 0 survivors, 0 reap incidents",
+                  "contract probe agy-1.6.3-print-20261223T135318Z (relay d149b97c20eb, agy 1.6.3 print): outer-timeout SessionStart: agy sent main request 1 2891 ms after the hanging subscriber started; Stop: no main request followed the unreplied hook",
+                  "contract probe agy-1.6.3-print-20261223T135318Z (relay d149b97c20eb, agy 1.6.3 print): outer-kill Stop passed: longest 950 ms (bound 3000 ms), 0 survivors, 0 reap incidents",
+                  "contract probe agy-1.6.3-print-20261223T135318Z (relay d149b97c20eb, agy 1.6.3 print): outer-kill SessionStart: agy sent main request 1 1058 ms after the hanging subscriber started; Stop: no main request followed the unreplied hook"
+                ]
+              }
+            }
+          ]
         }
       ],
-      "note": "agy settings are generated by hq (hq-a83688). relay-54099a observed agy 1.6.2 interactive on 2026-12-22 on one linux host, against a scripted loopback provider and the binary with sha256 d44ab3fb5911bb0d5cf11ec64b53c6bb5f53d2958b01431c99ab3c3750052fab; print mode is owned by relay-e7b137. relay-a4fdcc measured the bridge's replacement composition at relay v0.16.0; its policy rulings are recorded (hq-c59809 for the SessionStart notices, tasks-ca8616 for the Stop guard), but print mode is open, so that composition does not qualify for install yet. Facts the same task's probes recorded and no cell holds: SessionStart hooks ran one after another, as did Stop hooks (one timed dispatch each), and a Stop hook that replies continue makes agy skip the hooks listed after it for that Stop; a denied Stop re-fires at executionNum 1; a wake Stop (fullyIdle true after false) can be denied and continues; no Stop arrived within 15 s of a cancellation; a missing or timed-out Stop guard leaves agy idle; PreInvocation fired before every main model call and each injected message reached the request it preceded. Owners: hq-c59809 (bridge retirement), hq-7bed89 (payloads and PreInvocation)."
+      "note": "agy settings are generated by hq (hq-a83688). relay-54099a observed agy 1.6.2 interactive on 2026-12-22 on one linux host, against a scripted loopback provider and the binary with sha256 d44ab3fb5911bb0d5cf11ec64b53c6bb5f53d2958b01431c99ab3c3750052fab. relay-e7b137 observed agy 1.6.3 print (one agy -p process per turn) on 2026-12-23 on the same host, isolated the same way, with the binary with sha256 a62a01d46bbcd45ddc9a22cb67c187fcf1691158fb0a8eeb4b445146943c7feb; a resumed print turn fired no second SessionStart. relay-a4fdcc measured the bridge's replacement composition at relay v0.16.0; its policy rulings are recorded (hq-c59809 for the SessionStart notices, tasks-ca8616 for the Stop guard), but its familiar observer on PreToolUse has neither contract nor build rows, so that composition does not qualify for install yet. Facts the same task's probes recorded and no cell holds: SessionStart hooks ran one after another, as did Stop hooks (one timed dispatch each), and a Stop hook that replies continue makes agy skip the hooks listed after it for that Stop; a denied Stop re-fires at executionNum 1; a wake Stop (fullyIdle true after false) can be denied and continues; no Stop arrived within 15 s of a cancellation; a missing or timed-out Stop guard leaves agy idle; PreInvocation fired before every main model call and each injected message reached the request it preceded. Owners: hq-c59809 (bridge retirement), hq-7bed89 (payloads and PreInvocation)."
     }
   ]
 }
