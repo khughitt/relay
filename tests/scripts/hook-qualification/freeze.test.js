@@ -358,10 +358,12 @@ const agyComposition = () => ({ schema: 3, searchPath: ['/home/u/.local/bin', '/
   { name: 'lore-profile-notice', role: 'notice', kinds: ['session-start'], harnesses: ['agy'], argv: LORE.split(' '), timeoutMs: 5000 },
 ] });
 
+const AGY_SEARCH_PATH = ['/home/u/.local/bin', '/home/u/bin', '/home/u/.cargo/bin', '/usr/local/bin', '/usr/bin', '/bin'];
+
 // A synthetic hq checkout whose `local` is its own Git repository tracking harnesses/agy/hooks.json, a
 // deployed relay package, the composition and a two-route template set. Every subprocess gets an
 // environment built key by key, and git never reads the host's configuration.
-function agySetup(t, { healing = true } = {}) {
+function agySetup(t, { healing = true, listed = false } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'relay-freeze-agy-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const env = { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: root, GEMINI_API_KEY: 'fake-gemini-key' };
@@ -407,15 +409,20 @@ export const matchSubscribers = (config, { kind }) => config.subscribers.filter(
   const configSha = write(liveConfig, { schema: 2, subscribers: [observer(['session-start', 'turn-end'])] });
 
   const relayLine = (event) => `'/usr/bin/node' '${entry}' hook --harness agy --outer-ms 60000 --subscribers '${liveConfig}' ${event}`;
+  // hq's two rendered forms: found on PATH, or started by interpreter path with the host's list, after the refresh.
+  const bridge = (event, runtime, owners) => (listed ? '/usr/bin/python3 ' : '')
+    + `/home/u/.local/bin/agy-hook ${event} --runtime /home/u/.local/share/relay/${runtime}/node_modules/relay `
+    + (listed ? `--search-path ${AGY_SEARCH_PATH.join(':')} ` : '') + owners;
+  const refresh = { type: 'command', command: '/home/u/.local/bin/harness-state-refresh' };
+  const guard = { type: 'command', command: bridge('Stop', listed ? 'v0.16.0' : 'v0.5.0', `--guard '${CLAIM_GUARD}'`) };
   const hooks = { hq: { enabled: true,
     SessionStart: [
-      { type: 'command', command: `/home/u/.local/bin/agy-hook SessionStart --runtime /home/u/.local/share/relay/v0.6.0/node_modules/relay --delegate '${LORE}' --delegate '${MINDFUL}'` },
+      { type: 'command', command: bridge('SessionStart', listed ? 'v0.16.0' : 'v0.6.0', `--delegate '${LORE}' --delegate '${MINDFUL}'`) },
       { type: 'command', command: relayLine('SessionStart'), timeout: 60 },
     ],
     PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: relayLine('PreToolUse'), timeout: 60 }] }],
     Stop: [
-      { type: 'command', command: `/home/u/.local/bin/agy-hook Stop --runtime /home/u/.local/share/relay/v0.5.0/node_modules/relay --guard '${CLAIM_GUARD}'` },
-      { type: 'command', command: '/home/u/.local/bin/harness-state-refresh' },
+      ...(listed ? [refresh, guard] : [guard, refresh]),
       { type: 'command', command: relayLine('Stop'), timeout: 60 },
     ] } };
   const settingsPath = 'harnesses/agy/hooks.json';
@@ -492,7 +499,8 @@ test('agy: freezes SessionStart and Stop from the settings root, pinned at its o
     assert.deepEqual(manifest.settings, { repository: 'hq-local', commit, blob: f.inner('rev-parse', `HEAD:${f.settingsPath}`), path: f.settingsPath, liveSha256: f.liveSha256 });
     assert.equal(manifest.deployed.configSha256, f.configSha);
     assert.equal(manifest.deployed.outerMs, 60000);
-    assert.deepEqual(manifest.bridge.program, '/home/u/.local/bin/agy-hook');
+    const runtime = manifest.event === 'Stop' ? 'v0.5.0' : 'v0.6.0';
+    assert.deepEqual(manifest.bridge, { program: '/home/u/.local/bin/agy-hook', runtime: `/home/u/.local/share/relay/${runtime}/node_modules/relay`, interpreter: null, searchPath: null });
     const relay = manifest.branches.find((b) => b.role === 'deployed-relay');
     assert.deepEqual(relay.argv.slice(6), ['hook', '--harness', 'agy', '--outer-ms', '60000', '--subscribers', `@CONFIG@/deployed-${manifest.event.toLowerCase()}.json`, manifest.event]);
   }
@@ -500,6 +508,20 @@ test('agy: freezes SessionStart and Stop from the settings root, pinned at its o
   assert.deepEqual(set.manifests[0].branches.map((b) => b.name), ['healing', 'lore', 'mindful', 'deployed-relay']);
   assert.deepEqual(set.manifests[1].branches.map((b) => b.name), ['claim-guard', 'harness-state-refresh', 'deployed-relay']);
   assert.deepEqual(readFileSync(join(f.output, 'settings-snapshot.json')), readFileSync(f.snapshot));
+});
+
+test('agy: freezes the bridge started by interpreter path with a search path, after the Stop refresh', (t) => {
+  // Break caught: hq's deployed bridge cannot be frozen, or its order is read as the one it replaced.
+  const f = agySetup(t, { listed: true });
+  const result = f.freeze();
+  assert.equal(result.status, 0, result.stderr);
+  const [start, stop] = frozenSet(f).set.manifests;
+  for (const manifest of [start, stop]) {
+    validateManifest(manifest, { harness: 'agy', event: manifest.event });
+    assert.deepEqual(manifest.bridge, { program: '/home/u/.local/bin/agy-hook', runtime: '/home/u/.local/share/relay/v0.16.0/node_modules/relay', interpreter: '/usr/bin/python3', searchPath: AGY_SEARCH_PATH });
+  }
+  assert.deepEqual(start.branches.map((b) => b.name), ['healing', 'lore', 'mindful', 'deployed-relay']);
+  assert.deepEqual(stop.branches.map((b) => b.name), ['harness-state-refresh', 'claim-guard', 'deployed-relay']);
 });
 
 test('agy: the digest is the sha256 of the full composition bytes, which the bundle keeps', (t) => {
@@ -580,6 +602,14 @@ test('agy: a hooks file with zero or two groups is refused', async (t) => {
 });
 
 test('agy: bridge delegates that differ from the candidate notices are refused', async (t) => {
+  await t.test('the listed bridge runs another guard', (tt) => {
+    const f = agySetup(tt, { listed: true });
+    const hooks = structuredClone(f.hooks);
+    hooks.hq.Stop[1].command = hooks.hq.Stop[1].command.replace(CLAIM_GUARD, 'tasks hook other-guard');
+    f.write(f.snapshot, hooks);
+    f.write(f.live, hooks);
+    refusedWith(f, /the Stop bridge line differs from the route map/);
+  });
   await t.test('a candidate notice runs another command', (tt) => {
     const f = agySetup(tt);
     f.editComposition((v) => { v.subscribers.find((s) => s.name === 'mindful-notice').argv = ['mindful', 'notice', 'other']; });
