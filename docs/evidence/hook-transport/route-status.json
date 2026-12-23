@@ -7750,7 +7750,174 @@
     {
       "schema": 2,
       "harness": "agy",
-      "build": [],
+      "build": [
+        {
+          "relayCommit": "9d3afaf805dba40fa76f03876929f172c692345d",
+          "configDigest": "5979e6a28cfb4276130daeac3478b31cfec9f7633d3f27cf75999e28e1095984",
+          "platform": "linux",
+          "note": "relay-a4fdcc: the agy composition that would replace hq's agy bridge (hq-98b239 design, section 7) at relay v0.16.0: familiar-agy, lore-profile-notice and mindful-capture-notice on SessionStart, familiar-agy and tasks-claim-guard on Stop. It was rendered by hq's renderer from a candidate slice (attached to relay-a4fdcc as agy-composition-slice.toml) before hq carries it, so if hq later renders other bytes the digest differs and this entry matches nothing. familiar-agy also selects PreToolUse, which this entry does not cover. outerMs is the budget latency was measured at, no larger than the 60 s bindings of the slice. Not deployed; activation needs its own grant.",
+          "routes": [
+            {
+              "event": "SessionStart",
+              "role": "notice",
+              "outerMs": 20000,
+              "cases": [
+                "all"
+              ],
+              "failure": {
+                "status": "passed",
+                "evidence": [
+                  "fixture failure replies (tests/dispatch.test.js, tests/stop-recovery.test.js) on Node 22.23.2 and 26.5.0 at 9d3afaf805dba40fa76f03876929f172c692345d (43 tests on each, 2026-12-22)"
+                ]
+              },
+              "cleanup": {
+                "status": "passed",
+                "evidence": [
+                  "tests/child-containment.test.js on Node 22.23.2 and 26.5.0 at 9d3afaf805dba40fa76f03876929f172c692345d (21 tests on each, 2026-12-22)",
+                  "outer-timeout probe (host-a, 2026-12-22, relay 9d3afaf805db, agy 1.6.2 interactive, loopback scripted provider; verdict sha256 94025ef8b384f2355e4bcbf701745e22919f7ba7a5aec7f4b12ba273045fb70c, attached to relay-a4fdcc as agy-1.6.2-outer-timeout-v0.16.0-verdict.json): SessionStart passed: longest 2659 ms (bound 5000 ms), 0 survivors, 0 reap incidents",
+                  "outer-kill probe (host-a, 2026-12-22, relay 9d3afaf805db, agy 1.6.2 interactive, loopback scripted provider; verdict sha256 1dacc5aada7459eabdbd64bc8a6756bc6b3c91502519134e865815b3e8fe3673, attached to relay-a4fdcc as agy-1.6.2-outer-kill-v0.16.0-verdict.json): SessionStart passed: longest 962 ms (bound 3000 ms), 0 survivors, 0 reap incidents"
+                ]
+              },
+              "latency": {
+                "status": "passed",
+                "evidence": [
+                  "host=host-a outerMs=20000 runtime=v22.23.2 agy SessionStart commit=9d3afaf805dba40fa76f03876929f172c692345d baseline=deployed-relay-plus-native template=ffb936171b851e134868216ff02ac5a0270d5b2365a8280e4d3d0463aec60aee measured=c0ddddb99dda66c81b0508b958610f5f45abb5b5fd63741ae23d0b8dd5deac79 warm p95 delta 10.8 p99 delta 17.1 max delta 16.0 ms",
+                  "host=host-a outerMs=20000 runtime=v26.5.0 agy SessionStart commit=9d3afaf805dba40fa76f03876929f172c692345d baseline=deployed-relay-plus-native template=ffb936171b851e134868216ff02ac5a0270d5b2365a8280e4d3d0463aec60aee measured=377a9fce1a8a3ea1cde6953ed848cb3b4179e3a067acf8a7fa04be37f87f9562 warm p95 delta 11.0 p99 delta 16.0 max delta 17.7 ms",
+                  "judge.mjs and run.mjs at 7e49c3d (feat/relay-a4fdcc, workload sha256 0ecd572d97c9bbeb1b091b1357ec38a01a163ead26ae3007ac0bb57b67677003, serial schedule): passed, complete, no failures over host-a's results (Node 22.23.2 and 26.5.0; manifest set 0a5454b4, agy 1.6.2 recorded), attempt 2, 2026-12-23 10:10-10:21 UTC; judge output sha256 ddc96eb1b2720af1c88b9acac6444a2a9808acc5f654761fd6058878562e7e41, attached to relay-a4fdcc as measure-2-judge-SessionStart.json",
+                  "attempt 1 (2026-12-23 03:06-03:16 UTC, same inputs) failed this route on Node 26.5.0: cold p99 and max delta 456.3 ms, over the 200 and 300 ms bounds; Node 22.23.2 passed. Cause: a 30-minute host timer job (work-link) used 51.9 CPU-seconds in 9.9 s, and one candidate cold sample (804 ms) began 1.4 s into it; two baseline samples slowed in the same seconds. The user granted one further run, final either way (decision 9e76d3fc on relay-a4fdcc), taken with that timer and four other user timers stopped. Attempt 1 is attached to relay-a4fdcc as measure-1-*",
+                  "candidate config: the composition's subscribers for this event (familiar-agy, lore-profile-notice, mindful-capture-notice; config 5979e6a28cfb4276130daeac3478b31cfec9f7633d3f27cf75999e28e1095984) normalized to fixture programs (1000 ms); native lines moved into relay: the bridge line's two delegates, timed as one branch each (lore -> lore-profile-notice, mindful -> mindful-capture-notice); healing stays native on both sides",
+                  "baseline: hq's live agy hooks file (hq-local de90831a, relay v0.5.0 plus the bridge). The fixtures time one small program per bridge delegate, not the bridge's own Python start-up, so the baseline is faster than the live bridge and the comparison is stricter on relay"
+                ]
+              },
+              "policyEquivalence": {
+                "status": "unknown",
+                "owner": "hq-c59809",
+                "evidence": [
+                  "no owner ruling on lore-profile-notice and mindful-capture-notice against the bridge delegates they replace; replay payloads: relay-54099a attachment agy-1.6.2-replay-payloads.json"
+                ]
+              }
+            },
+            {
+              "event": "SessionStart",
+              "role": "observer",
+              "outerMs": 20000,
+              "cases": [
+                "all"
+              ],
+              "failure": {
+                "status": "passed",
+                "evidence": [
+                  "fixture failure replies (tests/dispatch.test.js, tests/stop-recovery.test.js) on Node 22.23.2 and 26.5.0 at 9d3afaf805dba40fa76f03876929f172c692345d (43 tests on each, 2026-12-22)"
+                ]
+              },
+              "cleanup": {
+                "status": "passed",
+                "evidence": [
+                  "tests/child-containment.test.js on Node 22.23.2 and 26.5.0 at 9d3afaf805dba40fa76f03876929f172c692345d (21 tests on each, 2026-12-22)",
+                  "outer-timeout probe (host-a, 2026-12-22, relay 9d3afaf805db, agy 1.6.2 interactive, loopback scripted provider; verdict sha256 94025ef8b384f2355e4bcbf701745e22919f7ba7a5aec7f4b12ba273045fb70c, attached to relay-a4fdcc as agy-1.6.2-outer-timeout-v0.16.0-verdict.json): SessionStart passed: longest 2659 ms (bound 5000 ms), 0 survivors, 0 reap incidents",
+                  "outer-kill probe (host-a, 2026-12-22, relay 9d3afaf805db, agy 1.6.2 interactive, loopback scripted provider; verdict sha256 1dacc5aada7459eabdbd64bc8a6756bc6b3c91502519134e865815b3e8fe3673, attached to relay-a4fdcc as agy-1.6.2-outer-kill-v0.16.0-verdict.json): SessionStart passed: longest 962 ms (bound 3000 ms), 0 survivors, 0 reap incidents"
+                ]
+              },
+              "latency": {
+                "status": "passed",
+                "evidence": [
+                  "host=host-a outerMs=20000 runtime=v22.23.2 agy SessionStart commit=9d3afaf805dba40fa76f03876929f172c692345d baseline=deployed-relay-plus-native template=ffb936171b851e134868216ff02ac5a0270d5b2365a8280e4d3d0463aec60aee measured=c0ddddb99dda66c81b0508b958610f5f45abb5b5fd63741ae23d0b8dd5deac79 warm p95 delta 10.8 p99 delta 17.1 max delta 16.0 ms",
+                  "host=host-a outerMs=20000 runtime=v26.5.0 agy SessionStart commit=9d3afaf805dba40fa76f03876929f172c692345d baseline=deployed-relay-plus-native template=ffb936171b851e134868216ff02ac5a0270d5b2365a8280e4d3d0463aec60aee measured=377a9fce1a8a3ea1cde6953ed848cb3b4179e3a067acf8a7fa04be37f87f9562 warm p95 delta 11.0 p99 delta 16.0 max delta 17.7 ms",
+                  "judge.mjs and run.mjs at 7e49c3d (feat/relay-a4fdcc, workload sha256 0ecd572d97c9bbeb1b091b1357ec38a01a163ead26ae3007ac0bb57b67677003, serial schedule): passed, complete, no failures over host-a's results (Node 22.23.2 and 26.5.0; manifest set 0a5454b4, agy 1.6.2 recorded), attempt 2, 2026-12-23 10:10-10:21 UTC; judge output sha256 ddc96eb1b2720af1c88b9acac6444a2a9808acc5f654761fd6058878562e7e41, attached to relay-a4fdcc as measure-2-judge-SessionStart.json",
+                  "attempt 1 (2026-12-23 03:06-03:16 UTC, same inputs) failed this route on Node 26.5.0: cold p99 and max delta 456.3 ms, over the 200 and 300 ms bounds; Node 22.23.2 passed. Cause: a 30-minute host timer job (work-link) used 51.9 CPU-seconds in 9.9 s, and one candidate cold sample (804 ms) began 1.4 s into it; two baseline samples slowed in the same seconds. The user granted one further run, final either way (decision 9e76d3fc on relay-a4fdcc), taken with that timer and four other user timers stopped. Attempt 1 is attached to relay-a4fdcc as measure-1-*",
+                  "candidate config: the composition's subscribers for this event (familiar-agy, lore-profile-notice, mindful-capture-notice; config 5979e6a28cfb4276130daeac3478b31cfec9f7633d3f27cf75999e28e1095984) normalized to fixture programs (1000 ms); native lines moved into relay: the bridge line's two delegates, timed as one branch each (lore -> lore-profile-notice, mindful -> mindful-capture-notice); healing stays native on both sides",
+                  "baseline: hq's live agy hooks file (hq-local de90831a, relay v0.5.0 plus the bridge). The fixtures time one small program per bridge delegate, not the bridge's own Python start-up, so the baseline is faster than the live bridge and the comparison is stricter on relay"
+                ]
+              },
+              "policyEquivalence": {
+                "status": "passed",
+                "evidence": [
+                  "observer familiar-agy: relay's ruling on relay-d487c1 (2026-11-24) that no policy equivalence is owed for familiar, relay's already-deployed observer line with no native counterpart and no displaced policy; familiar-agy runs the same familiar observe command, and the live agy file already relays it at v0.5.0"
+                ]
+              }
+            },
+            {
+              "event": "Stop",
+              "role": "guard",
+              "outerMs": 20000,
+              "cases": [
+                "all"
+              ],
+              "failure": {
+                "status": "passed",
+                "evidence": [
+                  "fixture failure replies (tests/dispatch.test.js, tests/stop-recovery.test.js) on Node 22.23.2 and 26.5.0 at 9d3afaf805dba40fa76f03876929f172c692345d (43 tests on each, 2026-12-22)"
+                ]
+              },
+              "cleanup": {
+                "status": "passed",
+                "evidence": [
+                  "tests/child-containment.test.js on Node 22.23.2 and 26.5.0 at 9d3afaf805dba40fa76f03876929f172c692345d (21 tests on each, 2026-12-22)",
+                  "outer-timeout probe (host-a, 2026-12-22, relay 9d3afaf805db, agy 1.6.2 interactive, loopback scripted provider; verdict sha256 94025ef8b384f2355e4bcbf701745e22919f7ba7a5aec7f4b12ba273045fb70c, attached to relay-a4fdcc as agy-1.6.2-outer-timeout-v0.16.0-verdict.json): Stop passed: longest 2426 ms (bound 5000 ms), 0 survivors, 0 reap incidents",
+                  "outer-kill probe (host-a, 2026-12-22, relay 9d3afaf805db, agy 1.6.2 interactive, loopback scripted provider; verdict sha256 1dacc5aada7459eabdbd64bc8a6756bc6b3c91502519134e865815b3e8fe3673, attached to relay-a4fdcc as agy-1.6.2-outer-kill-v0.16.0-verdict.json): Stop passed: longest 931 ms (bound 3000 ms), 0 survivors, 0 reap incidents"
+                ]
+              },
+              "latency": {
+                "status": "passed",
+                "evidence": [
+                  "host=host-a outerMs=20000 runtime=v22.23.2 agy Stop commit=9d3afaf805dba40fa76f03876929f172c692345d baseline=deployed-relay-plus-native template=b3f46b39fb2cd9407ce13206453666185024d86cdf9e8c9438f1ffe9b477fddb measured=3629211a446cb741c97a046997f06ddb22e916383f6717443258ed74246c092e warm p95 delta 6.9 p99 delta 8.0 max delta 13.7 ms",
+                  "host=host-a outerMs=20000 runtime=v26.5.0 agy Stop commit=9d3afaf805dba40fa76f03876929f172c692345d baseline=deployed-relay-plus-native template=b3f46b39fb2cd9407ce13206453666185024d86cdf9e8c9438f1ffe9b477fddb measured=a09d1cb178345fdba5d60e592662746db209740ed47686d283440d802d22eade warm p95 delta 7.6 p99 delta 14.7 max delta 19.5 ms",
+                  "judge.mjs and run.mjs at 7e49c3d (feat/relay-a4fdcc, workload sha256 0ecd572d97c9bbeb1b091b1357ec38a01a163ead26ae3007ac0bb57b67677003, serial schedule): passed, complete, no failures over host-a's results (Node 22.23.2 and 26.5.0; manifest set 0a5454b4, agy 1.6.2 recorded), attempt 2, 2026-12-23 10:10-10:21 UTC; judge output sha256 84df75ef36fadf9c5cb594f492ea7368dc6a786dcefdabcd6a2aadeef258de0d, attached to relay-a4fdcc as measure-2-judge-Stop.json",
+                  "attempt 1 (2026-12-23 03:06-03:16 UTC, same inputs) also passed this route on both runtimes; it was repeated because the user-granted second run (decision 9e76d3fc on relay-a4fdcc) covered both routes. Attempt 1 is attached to relay-a4fdcc as measure-1-*",
+                  "candidate config: the composition's subscribers for this event (familiar-agy, tasks-claim-guard; config 5979e6a28cfb4276130daeac3478b31cfec9f7633d3f27cf75999e28e1095984) normalized to fixture programs (1000 ms); native lines moved into relay: the bridge line's guard (claim-guard -> tasks-claim-guard); harness-state-refresh stays native on both sides",
+                  "baseline: hq's live agy hooks file (hq-local de90831a, relay v0.5.0 plus the bridge). The fixtures time one small program per bridge delegate, not the bridge's own Python start-up, so the baseline is faster than the live bridge and the comparison is stricter on relay"
+                ]
+              },
+              "policyEquivalence": {
+                "status": "unknown",
+                "owner": "tasks-ca8616",
+                "evidence": [
+                  "no owner ruling on tasks-claim-guard against the bridge guard it replaces; replay payloads: relay-54099a attachment agy-1.6.2-replay-payloads.json, which holds no cancellation Stop because agy sent none within 15 s. Known intended difference for the ruling: on a missing or timed-out guard the bridge continues the turn and relay lets it end"
+                ]
+              }
+            },
+            {
+              "event": "Stop",
+              "role": "observer",
+              "outerMs": 20000,
+              "cases": [
+                "all"
+              ],
+              "failure": {
+                "status": "passed",
+                "evidence": [
+                  "fixture failure replies (tests/dispatch.test.js, tests/stop-recovery.test.js) on Node 22.23.2 and 26.5.0 at 9d3afaf805dba40fa76f03876929f172c692345d (43 tests on each, 2026-12-22)"
+                ]
+              },
+              "cleanup": {
+                "status": "passed",
+                "evidence": [
+                  "tests/child-containment.test.js on Node 22.23.2 and 26.5.0 at 9d3afaf805dba40fa76f03876929f172c692345d (21 tests on each, 2026-12-22)",
+                  "outer-timeout probe (host-a, 2026-12-22, relay 9d3afaf805db, agy 1.6.2 interactive, loopback scripted provider; verdict sha256 94025ef8b384f2355e4bcbf701745e22919f7ba7a5aec7f4b12ba273045fb70c, attached to relay-a4fdcc as agy-1.6.2-outer-timeout-v0.16.0-verdict.json): Stop passed: longest 2426 ms (bound 5000 ms), 0 survivors, 0 reap incidents",
+                  "outer-kill probe (host-a, 2026-12-22, relay 9d3afaf805db, agy 1.6.2 interactive, loopback scripted provider; verdict sha256 1dacc5aada7459eabdbd64bc8a6756bc6b3c91502519134e865815b3e8fe3673, attached to relay-a4fdcc as agy-1.6.2-outer-kill-v0.16.0-verdict.json): Stop passed: longest 931 ms (bound 3000 ms), 0 survivors, 0 reap incidents"
+                ]
+              },
+              "latency": {
+                "status": "passed",
+                "evidence": [
+                  "host=host-a outerMs=20000 runtime=v22.23.2 agy Stop commit=9d3afaf805dba40fa76f03876929f172c692345d baseline=deployed-relay-plus-native template=b3f46b39fb2cd9407ce13206453666185024d86cdf9e8c9438f1ffe9b477fddb measured=3629211a446cb741c97a046997f06ddb22e916383f6717443258ed74246c092e warm p95 delta 6.9 p99 delta 8.0 max delta 13.7 ms",
+                  "host=host-a outerMs=20000 runtime=v26.5.0 agy Stop commit=9d3afaf805dba40fa76f03876929f172c692345d baseline=deployed-relay-plus-native template=b3f46b39fb2cd9407ce13206453666185024d86cdf9e8c9438f1ffe9b477fddb measured=a09d1cb178345fdba5d60e592662746db209740ed47686d283440d802d22eade warm p95 delta 7.6 p99 delta 14.7 max delta 19.5 ms",
+                  "judge.mjs and run.mjs at 7e49c3d (feat/relay-a4fdcc, workload sha256 0ecd572d97c9bbeb1b091b1357ec38a01a163ead26ae3007ac0bb57b67677003, serial schedule): passed, complete, no failures over host-a's results (Node 22.23.2 and 26.5.0; manifest set 0a5454b4, agy 1.6.2 recorded), attempt 2, 2026-12-23 10:10-10:21 UTC; judge output sha256 84df75ef36fadf9c5cb594f492ea7368dc6a786dcefdabcd6a2aadeef258de0d, attached to relay-a4fdcc as measure-2-judge-Stop.json",
+                  "attempt 1 (2026-12-23 03:06-03:16 UTC, same inputs) also passed this route on both runtimes; it was repeated because the user-granted second run (decision 9e76d3fc on relay-a4fdcc) covered both routes. Attempt 1 is attached to relay-a4fdcc as measure-1-*",
+                  "candidate config: the composition's subscribers for this event (familiar-agy, tasks-claim-guard; config 5979e6a28cfb4276130daeac3478b31cfec9f7633d3f27cf75999e28e1095984) normalized to fixture programs (1000 ms); native lines moved into relay: the bridge line's guard (claim-guard -> tasks-claim-guard); harness-state-refresh stays native on both sides",
+                  "baseline: hq's live agy hooks file (hq-local de90831a, relay v0.5.0 plus the bridge). The fixtures time one small program per bridge delegate, not the bridge's own Python start-up, so the baseline is faster than the live bridge and the comparison is stricter on relay"
+                ]
+              },
+              "policyEquivalence": {
+                "status": "passed",
+                "evidence": [
+                  "observer familiar-agy: relay's ruling on relay-d487c1 (2026-11-24) that no policy equivalence is owed for familiar, relay's already-deployed observer line with no native counterpart and no displaced policy; familiar-agy runs the same familiar observe command, and the live agy file already relays it at v0.5.0"
+                ]
+              }
+            }
+          ]
+        }
+      ],
       "contract": [
         {
           "version": "1.6.2",
@@ -7966,7 +8133,7 @@
           ]
         }
       ],
-      "note": "agy settings are generated by hq (hq-a83688). relay-54099a observed agy 1.6.2 interactive on 2026-12-22 on one linux host, against a scripted loopback provider and the binary with sha256 d44ab3fb5911bb0d5cf11ec64b53c6bb5f53d2958b01431c99ab3c3750052fab; print mode is owned by relay-e7b137 and the build entry (latency and policy equivalence) by relay-a4fdcc, so no agy route qualifies for install yet. Facts the same task's probes recorded and no cell holds: SessionStart hooks ran one after another, as did Stop hooks (one timed dispatch each), and a Stop hook that replies continue makes agy skip the hooks listed after it for that Stop; a denied Stop re-fires at executionNum 1; a wake Stop (fullyIdle true after false) can be denied and continues; no Stop arrived within 15 s of a cancellation; a missing or timed-out Stop guard leaves agy idle; PreInvocation fired before every main model call and each injected message reached the request it preceded. Owners: hq-c59809 (bridge retirement), hq-7bed89 (payloads and PreInvocation)."
+      "note": "agy settings are generated by hq (hq-a83688). relay-54099a observed agy 1.6.2 interactive on 2026-12-22 on one linux host, against a scripted loopback provider and the binary with sha256 d44ab3fb5911bb0d5cf11ec64b53c6bb5f53d2958b01431c99ab3c3750052fab; print mode is owned by relay-e7b137. relay-a4fdcc measured the bridge's replacement composition at relay v0.16.0; the SessionStart notice and Stop guard routes wait for policy rulings (hq-c59809, tasks-ca8616), so that composition does not qualify for install yet. Facts the same task's probes recorded and no cell holds: SessionStart hooks ran one after another, as did Stop hooks (one timed dispatch each), and a Stop hook that replies continue makes agy skip the hooks listed after it for that Stop; a denied Stop re-fires at executionNum 1; a wake Stop (fullyIdle true after false) can be denied and continues; no Stop arrived within 15 s of a cancellation; a missing or timed-out Stop guard leaves agy idle; PreInvocation fired before every main model call and each injected message reached the request it preceded. Owners: hq-c59809 (bridge retirement), hq-7bed89 (payloads and PreInvocation)."
     }
   ]
 }
