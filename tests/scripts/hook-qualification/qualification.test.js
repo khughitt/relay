@@ -452,6 +452,14 @@ test('an agy result whose failure condition continued the turn is judged unhealt
   });
   assert.deepEqual(judge(agyResults(), workload).failures, []);
   assert.match(judge(agyResults('parallel'), workload).failures.join('\n'), /the baseline is scheduled parallel; agy runs matching hooks serial/);
+  // Every sample of every condition is held to the declared order, a single early start included.
+  for (const name of ['warm', 'cold', 'concurrent']) {
+    const early = agyResults(), [first, second] = early[1].conditions[name].baseline.at(-1).branches;
+    second.startedMs = first.startedMs + first.elapsedMs - 0.5;
+    assert.match(judge(early, workload).failures.join('\n'), new RegExp(`${name} baseline branches overlapped; a serial event ran in parallel`));
+  }
+  const untimed = agyResults(); delete untimed[0].conditions.warm.baseline[0].branches;
+  assert.match(judge(untimed, workload).failures.join('\n'), /warm baseline branches overlapped/);
   const continued = agyResults(); continued[0].conditions.missing[0].observed = 'refusal';
   assert.match(judge(continued, workload).failures.join('\n'), /missing first command did not fail as its role requires/);
   const timedOut = agyResults(); Object.assign(timedOut[1].conditions.timeout[0], { observed: 'refusal', ok: false });
