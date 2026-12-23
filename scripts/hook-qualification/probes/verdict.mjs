@@ -117,6 +117,7 @@ export function loadRun(root) {
     captures: captures(join(root, 'capture')),
     timeline: timelineOf(join(root, 'timeline.jsonl')),
     registry: json(join(root, 'registry.json'), null),
+    driverFailure: json(join(root, 'driver-failure.json'), null),
   };
 }
 
@@ -544,6 +545,9 @@ export function judgeRun(run) {
 
   check('probe-record', run.meta !== null, run.meta ? `${meta.harness} ${meta.version} ${meta.sessionMode} ${meta.platform}` : 'probe.json missing');
   check('relay-clean', meta.relay && !meta.relay.dirty, meta.relay ? `relay ${meta.relay.commit}${meta.relay.dirty ? ' has uncommitted runtime changes' : ''}` : 'no relay identity');
+
+  // Only a run whose driver threw has this record; what its hooks recorded before that cannot pass it.
+  if (run.driverFailure) check('driver', false, run.driverFailure.message);
 
   // A context arrives intact (its exact length), spilled (the harness replaced it with a preview naming a
   // saved file), or not at all. `observe` contexts record which; the others must arrive intact.

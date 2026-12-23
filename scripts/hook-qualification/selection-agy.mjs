@@ -5,9 +5,9 @@
 // agy: `--settings` names a saved copy of hq's rendered agy hooks file, which is read and never written. prepare
 // replaces each deployed relay line on SessionStart and Stop with the planned relay line for that event (one per
 // event, relay at --relay, default this checkout), records every entry in expected-entries.json, and turns every
-// entry, hq's own included, into a recorder, so no host command runs. run drives one agy session in a private
-// tmux server against the Gemini stand-in (probes/agy.mjs): conversation A (startup and one turn), then `/new` and
-// conversation B (one turn), and records each conversation's driver window and conversationId in conversations.json
+// entry, hq's own included, into a recorder, so no host command runs. run drives conversations A and B, one turn each,
+// against the Gemini stand-in (probes/agy.mjs): interactive, one agy session in a private tmux server with `/new`
+// between them; print, one `agy -p` process per conversation. It records each conversation's driver window and conversationId in conversations.json
 // and the binary's { path, sha256, version } in probe.json. It refuses unless only loopback is visible. The agy
 // verdict (judgeAgySelection) judges SessionStart and Stop per conversation, never pooled.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
@@ -154,7 +154,7 @@ export function judgeAgySelection(runDir, { expected }) {
   const files = readdirSync(join(runDir, 'payloads'));
   /** Run-wide failures: each fails both routes. */
   const common = [];
-  if (expected.length !== 2) common.push(`expected two conversations (A, then B after /new); the driver recorded ${expected.length} FAIL`);
+  if (expected.length !== 2) common.push(`expected two conversations (A, then B); the driver recorded ${expected.length} FAIL`);
   for (const item of expected) {
     if (!item.completed) common.push(`conversation ${item.label}: the driver's turn did not complete FAIL`);
     if (typeof item.conversationId !== 'string') common.push(`conversation ${item.label}: no single conversationId in its window (seen ${JSON.stringify(item.seen)}) FAIL`);
@@ -223,9 +223,9 @@ export function judgeAgySelection(runDir, { expected }) {
   return { ok: AGY_ROUTES.every((event) => routes[event].checks.every((/** @type {string} */ line) => line.endsWith(' PASS'))), routes };
 }
 
-/** The agy conversation program's prompts and turn timing: a turn is complete once a Stop recorder has ended and no
- * recorder line has followed for quietMs; the driver waits limitMs at most. `/new`
- * starts conversation B. */
+/** The agy conversation program's prompts, and the interactive session's turn timing: a turn is complete once a Stop
+ * recorder has ended and no recorder line has followed for quietMs; the driver waits limitMs at most. `/new` starts
+ * conversation B. */
 const AGY_PROGRAM = Object.freeze({ prompts: ['selection conversation A: reply DONE', 'selection conversation B: reply DONE'], newConversation: '/new',
   quietMs: 10000, limitMs: 60000, settleMs: 2000 });
 
@@ -289,6 +289,14 @@ async function driveAgyConversations({ runDir, terminal, command, timing, log })
   await terminal.snapshot('turns');
   await terminal.submit('/quit');
   await terminal.waitFor('session exit', async () => !(await terminal.alive()), 90000);
+  return recordConversations(runDir, conversations);
+}
+
+/**
+ * Writes conversations.json: each driver window with the conversationIds its recorders saw.
+ * @param {string} runDir @param {{label: string, from: number, to: number, completed: boolean}[]} conversations
+ */
+function recordConversations(runDir, conversations) {
   const recorded = conversations.map(({ label, from, to, completed }) => {
     const seen = seenIn(runDir, from, to);
     return { label, conversationId: seen.length === 1 ? seen[0] : null, seen, from, to, completed };
@@ -298,8 +306,9 @@ async function driveAgyConversations({ runDir, terminal, command, timing, log })
 }
 
 /**
- * An agy selection run: prepare from hq's saved file, then one interactive agy session (probes/agy.mjs's prepare: the
- * binary, the scratch home and the Gemini stand-in) in a private tmux server, driven through the conversation program.
+ * An agy selection run: prepare from hq's saved file, then the conversation program on agy (probes/agy.mjs's prepare: the
+ * binary, the scratch home and the Gemini stand-in), as one interactive session in a private tmux server or, in print
+ * mode, one `agy -p` process per conversation.
  * probe.json records the binary's { path, sha256, version } and the stand-in. Refuses unless only loopback is visible.
  * @param {{settings: string, output: string, side: string, mode: string, program?: string|null, sleep?: number, harnessBin?: string, relay: string,
  *   hostEnv: Record<string, string|undefined>, harnessExec?: (binary: string) => string[], network?: () => string[], turnTiming?: {quietMs?: number, limitMs?: number}}} options
@@ -308,7 +317,7 @@ export async function runAgySelection({ settings, output, side, mode, program = 
   const { interfaces } = await import('./probes/cli.mjs');
   const visible = (network ?? interfaces)();
   requireThat(visible.length === 1 && visible[0] === 'lo', `refusing to run agy: interfaces ${visible.join(', ')} are visible; run under bwrap --unshare-net so only loopback exists`);
-  requireThat(mode === 'interactive', 'agy selection runs in --mode interactive only');
+  requireThat(['interactive', 'print'].includes(mode), 'agy selection needs --mode interactive or print');
   requireThat(program === null, 'agy selection runs its own conversation program; pass no --program');
   const checkout = resolve(relay), relayBin = join(checkout, 'bin/relay.js');
   requireThat(existsSync(relayBin), `${checkout} is not a relay checkout`);
@@ -327,6 +336,13 @@ export async function runAgySelection({ settings, output, side, mode, program = 
       settings: readFileSync(join(runDir, 'home/.gemini/config/hooks.json'), 'utf8') });
     writeJson(join(runDir, 'probe.json'), { harness: 'agy', side, sleep, mode, program: 'conversations', ...session.record });
     log(`agy selection ${side}: binary ${session.record.binary.path} ${session.record.binary.version} sha256 ${session.record.binary.sha256}`);
+    if (mode === 'print') {
+      // The windows must not touch, so the second process starts a few ms after the first one's exit.
+      const turns = await agy.agyPrintTurns({ executable: session.executable, args: session.printArgs, env: session.env, cwd: dirs.work, root: runDir,
+        timeline: join(runDir, 'timeline.jsonl'), owner, log, turns: AGY_PROGRAM.prompts.map((prompt) => ({ prompt, settleMs: 5 })) });
+      const windows = turns.map(({ from, to }, index) => ({ label: 'AB'[index], from, to, completed: true }));
+      return { ...result, binary: session.record.binary, conversations: recordConversations(runDir, windows) };
+    }
     terminal = privateTmux({ root: runDir, label: 'relay-selection-agy', owner, log });
     const timing = { quietMs: AGY_PROGRAM.quietMs, limitMs: AGY_PROGRAM.limitMs, settleMs: AGY_PROGRAM.settleMs, ...turnTiming };
     const conversations = await driveAgyConversations({ runDir, terminal, command: session.command, timing, log });

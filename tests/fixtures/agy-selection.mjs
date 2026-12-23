@@ -68,9 +68,9 @@ export const CONVERSATION_B = 'a7e8d9c0-1b2a-4f3e-8d4c-5b6a7f8e9d0c';
  * Drives a prepared agy selection run with recorded-shape payloads: conversation A (SessionStart, Stop), then
  * conversation B, each in its own driver window, and writes conversations.json and probe.json as the driver does.
  * `a` and `b` adjust each conversation's firing: `{ SessionStart?: options, Stop?: options }` for fireAgy.
- * @param {string} runDir @param {{a?: Record<string, any>, b?: Record<string, any>, version?: string, binary?: any, conversations?: (list: any[]) => any[]}} [options]
+ * @param {string} runDir @param {{a?: Record<string, any>, b?: Record<string, any>, version?: string, mode?: string, binary?: any, conversations?: (list: any[]) => any[]}} [options]
  */
-export function driveAgyRun(runDir, { a = {}, b = {}, version = '1.6.1', binary, conversations = (list) => list } = {}) {
+export function driveAgyRun(runDir, { a = {}, b = {}, version = '1.6.1', mode = 'interactive', binary, conversations = (list) => list } = {}) {
   const home = join(runDir, 'home');
   const windows = [];
   for (const [label, id, adjust] of /** @type {[string, string, Record<string, any>][]} */ ([['A', CONVERSATION_A, a], ['B', CONVERSATION_B, b]])) {
@@ -83,7 +83,7 @@ export function driveAgyRun(runDir, { a = {}, b = {}, version = '1.6.1', binary,
   }
   writeFileSync(join(runDir, 'conversations.json'), `${JSON.stringify({ schema: 1, conversations: conversations(windows) }, null, 2)}\n`);
   const probe = JSON.parse(readFileSync(join(runDir, 'probe.json'), 'utf8'));
-  writeFileSync(join(runDir, 'probe.json'), `${JSON.stringify({ ...probe, mode: 'interactive', program: 'conversations',
+  writeFileSync(join(runDir, 'probe.json'), `${JSON.stringify({ ...probe, mode, program: 'conversations',
     binary: binary ?? { path: '/opt/agy/agy', sha256: 'a'.repeat(64), version } }, null, 2)}\n`);
   return runDir;
 }

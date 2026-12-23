@@ -1,6 +1,6 @@
 // @ts-check
 // Repeatable agent-driven live hook probes: a real harness (interactive in a private tmux server, or a
-// probe's print turns: Claude Code `-p`, Codex `codex exec`), a scratch home, an allowlisted environment, a loopback
+// probe's print turns: Claude Code `-p`, Codex `codex exec`, agy `-p`), a scratch home, an allowlisted environment, a loopback
 // stub model, and relay at an explicit checkout on the installer's own bindings (agy: hook-settings.mjs's
 // AGY_BINDINGS, written through agy-hooks.mjs). Each run writes its raw evidence and verdict.json into a new run
 // directory; nothing outside it changes, and no host hook, setting, PATH entry or service is touched.
@@ -292,8 +292,8 @@ async function candidateModules(checkout) {
   return { planHooks, selectBindings, validateSubscribers, budgetFor, checkBudget };
 }
 
-/** The print driver each harness's print turns run through. */
-const PRINT_DRIVERS = { 'claude-code': printTurns, codex: codexExecTurns };
+/** The print driver each harness's print turns run through. @type {Record<string, (options: any) => Promise<any>>} */
+const PRINT_DRIVERS = { 'claude-code': printTurns, codex: codexExecTurns, agy: async (options) => (await import('./agy.mjs')).agyPrintTurns(options) };
 
 /** @type {Record<string, () => Promise<any>>} */
 const HARNESSES = {
@@ -364,7 +364,7 @@ export async function runProbe({ harness, probe, output, mode = 'interactive', r
       network: 'loopback-only', started: new Date().toISOString(), expect: expected }, null, 2)}\n`, { mode: 0o600 });
     log(`probe ${harness} ${probe} ${mode} marker ${marker} version ${session.version} relay ${identity.commit}${identity.dirty ? ' (dirty)' : ''}`);
     if (print) {
-      await PRINT_DRIVERS[/** @type {keyof typeof PRINT_DRIVERS} */ (harness)]({ executable: session.executable, args: [...session.printArgs, ...print.args], env: session.env, cwd: dirs.work, root, owner, log, turns: print.turns(ctx) });
+      await PRINT_DRIVERS[harness]({ executable: session.executable, args: [...session.printArgs, ...print.args], env: session.env, cwd: dirs.work, root, timeline: ctx.timeline, owner, log, turns: print.turns(ctx) });
     } else {
       terminal = privateTmux({ root, label: `relay-probe-${probe}`, owner, log });
       await terminal.start(session.command, dirs.work);
@@ -375,7 +375,10 @@ export async function runProbe({ harness, probe, output, mode = 'interactive', r
     }
   } catch (error) {
     failure = error;
-    log(`failed: ${error instanceof Error ? error.message : error}`);
+    const message = error instanceof Error ? error.message : String(error);
+    log(`failed: ${message}`);
+    // In the run directory, so judging it again later (`verdict DIR`) fails too, whatever the hooks recorded.
+    writeFileSync(join(root, 'driver-failure.json'), `${JSON.stringify({ message }, null, 2)}\n`, { mode: 0o600 });
   } finally {
     if (terminal) { await terminal.snapshot('final').catch(() => {}); terminal.close(); }
     await delay(2000);

@@ -143,8 +143,10 @@ test('the documented agy run argv parses against a fake host up to version detec
   await assert.rejects(main(argv(), { env, network, versionOf }), /cannot read the agy version: stopped at version detection/);
   assert.deepEqual(seen, [realpathSync(binary)], 'version detection ran once, on the resolved binary');
   await assert.rejects(main(argv({ reason: undefined }), { env, network, versionOf }), /run needs --harness, --mode and --reason/);
-  await assert.rejects(main(argv({ mode: 'print' }), { env, network, versionOf }), /agy is probed in interactive mode, not print/);
+  await assert.rejects(main(argv({ mode: 'headless' }), { env, network, versionOf }), /agy is probed in interactive and print mode, not headless/);
   assert.equal(seen.length, 1);
+  await assert.rejects(main(argv({ mode: 'print' }), { env, network, versionOf }), /cannot read the agy version: stopped at version detection/);
+  assert.equal(seen.length, 2, 'print mode reaches version detection as interactive does');
 });
 
 test('agy needs --selection-input and --expect-binary-sha256; other harnesses and commands refuse them', async (t) => {
@@ -367,7 +369,7 @@ function agyProbeSeams({ selectionVersion = AGY_VERSION, after = () => {}, recor
       calls.selection.push(options);
       runFake(options.harnessBin, ['selection']);
       prepareSelection({ settings: options.settings, output: options.output, side: options.side, harness: 'agy', planHooks, relayBin: join(root, 'bin/relay.js') });
-      driveAgyRun(options.output, { binary: identityOf(options.harnessBin, selectionVersion) });
+      driveAgyRun(options.output, { mode: options.mode, binary: identityOf(options.harnessBin, selectionVersion) });
       after();
       return { runDir: options.output };
     },
@@ -405,6 +407,18 @@ test('an agy probe plans selection over --selection-input with agy\'s own bindin
   }
   parseQualification(JSON.stringify({ schema: 2, harness: 'agy', build: [], contract: [block] }));
   assert.deepEqual(runs(fixture.marker).map((args) => args[0]), ['--version', 'selection', 'delivery', 'stop-retry', 'outer-timeout', 'outer-kill', '--version']);
+});
+
+test('an agy print probe runs every step in print mode and records a print block', async (t) => {
+  // Break caught: a print block filled from interactive runs, which hq's admission would then read as print evidence.
+  const { options } = agyProbeOptions(t, { mode: 'print' });
+  const seams = agyProbeSeams(), modes = [];
+  const block = await probeRun({ ...options, selectionRun: seams.selectionRun, liveProbe: async (probe) => { modes.push(probe.mode); return seams.liveProbe(probe); } });
+  assert.equal(block.sessionMode, 'print');
+  assert.deepEqual(modes, ['print', 'print', 'print', 'print']);
+  assert.deepEqual(seams.calls.selection.map((call) => call.mode), ['print']);
+  assert.deepEqual(block.routes.map((route) => [route.selection.status, route.decode.status, route.liveDelivery.status]), Array(4).fill(['passed', 'passed', 'passed']));
+  parseQualification(JSON.stringify({ schema: 2, harness: 'agy', build: [], contract: [block] }));
 });
 
 /** Runs probeMain and returns what it left: its exit code, failure.json and whether block.json exists. */

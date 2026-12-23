@@ -239,13 +239,31 @@ test('a fake agy selection run drives conversation A, then /new and conversation
   assert.equal(report.ok, true, JSON.stringify(report.routes, null, 2));
 });
 
-test('a fake agy selection run refuses a visible network interface and a non-interactive mode before anything runs', async (t) => {
+test('a fake agy print selection run is one agy -p process per conversation, recorded as print, and its verdict passes', { timeout: 120000 }, async (t) => {
+  // Break caught: a print run judged on a TUI session, or both prompts sent to one conversation.
+  const path = fakeRunDir(t), source = join(path, 'agy-hooks.json'), output = join(path, 'run');
+  writeFileSync(source, JSON.stringify(hqAgyFile()));
+  const binary = join(path, 'agy');
+  writeFileSync(binary, Buffer.concat([Buffer.from([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1]), Buffer.from(' fake agy, never executed\n')]), { mode: 0o755 });
+  await runSelection({ harness: 'agy', settings: source, output, side: 'candidate', mode: 'print', harnessBin: binary, hostEnv: { HOME: join(path, 'host-home') },
+    harnessExec: () => [process.execPath, FAKE_AGY, 'gemini-fake-main'], network: () => ['lo'] });
+  assert.equal(readJson(join(output, 'probe.json')).mode, 'print');
+  assert.deepEqual(readdirSync(output).filter((file) => /^(pane-|result-)/.test(file)).sort(), ['result-1.json', 'result-2.json']);
+  const conversations = readJson(join(output, 'conversations.json')).conversations;
+  assert.deepEqual(conversations.map((item) => item.conversationId), [1, 2].map((n) => readJson(join(output, `result-${n}.json`)).conversation_id));
+  assert.notEqual(conversations[0].conversationId, conversations[1].conversationId);
+  const report = await judgeAgy(output);
+  assert.equal(report.ok, true, JSON.stringify(report.routes, null, 2));
+  assert.equal(report.routes.Stop.mode, 'print');
+});
+
+test('a fake agy selection run refuses a visible network interface and an unknown mode before anything runs', async (t) => {
   const dir = scratch(t), source = join(dir, 'agy-hooks.json');
   // No binary at this path, so a refusal that stops working cannot launch the host's own agy.
   const harnessBin = join(dir, 'no-agy');
   writeFileSync(source, JSON.stringify(hqAgyFile()));
   await assert.rejects(runSelection({ harness: 'agy', settings: source, output: join(dir, 'net'), side: 'candidate', mode: 'interactive', harnessBin, network: () => ['lo', 'eth0'] }), /only loopback/);
-  await assert.rejects(runSelection({ harness: 'agy', settings: source, output: join(dir, 'print'), side: 'candidate', mode: 'print', harnessBin, network: () => ['lo'] }), /interactive/);
+  await assert.rejects(runSelection({ harness: 'agy', settings: source, output: join(dir, 'mode'), side: 'candidate', mode: 'headless', harnessBin, network: () => ['lo'] }), /--mode interactive or print/);
   await assert.rejects(runSelection({ harness: 'agy', settings: source, output: join(dir, 'side'), side: 'both', mode: 'interactive', harnessBin, network: () => ['lo'] }), /--side must be baseline or candidate/);
   assert.deepEqual(readdirSync(dir).sort(), ['agy-hooks.json']);
 });

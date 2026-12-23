@@ -365,3 +365,18 @@ test('a fake agy preinvocation run through cli.mjs injects each marker before it
   const order = timelineOf(join(output, 'timeline.jsonl')).map((line) => line.source === 'model' ? `model ${line.main}` : line.source);
   assert.deepEqual(order, ['driver', 'native', 'model true', 'model false', 'native', 'model true']);
 });
+
+for (const mode of ['timeout', 'kill']) {
+  test(`a fake agy print outer-${mode} run exercises both events and waits past agy's exit for relay's containment`, { timeout: 120000 }, async (t) => {
+    // Break caught: a print run that ends its watch when agy exits, so a subscriber still being contained reads as a survivor.
+    const { runProbe } = await load('cli.mjs');
+    const { PROBES } = await load('agy.mjs');
+    const path = fakeRunDir(t), output = join(path, 'run');
+    const verdict = await runProbe({ harness: 'agy', probe: `outer-${mode}`, mode: 'print', output, harnessBin: fakeElf(join(path, 'agy')), hostEnv: { HOME: path },
+      harnessExec: () => [process.execPath, FAKE_AGY, MAIN_MODEL], network: () => ['lo'] });
+    assert.equal(verdict.passed, true, JSON.stringify(verdict.checks.filter((c) => c.status !== 'passed')));
+    assert.deepEqual(exercised(verdict), { SessionStart: true, Stop: true });
+    const [turn] = PROBES[`outer-${mode}`].print.turns({ marker: 'm' });
+    assert.ok(turn.settleMs >= PROBES[`outer-${mode}`].expect().outer.maxLifetimeMs, 'the driver watches for at least the containment bound after agy exits');
+  });
+}

@@ -270,3 +270,58 @@ test('a native-only fake agy run has no relay entry and completes', { skip: !has
   assert.equal(verdict.checks.find((c) => c.name === 'schedule')?.status, 'passed', JSON.stringify(verdict.checks));
   assert.deepEqual(Object.keys(verdict.findings.schedule.byEvent).sort(), ['SessionStart', 'Stop']);
 });
+
+test('a fake agy print delivery run through cli.mjs is one agy -p process, needs no tmux and passes its verdict as print', { timeout: 120000 }, async (t) => {
+  // Break caught: a print run recorded as interactive, driven through the TUI, or whose expectations are weaker than the interactive ones.
+  const path = realpathSync(scratch(t));
+  const { runProbe } = await load('cli.mjs');
+  const { PROBES } = await load('agy.mjs');
+  const output = join(path, 'run');
+  const verdict = await runProbe({ harness: 'agy', probe: 'delivery', mode: 'print', output, harnessBin: fakeElf(join(path, 'agy')), hostEnv: { HOME: path },
+    harnessExec: () => [process.execPath, FAKE_AGY, MAIN_MODEL], network: () => ['lo'] });
+  assert.equal(verdict.passed, true, JSON.stringify(verdict.checks.filter((c) => c.status !== 'passed')));
+  assert.equal(verdict.sessionMode, 'print');
+  assert.deepEqual(verdict.checks.map((c) => c.name).filter((name) => /context|observers|stop allowed|registry/.test(name)), ['context SessionStart', 'observers', 'stop allowed', 'registry row']);
+  assert.equal(PROBES.delivery.print.expect, PROBES.delivery.expect);
+  assert.deepEqual(readdirSync(output).filter((file) => /^(pane-|result-|stderr-)/.test(file)).sort(), ['result-1.json', 'stderr-1.log']);
+  assert.deepEqual(timelineOf(join(output, 'timeline.jsonl')).map((line) => line.source === 'driver' ? `${line.kind} ${line.turn}` : line.source === 'hook' ? `${line.edge} ${line.event}` : `model ${line.main}`),
+    ['turn 1', 'start SessionStart', 'end SessionStart', 'model true', 'model false', 'start Stop', 'end Stop']);
+});
+
+test('the agy print driver resumes the first turn\'s conversation, and refuses a failed turn, a missing id and a resume that changed conversation', async (t) => {
+  // Break caught: a second turn judged as a refire of the first conversation when agy started a new one, or a failed turn read as evidence.
+  const { agyPrintTurns } = await load('agy.mjs');
+  const path = realpathSync(scratch(t)), timeline = join(path, 'timeline.jsonl');
+  const drive = async (results, turns) => {
+    const calls = [];
+    const owner = { run: async (executable, args) => { calls.push([executable, ...args]); return { code: 0, signal: null, stdout: '', stderr: '', ...results[calls.length - 1] }; } };
+    const ids = await agyPrintTurns({ executable: '/agy', args: ['lead'], env: {}, cwd: path, root: path, owner, log: () => {}, timeline, turns });
+    return { calls, ids };
+  };
+  const envelope = (id) => ({ stdout: `${JSON.stringify({ conversation_id: id, status: 'SUCCESS' })}\n` });
+  const { calls, ids } = await drive([envelope('c1'), envelope('c1'), envelope('c2')], [{ prompt: 'one' }, { prompt: 'two', resume: true }, { prompt: 'three' }]);
+  assert.deepEqual(calls, [['/agy', 'lead', '-p', 'one', '--output-format', 'json'], ['/agy', 'lead', '-p', 'two', '--output-format', 'json', '--conversation', 'c1'], ['/agy', 'lead', '-p', 'three', '--output-format', 'json']]);
+  assert.deepEqual(ids.map((turn) => turn.id), ['c1', 'c1', 'c2']);
+  assert.ok(ids.every((turn) => turn.from <= turn.to));
+  const settled = (await drive([envelope('c1'), envelope('c1')], [{ prompt: 'one', settleMs: 60 }, { prompt: 'two', resume: true }])).ids;
+  assert.ok(settled[1].from - settled[0].to >= 55, 'the driver keeps watching for settleMs after a turn\'s process exits');
+  assert.deepEqual(timelineOf(timeline).slice(0, 3).map((line) => [line.source, line.kind, line.turn]), [['driver', 'turn', 1], ['driver', 'turn', 2], ['driver', 'turn', 3]]);
+  await assert.rejects(drive([{ code: 1, stderr: 'authentication required' }], [{ prompt: 'one' }]), /print turn 1 failed; see stderr-1\.log/);
+  await assert.rejects(drive([{ stdout: 'not json' }], [{ prompt: 'one' }]), /print turn 1 returned no conversation_id/);
+  await assert.rejects(drive([{ stdout: '{"status":"SUCCESS"}' }], [{ prompt: 'one' }]), /print turn 1 returned no conversation_id/);
+  await assert.rejects(drive([envelope('c1'), envelope('c2')], [{ prompt: 'one' }, { prompt: 'two', resume: true }]), /print turn 2 resumed conversation c1 but ran in c2/);
+  await assert.rejects(drive([], [{ prompt: 'one', resume: true }]), /the first print turn starts the conversation/);
+});
+
+test('a run its driver failed keeps failing when its directory is judged again', { timeout: 120000 }, async (t) => {
+  // Break caught: `cli.mjs verdict DIR` printing PASS for a pilot whose agy -p exited non-zero after its hooks had run.
+  const path = realpathSync(scratch(t)), output = join(path, 'run'), wrapper = join(path, 'failing-agy.sh');
+  writeFileSync(wrapper, `#!/bin/sh\n'${process.execPath}' '${FAKE_AGY}' '${MAIN_MODEL}' "$@"\ncase "$1" in --version) exit 0;; esac\nexit 3\n`, { mode: 0o755 });
+  const { runProbe } = await load('cli.mjs');
+  const { loadRun, judgeRun } = await load('verdict.mjs');
+  await assert.rejects(runProbe({ harness: 'agy', probe: 'delivery', mode: 'print', output, harnessBin: fakeElf(join(path, 'agy')), hostEnv: { HOME: path },
+    harnessExec: () => ['/bin/sh', wrapper], network: () => ['lo'] }), /print turn 1 failed/);
+  const verdict = judgeRun(loadRun(output));
+  assert.equal(verdict.passed, false);
+  assert.deepEqual(verdict.checks.filter((c) => c.status === 'failed').map((c) => [c.name, c.detail]), [['driver', 'print turn 1 failed; see stderr-1.log']]);
+});

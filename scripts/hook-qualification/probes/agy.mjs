@@ -1,6 +1,6 @@
 // @ts-check
-// agy live probes for cli.mjs: the real agy binary (never hq's launcher), interactive in a private tmux server,
-// against the in-process Gemini stand-in (gemini-stub.mjs) that `prepare` starts and the session's `stop` ends.
+// agy live probes for cli.mjs: the real agy binary (never hq's launcher), interactive in a private tmux server or, for
+// the probes with a `print` program, one `agy -p` process per turn (agyPrintTurns), against the in-process Gemini stand-in (gemini-stub.mjs) that `prepare` starts and the session's `stop` ends.
 // The scratch home holds only agy's settings and first-run state (scratchHome) and the probe's hooks file at
 // ~/.gemini/config/hooks.json, and the environment is built key by key (agyEnvironment). Probes whose verdict
 // reads relay's reply set `capture: true`, so their relay entries run behind agy-capture.mjs; the others run
@@ -14,7 +14,7 @@
 // end line followed by no hook or model line for TURN.quietMs). A turn not complete within TURN.limitMs appends
 // { source: 'driver', kind: 'timeout', turn, waitedMs, at } and the probe sends no further turn. cancel appends
 // { source: 'driver', kind: 'cancel', label, at } just before each Escape. The probe CLI's own phase lines carry
-// no kind.
+// no kind. A print turn writes the same turn line and is complete when its process exits.
 import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, openSync, readFileSync, readSync, closeSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -126,6 +126,44 @@ async function driveTurn(ctx, turn, prompt, { during, until = () => true } = {})
   return false;
 }
 
+/** The conversation_id of agy's `--output-format json` envelope, or null. @param {string} stdout @returns {string|null} */
+function envelopeConversation(stdout) {
+  try { const id = JSON.parse(stdout)?.conversation_id; return typeof id === 'string' && id ? id : null; } catch { return null; }
+}
+
+/**
+ * The agy print driver: one `agy -p` process per turn, with standard input closed. A turn may resume the first turn's
+ * conversation (`--conversation ID`), and must then run in it. Each turn appends the timeline's turn line before its
+ * process starts, leaves result-N.json (agy's JSON envelope) and stderr-N.log in root, and waits `settleMs` after its
+ * process exits (a probe that watches containment past the exit). Returns each turn's conversation id and its window (ms),
+ * from just before its process starts to its exit.
+ * @param {{executable: string, args: string[], env: Record<string, string>, cwd: string, root: string, timeline: string,
+ *   owner: Pick<ReturnType<typeof import('../live.mjs').ownedProcesses>, 'run'>, log: (message: string) => void,
+ *   turns: {prompt: string, resume?: boolean, settleMs?: number}[]}} options
+ * @returns {Promise<{id: string, from: number, to: number}[]>}
+ */
+export async function agyPrintTurns({ executable, args, env, cwd, root, timeline, owner, log, turns }) {
+  if (!turns.length || turns[0].resume) throw new Error('the first print turn starts the conversation');
+  /** @type {{id: string, from: number, to: number}[]} */
+  const ran = [];
+  for (const [offset, { prompt, resume = false, settleMs = 0 }] of turns.entries()) {
+    const number = offset + 1, first = ran[0]?.id, from = Date.now();
+    driverLine({ timeline }, { kind: 'turn', turn: number });
+    const result = await owner.run(executable, [...args, '-p', prompt, '--output-format', 'json', ...(resume ? ['--conversation', first] : [])], { cwd, env });
+    const to = Date.now();
+    writeFileSync(join(root, `result-${number}.json`), result.stdout, { mode: 0o600 });
+    writeFileSync(join(root, `stderr-${number}.log`), result.stderr, { mode: 0o600 });
+    log(`print turn ${number} rc=${result.code ?? result.signal}`);
+    if (result.code !== 0) throw new Error(`print turn ${number} failed; see stderr-${number}.log`);
+    const id = envelopeConversation(result.stdout);
+    if (id === null) throw new Error(`print turn ${number} returned no conversation_id; see result-${number}.json`);
+    if (resume && id !== first) throw new Error(`print turn ${number} resumed conversation ${first} but ran in ${id}`);
+    ran.push({ id, from, to });
+    await delay(settleMs);
+  }
+  return ran;
+}
+
 /** Accepts agy's run_command approval prompt once. @param {any} ctx */
 async function approve(ctx) {
   await ctx.terminal.waitFor('run_command approval prompt', async () => TUI.approval.test(await ctx.terminal.pane()), 60000);
@@ -144,13 +182,22 @@ async function exit(ctx) { await ctx.terminal.submit(TUI.quit); }
 const answer = (main) => () => (/** @type {{main: boolean}} */ request) => ({ text: request.main ? main : 'probe title' });
 
 /**
+ * A probe with a print program: the same subscribers, model and expectations, its turns driven by agyPrintTurns.
+ * @param {any} definition @param {(ctx: any) => {prompt: string, resume?: boolean, settleMs?: number}[]} turns
+ */
+const withPrint = (definition, turns) => ({ ...definition, print: { args: [], turns, expect: definition.expect } });
+
+/** How long an outer probe watches after its turn, past the containment bound its verdict applies. @param {string} mode */
+const outerWatchMs = (mode) => mode === 'timeout' ? 6000 : 3000;
+
+/**
  * outer-timeout and outer-kill: a subscriber hanging past its timeoutMs on SessionStart and Stop, with the relay
  * entries' handler timeout lowered to 3 s (timeout) or the watcher sending SIGTERM to each relay hook process once it
  * is 1 s old (kill). Neither wraps relay in the capture shim, so agy's timeout and the watcher's signal reach relay
  * itself. agy guards no tool call here, so the verdict reads what agy did from the timeline (no `file`).
  * @param {string} mode @returns {any}
  */
-const outer = (mode) => ({
+const outer = (mode) => withPrint({
   harnessTimeoutSeconds: mode === 'timeout' ? 3 : undefined,
   killAfterMs: mode === 'kill' ? 1000 : undefined,
   subscribers: () => [
@@ -163,10 +210,10 @@ const outer = (mode) => ({
     await ready(ctx);
     await ctx.terminal.submit(`probe outer ${ctx.marker}: reply`);
     await ctx.terminal.waitFor('Stop dispatched', ctx.seen(/-hang-turn-end-Stop\.json$/), 120000);
-    await delay(mode === 'timeout' ? 6000 : 3000); await ctx.terminal.snapshot('turn');
+    await delay(outerWatchMs(mode)); await ctx.terminal.snapshot('turn');
     await exit(ctx);
   },
-});
+}, (ctx) => [{ prompt: `probe outer ${ctx.marker}: reply`, settleMs: outerWatchMs(mode) }]);
 
 /** The stop-fail-open phases, in order, each naming the cause its Stop should show. */
 const FAIL_OPEN = Object.freeze([{ name: 'missing', cause: 'missing' }, { name: 'timeout', cause: 'timeout' }, { name: 'denial', cause: 'denial' }]);
@@ -185,7 +232,7 @@ const hasToolResult = (body) => (body?.contents ?? []).some((/** @type {any} */ 
 /** @type {Record<string, any>} */
 export const PROBES = {
   // The notice must reach the first main request intact; the allowing guard gives the block its Stop guard row.
-  delivery: {
+  delivery: withPrint({
     capture: true,
     subscribers: (/** @type {any} */ ctx) => [
       { name: 'ss-notice', role: 'notice', kinds: ['session-start'], mode: ['notice', '10000', `SS${ctx.marker}`] },
@@ -202,9 +249,9 @@ export const PROBES = {
       await delay(2000); await ctx.terminal.snapshot('turn');
       await exit(ctx);
     },
-  },
+  }, (ctx) => [{ prompt: `probe delivery ${ctx.marker}: reply` }]),
   // Two turns, each denied at executionNum 0 with a fresh marker and allowed on the re-fire; a native recorder beside relay.
-  'stop-retry': {
+  'stop-retry': withPrint({
     capture: true,
     subscribers: (/** @type {any} */ ctx) => [stopGuard({ mode: ['stopguard', 'first', ctx.timeline] })],
     natives: (/** @type {any} */ ctx) => ({ Stop: [{ command: nativeStop(ctx) }] }),
@@ -215,7 +262,7 @@ export const PROBES = {
       for (const turn of [1, 2]) if (!(await driveTurn(ctx, turn, `probe stop retry ${turn} ${ctx.marker}: reply`))) break;
       await exit(ctx);
     },
-  },
+  }, (ctx) => [1, 2].map((turn) => ({ prompt: `probe stop retry ${turn} ${ctx.marker}: reply`, resume: turn > 1 }))),
   // The guard missing, then hanging past its timeoutMs, then denying once with an exact reason: one turn per phase.
   'stop-fail-open': {
     capture: true,
@@ -337,7 +384,8 @@ export async function prepare(ctx) {
     const version = versionIn(reported.stdout);
     if (!version) throw new Error(`agy --version printed no version: ${reported.stdout.trim()}`);
     const command = ['env', '-i', ...Object.entries(env).map(([key, value]) => `${key}=${value}`), executable, ...leading].map(shellQuote).join(' ');
-    return { version, command, executable: binary, env, stop: () => stub.stop(),
+    // printArgs: what comes before a print turn's own arguments (nothing for the binary itself).
+    return { version, command, executable, printArgs: leading, env, stop: () => stub.stop(),
       record: { binary: { path: binary, sha256, version }, model: { variable: BASE_URL_VARIABLE, url: stub.url } } };
   } catch (error) {
     await stub.stop().catch(() => {});
