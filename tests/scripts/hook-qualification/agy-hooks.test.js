@@ -73,12 +73,39 @@ test("hq's file shape parses into relay lines and bridge lines", () => {
   assert.deepEqual(relayLines(table, 'PreToolUse').map((line) => line.event), ['PreToolUse']);
   const start = bridgeLine(table, 'SessionStart');
   assert.deepEqual({ ...start, command: undefined }, { program: '~/.local/bin/agy-hook', event: 'SessionStart', command: undefined,
-    delegates: ['lore hook profile-notice', 'mindful notice session-start'], guard: null, runtime: '/r/v0.6.0/node_modules/relay' });
+    delegates: ['lore hook profile-notice', 'mindful notice session-start'], guard: null, runtime: '/r/v0.6.0/node_modules/relay',
+    interpreter: null, searchPath: null });
   const stop = bridgeLine(table, 'Stop');
   assert.deepEqual([stop.delegates, stop.guard, stop.runtime], [[], 'tasks hook claim-guard', '/r/v0.5.0/node_modules/relay']);
   assert.deepEqual(bridgeLine(table, 'PreToolUse').delegates, []);
   assert.equal(bridgeLine({ Stop: [{ command: '/bin/x' }] }, 'Stop'), null);
   assert.throws(() => bridgeLine({ Stop: [{ command: 'agy-hook Stop' }, { command: 'agy-hook Stop' }] }, 'Stop'), /2 bridge lines/);
+});
+
+test('the bridge line hq starts by interpreter path, with its search path, is read whole', () => {
+  // Break caught: the interpreter hides the bridge, or the list is dropped, so the freezer measures an unread line.
+  const list = '/home/u/.local/bin:/home/u/bin:/usr/bin:/bin';
+  const table = {
+    SessionStart: [{ command: `/usr/bin/python3 ~/.local/bin/agy-hook SessionStart --runtime /r/relay --search-path ${list} --delegate 'lore hook profile-notice' --delegate 'mindful notice session-start'` }],
+    Stop: [{ command: '/x/harness-state-refresh' }, { command: `/usr/bin/python3 ~/.local/bin/agy-hook Stop --runtime /r/relay --search-path ${list} --guard 'tasks hook claim-guard'` }],
+  };
+  const read = { program: '~/.local/bin/agy-hook', runtime: '/r/relay', interpreter: '/usr/bin/python3', searchPath: list.split(':') };
+  assert.deepEqual(bridgeLine(table, 'SessionStart'), { ...read, event: 'SessionStart', command: table.SessionStart[0].command,
+    delegates: ['lore hook profile-notice', 'mindful notice session-start'], guard: null });
+  assert.deepEqual(bridgeLine(table, 'Stop'), { ...read, event: 'Stop', command: table.Stop[1].command, delegates: [], guard: 'tasks hook claim-guard' });
+});
+
+test('a bridge line in neither of its two forms is refused', () => {
+  const stop = (command) => () => bridgeLine({ Stop: [{ command }] }, 'Stop');
+  // The inherited PATH would choose this interpreter, which the search path exists to prevent.
+  assert.throws(stop('python3 /x/agy-hook Stop --search-path /usr/bin'), /unknown bridge interpreter python3/);
+  assert.throws(stop('/opt/python3 /x/agy-hook Stop --search-path /usr/bin'), /bridge interpreter \/opt\/python3/);
+  assert.throws(stop('/usr/bin/python3 /x/agy-hook Stop'), /interpreter and --search-path come together/);
+  assert.throws(stop('/x/agy-hook Stop --search-path /usr/bin'), /interpreter and --search-path come together/);
+  assert.throws(stop('/usr/bin/python3 /x/agy-hook Stop --search-path bin:/usr/bin'), /absolute directories/);
+  assert.throws(stop('/usr/bin/python3 /x/agy-hook Stop --search-path /usr/bin:'), /absolute directories/);
+  assert.throws(stop('/x/agy-hook Stop --other x'), /unknown bridge flag/);
+  assert.equal(bridgeLine({ Stop: [{ command: '/usr/bin/python3 /x/other Stop' }] }, 'Stop'), null);
 });
 
 test('a generated file reads back through the same parsers, captured or not', () => {
