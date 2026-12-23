@@ -124,6 +124,9 @@ function judgeConditions(r, where, manifest, c, failures, incomplete, rows) {
     if (manifest.schedule.kind === 'parallel' && manifest.branches.length > 1 && pair.baseline.some((/** @type {any} */ s) => !overlapped(s.branches))) {
       failures.push(`${where}: ${name} baseline branches did not overlap; a parallel event was serialized`);
     }
+    if (manifest.schedule.kind === 'serial' && manifest.branches.length > 1 && !pair.baseline.every((/** @type {any} */ s) => inOrder(s.branches))) {
+      failures.push(`${where}: ${name} baseline branches overlapped; a serial event ran in parallel`);
+    }
     const b = row(`${name} baseline`, pair.baseline.map((/** @type {any} */ s) => s.elapsedMs)), x = row(`${name} candidate`, pair.candidate.map((/** @type {any} */ s) => s.elapsedMs));
     for (const [q, bound] of /** @type {[('p95'|'p99'|'max'), string][]} */ ([['p95', 'p95DeltaMs'], ['p99', 'p99DeltaMs'], ['max', 'maxDeltaMs']])) {
       if (bounds[bound] !== undefined && x[q] - b[q] > bounds[bound]) failures.push(`${where}: ${name} ${q} delta ${ms(x[q] - b[q])} > ${bounds[bound]} ms`);
@@ -253,6 +256,13 @@ function judgeCandidateBranch(r, where, branch, failures) {
 function overlapped(branches) {
   if (!Array.isArray(branches) || branches.length < 2) return false;
   return Math.max(...branches.map((b) => b.startedMs)) < Math.min(...branches.map((b) => b.startedMs + b.elapsedMs));
+}
+
+/** Each branch started only once the one before it had finished. @param {{startedMs: number, elapsedMs: number}[]|undefined} branches */
+function inOrder(branches) {
+  if (!Array.isArray(branches) || branches.length < 2) return false;
+  const byStart = [...branches].sort((a, b) => a.startedMs - b.startedMs);
+  return byStart.slice(1).every((b, i) => b.startedMs >= byStart[i].startedMs + byStart[i].elapsedMs);
 }
 
 if (isEntry(import.meta.url)) {
