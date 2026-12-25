@@ -87,6 +87,26 @@ test('unconfirmed output uses the receipt label and keeps its machine state', as
   assert.equal(result.json.entry.state, 'unconfirmed');
   assert.match(result.text, new RegExp(`^${q.id} handed, receipt not confirmed$`, 'm'));
 });
+test('answer and defer requests draw their ids and time in call order', async (t) => {
+  const p = await tempState(t), socketPath = join(p.stateDir, 'serve.sock');
+  const { inbox } = await openInbox({ stateDir: p.stateDir, clock: () => NOW, expectAnswers });
+  const server = await serveSocket({ inbox, socketPath, processOps: createProcessOps(), reattachMs: 60000, log: () => {} });
+  t.after(() => server.close());
+  await inbox.setPresence('away');
+  // One sequence across both actions, so the defer also shows that the answer drew exactly two ids.
+  const [first, second, third] = [1, 2, 3].map((n) => `00000000-0000-4000-8000-00000000000${n}`), ids = [first, second, third];
+  const send = async (action, callId, values = []) => {
+    const q = questionMessage({ body: { native: { harness: 'claude-code', sessionId: 's1', callId } } });
+    await inbox.ask(q, { handback: false, waiter: HANDLE });
+    await runInbox({ action, args: [q.id, ...values], socketPath, newId: () => ids.shift(), clock: () => NOW + 5 });
+    return inbox.get(q.id);
+  };
+  const { answer } = await send('answer', 'toolu_1', ['q1=o2']);
+  assert.deepEqual([answer.body.answerId, answer.id, answer.createdAt], [first, second, NOW + 5]);
+  const { message } = (await send('defer', 'toolu_2')).messages.at(-1);
+  assert.deepEqual([message.kind, message.id, message.createdAt], ['defer', third, NOW + 5]);
+  assert.deepEqual(ids, []);
+});
 test('undeliverable output includes the saved answer and recorded reason', { timeout: 30000 }, async (t) => {
   const { socketPath, q, asker } = await setup(t);
   const answer = await runInbox({ action: 'answer', args: [q.id, 'q1=o2'], socketPath });
