@@ -99,7 +99,7 @@ type Entry = QuestionEntry | NoticeEntry | AddressedNoticeEntry | HoldEntry | Br
 type Presence = { mode: 'here' | 'away'; updatedAt: number };
 ```
 
-Questions contain 1–4 items; `single` and `multi` items have 2–4 options. Item IDs and option IDs are unique within their containers, and answers use option IDs rather than labels or positions. Unknown optional message fields are ignored, whereas unknown durable entry fields on disk are rejected. An `'answered'` outcome supplies every item; `'declined'` supplies `{}`. An `'authorization'` answer is local-only (`LOCAL_ONLY` over proxied HTTP), and even a saved answer grants no authority; a remote client may decline or defer. Raw harness payloads, transcripts, and environment values are never persisted.
+Questions contain 1–4 items; `single` and `multi` items have 2–4 options. Item IDs and option IDs are unique within their containers, and answers use option IDs rather than labels or positions. Unknown optional message fields are ignored, whereas unknown durable entry fields on disk are rejected. An `'answered'` outcome supplies every item; `'declined'` supplies `{}`. An `'authorization'` answer is local-only (`LOCAL_ONLY` from surface `phone`), and even a saved answer grants no authority; a remote client may decline or defer. Raw harness payloads, transcripts, and environment values are never persisted.
 
 ### Addressed question storage
 
@@ -122,8 +122,11 @@ expires at its delivery deadline. Withdrawal and receipt stop future attempts.
 `RELAY_ADDRESSED_ADMISSION` is a service setting. It accepts `0` (the default)
 or `1`. Enabling admission permits new addressed entries, including replacements.
 Disabling admission after use leaves the capable reader able to recover existing
-entries. Keep production admission off while an older rollback reader could open
-the same store. An older reader can quarantine addressed entries.
+entries. Keep production admission off until every relay version that can open
+the live store, including any the host's service rollback allows, round-trips
+the new entries without quarantine or rewrite
+([inbox-service runbook](runbooks/inbox-service.md#versions-that-can-open-the-live-store)).
+An older reader can quarantine addressed entries.
 
 ## Lifecycle
 
@@ -178,7 +181,11 @@ A consumer outside relay, such as a phone adapter, may rely on `hello` and seven
 
 **Negotiation.** `hello` takes the versions the caller speaks and replies `{protocol: 1, schema: 1, relay: "<package version>"}`. `protocol` is the highest version in `protocols` that the service supports. `schema` is the message schema number (`relay:interaction/message/<n>`); the entry shape is covered by `protocol`. `relay` is for diagnostics, and clients must not branch on it. When the service supports none of the requested versions, the reply is `{ok: false, error: {code: "UNSUPPORTED_PROTOCOL", message}, supported: [1]}`. A malformed `protocols` is `INVALID_REQUEST`. `hello` writes nothing and changes nothing about the connection, and the service does not require it: relay's own CLI and hook routes ship with the service and do not send it. A relay older than this protocol answers `hello` with `UNKNOWN_OP`.
 
-**Public view.** Every reply and push of a public operation is relay's public view. Connector ownership never appears: `route` reads `{handback: true, waiter: null}` on a connector-owned question. Hidden kinds (addressed questions and notices, holds, broadcasts and launches) are absent from `list` and `watch` and read as `NOT_FOUND` through `get`, `answer` and `defer`.
+**Public view.** Every reply and push of a public operation is relay's public view. Connector ownership never appears: `route` reads `{handback: true, waiter: null}` on a connector-owned question. Hidden kinds (addressed questions and notices, holds, broadcasts and launches) are absent from `list` and `watch` and read as `NOT_FOUND` through `get`, `answer` and `defer`. Agent summaries are not part of the protocol: a consumer that shows them reads [`relay list --json`](api.md#registry-consumers-relay-list---json).
+
+**Cursors and connections.** `seq` values are durable across a service restart, so a `since` cursor taken before a restart stays valid after it. Closing a connection that sent only public operations never changes inbox state.
+
+**Answering surface.** The caller asserts the answering surface in `body.surface`. A phone adapter sends `phone` for an authenticated tailnet request and `desktop` for a loopback one. It derives the value on its server from the HTTP request, never from browser JSON, as [built-in HTTP](#http-protocol-and-guard) does. Relay enforces `LOCAL_ONLY` on that value under same-user socket trust; it does not authenticate the HTTP caller.
 
 **Error classes.** An error reply falls into one of three classes, and the presence of an `entry` key is part of the contract:
 
