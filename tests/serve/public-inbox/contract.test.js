@@ -8,48 +8,20 @@ import * as fs from 'node:fs/promises';
 import net from 'node:net';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { INBOX_PROTOCOLS, connectInbox, replyMessage } from 'relay/inbox-client';
+import { INBOX_PROTOCOLS, connectInbox } from 'relay/inbox-client';
 import { endLaunch, makeLaunch } from '../../../src/interaction/launch.js';
 import { inboxPaths, loadStore } from '../../../src/interaction/store.js';
 import { expectAnswers } from '../../../src/routes/index.js';
-import { connectSocket } from '../../../src/serve/client.js';
 import { openInbox } from '../../../src/serve/inbox.js';
 import { codexQuestion, owner } from '../../fixtures/codex-question.js';
-import { HANDLE, addressedNotice, addressedQuestion, addressedRegistry, noticeMessage, questionMessage, uuid } from '../../fixtures/interaction.js';
+import { answerTo, askDetached, askHandback, assertRefused, connect, deferOf, internal, lasting } from '../../fixtures/inbox-scene.js';
+import { HANDLE, addressedNotice, addressedQuestion, addressedRegistry, noticeMessage, uuid } from '../../fixtures/interaction.js';
 import { tempState } from '../../fixtures/relay-state.js';
 import { startServe } from '../../fixtures/serve-instance.js';
 import { until } from '../../fixtures/wait.js';
 
 const LOCAL_USER = { kind: 'local-user' };
-const lasting = (body = {}) => ({ createdAt: Date.now(), body: { expiresAt: Date.now() + 3_600_000, ...body } });
-async function connect(t, { env }, options = {}) {
-  const phone = await connectInbox({ env, ...options });
-  t.after(() => phone.close());
-  return phone;
-}
-async function internal(t, { ready }) {
-  const client = await connectSocket(ready.socketPath);
-  t.after(() => client.close());
-  return client;
-}
-async function ask(client, message, route) {
-  const reply = await client.request('ask', { message, ...route });
-  assert.equal(reply.entry?.state, 'pending', JSON.stringify(reply));
-  return reply.entry;
-}
-const askDetached = (client, body) => ask(client, questionMessage(lasting({ native: null, ...body })), { waiter: null, handback: false });
-// A hook's question, which the inbox takes only while the user is away.
-const askHandback = (client) => ask(client, questionMessage(lasting()), { waiter: HANDLE, handback: true });
-const answerTo = (entry, body = {}, surface = 'phone') => replyMessage(entry, 'answer', surface,
-  { answerId: uuid(), outcome: 'answered', artifactRevision: null, values: { q1: { type: 'choice', optionIds: ['o2'] } }, ...body });
-const deferOf = (entry) => replyMessage(entry, 'defer', 'phone', {});
 const ids = ({ entries }) => entries.map((entry) => entry.id);
-// A refusal carries its entry, which is what sets it apart from a request error or a fault.
-function assertRefused(reply, code, entry, detail = {}) {
-  const { reqId, error, ...rest } = reply;
-  assert.equal(error?.code, code, JSON.stringify(reply));
-  assert.deepEqual(rest, { ok: false, entry, ...detail });
-}
 
 test('negotiation: the default and a pinned version connect, and an unsupported one is refused with supported', async (t) => {
   const service = await startServe(t);
