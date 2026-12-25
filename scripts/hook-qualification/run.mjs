@@ -16,14 +16,15 @@
 // per platform). --route selects routes, never their workload.
 import { spawnSync, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { cpus, tmpdir } from 'node:os';
 import { isEntry } from './entry.mjs';
 import { statistics } from './statistics.mjs';
 import { validateManifest, checkAddition, checkDeployedBranch, checkNotices, checkObservers, checkRetainedWork, declaredCandidateBranches, eventRelayed, presentsInDispatch, runBaseline, workLists } from './baseline.mjs';
-import { failureDiagnostic, judge } from './judge.mjs';
+import { classifySingleRuntime, failureDiagnostic, judge } from './judge.mjs';
+import { checkPreflightLoad, readLoadSnapshot, requireContention, resolvePreflightLimit, summarizeLoad } from './contention.mjs';
 import { packageFiles } from './deployment.mjs';
 import { CANDIDATE_HOOK_PATH, renderTemplate, selectPrograms } from './candidate-config.mjs';
 import { routeOf } from './hook-settings.mjs';
@@ -166,17 +167,36 @@ export function failureReplyKind({ adapter, harness, event, stdout, stderr, exit
 }
 
 /** @param {string[]} argv */
-function parse(argv) {
+export function parseArgs(argv) {
   /** @type {Record<string, any>} */
   const options = { route: [] };
   for (let i = 0; i < argv.length; i++) {
     const key = argv[i];
-    if (['--pilot', '--measure', '--prepare'].includes(key)) options[key.slice(2)] = true;
+    if (['--pilot', '--measure', '--prepare', '--require-idle', '--allow-contested'].includes(key)) options[key.slice(2)] = true;
     else if (key === '--route' && i + 1 < argv.length) options.route.push(argv[++i]);
-    else if (['--candidate', '--baseline-manifest', '--workload', '--output', '--one', '--state-link'].includes(key) && i + 1 < argv.length) options[key.slice(2)] = argv[++i];
+    else if (key === '--max-load-per-core' && i + 1 < argv.length) {
+      const raw = argv[++i];
+      const value = Number(raw);
+      if (raw.trim() === '' || !Number.isFinite(value) || value <= 0) refuse(`--max-load-per-core must be a positive finite number, got ${JSON.stringify(raw)}`);
+      options.maxLoadPerCore = value;
+    } else if (['--candidate', '--baseline-manifest', '--workload', '--output', '--one', '--state-link'].includes(key) && i + 1 < argv.length) options[key.slice(2)] = argv[++i];
     else refuse(`unknown or incomplete option ${key}`);
   }
+  if (options['require-idle'] && options.maxLoadPerCore !== undefined) refuse('--require-idle and --max-load-per-core are mutually exclusive');
   return options;
+}
+
+/**
+ * Whether an existing route result file should be skipped, run fresh, or re-measured.
+ * Matching measure results are re-measured iff inconclusive on their own; passed routes and
+ * genuine idle misses / hard failures are kept.
+ * @param {{ prior: any, commit: string, manifestSetSha256: string, mode: 'pilot'|'measure', workload: any }} options
+ * @returns {'run'|'skip'|'remeasure'}
+ */
+export function priorRouteAction({ prior, commit, manifestSetSha256, mode, workload }) {
+  if (!(prior && prior.candidate?.commit === commit && prior.manifestSetSha256 === manifestSetSha256 && prior.mode === mode)) return 'run';
+  if (mode === 'pilot') return 'skip';
+  return classifySingleRuntime(prior, workload) === 'inconclusive' ? 'remeasure' : 'skip';
 }
 
 /** A host's manifest set: one frozen manifest per route, sharing the host. @param {string} file */
@@ -227,16 +247,32 @@ function deployedDigestOf(manifest, setDir) {
 
 /** git in a clean environment, so an inherited GIT_DIR cannot redirect it. @param {string} dir @param {string[]} args */
 const git = (dir, args) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: process.env.HOME ?? '/', GIT_CONFIG_NOSYSTEM: '1' } }).trim();
-const load = () => { try { return readFileSync('/proc/loadavg', 'utf8').trim(); } catch { return 'unavailable'; } };
 
 // ---- one route ----
 
-/** @param {Record<string, any>} options */
-async function runRoute(options) {
+/** @param {Record<string, any>} options @param {{ readLoad?: () => string, cpuCount?: () => number }} [deps] */
+async function runRoute(options, { readLoad = readLoadSnapshot, cpuCount = () => cpus().length } = {}) {
+  const workloadFile = resolve(String(options.workload)), workload = JSON.parse(readFileSync(workloadFile, 'utf8')), q = workload.qualification;
+  const contention = requireContention(workload);
+  const pilot = options.pilot === true;
+  const cpuTotal = cpuCount();
+  if (!pilot) {
+    const preflight = checkPreflightLoad({
+      loadText: readLoad(),
+      cpus: cpuTotal,
+      contention,
+      requireIdle: options['require-idle'] === true,
+      maxLoadPerCore: options.maxLoadPerCore,
+      allowContested: options['allow-contested'] === true,
+    });
+    if (!preflight.ok) {
+      process.stderr.write(`${preflight.message}\n`);
+      return 75;
+    }
+  }
   const setFile = resolve(String(options['baseline-manifest'])), setDir = dirname(setFile);
   const manifest = manifestsOf(setFile).find((m) => routeKey(m) === options.one) ?? refuse(`no manifest for ${options.one}`);
-  const workloadFile = resolve(String(options.workload)), workload = JSON.parse(readFileSync(workloadFile, 'utf8')), q = workload.qualification;
-  const candidate = resolve(String(options.candidate)), out = resolve(String(options.output)), pilot = options.pilot === true;
+  const candidate = resolve(String(options.candidate)), out = resolve(String(options.output));
   const fixture = resolve(setDir, manifest.fixture), fixtureBin = join(fixture, 'bin'), fixtureConfig = join(fixture, 'config');
   const node = process.execPath, runtime = process.version, harness = manifest.harness, event = manifest.event, nativeEvent = event.split(':', 1)[0];
   becomeHarness(harness);
@@ -401,7 +437,7 @@ async function runRoute(options) {
       stderr: side === 'candidate' ? relay?.stderr ?? '' : '', stateDir: state,
       branches: r.branches.map(({ name, startedMs, elapsedMs }) => ({ name, startedMs, elapsedMs })) };
   };
-  const loadLog = /** @type {Record<string, string>} */ ({ start: load() });
+  const loadLog = /** @type {Record<string, string>} */ ({ start: readLoad() });
   const counts = pilot
     ? { warmups: 0, warm: 1, cold: 1, missing: 1, timeout: 1, batches: 1, alone: 1, noneWarmups: 0, none: 1 }
     : { warmups: q.conditions.warm.warmups, warm: q.conditions.warm.samples, cold: q.conditions.cold.samples, missing: q.conditions.missing.samples, timeout: q.conditions.timeout.samples,
@@ -423,7 +459,7 @@ async function runRoute(options) {
     conditions.supervisorAlone.push({ startupMs: t1 - t0, runMs: t2 - t1, cleanupMs: (result.timings?.cleanupMs ?? 0) + (t3 - t2), combinedMs: t3 - t0,
       cleanup: result.cleanup === 'complete' && closed.cleanup === 'complete' ? 'complete' : 'failed' });
   }
-  loadLog.supervisorAlone = load();
+  loadLog.supervisorAlone = readLoad();
 
   // Warm serial: one runtime directory per side, interleaved samples after excluded warmups.
   const warmBase = stateDir('warm-baseline'), warmCand = stateDir('warm-candidate');
@@ -437,7 +473,7 @@ async function runRoute(options) {
       if (i >= counts.warmups) { conditions.warm.baseline.push(b); conditions.warm.candidate.push(c); }
     }
   } finally { await warmService?.close(); }
-  loadLog.warm = load();
+  loadLog.warm = readLoad();
 
   // Fresh-process cold: every sample a new process and its own runtime directory.
   conditions.cold = { baseline: [], candidate: [] };
@@ -447,7 +483,7 @@ async function runRoute(options) {
     try { conditions.cold.candidate.push(await sample(candidateEvent, state, 'candidate', await fresh(service))); }
     finally { await service?.close(); }
   }
-  loadLog.cold = load();
+  loadLog.cold = readLoad();
 
   const refusable = adapter.replies[nativeEvent]?.refuse === true;
   /** @param {any} relay */
@@ -467,7 +503,7 @@ async function runRoute(options) {
     conditions.missing.push({ elapsedMs: r.elapsedMs, ok: exitOf(relay.status) !== null && r.survivors.length === 0 && /EXECUTABLE_NOT_FOUND/.test(`${relay.stdout}${relay.stderr}`),
       expected: expectedFailure, observed, fallback: seen > expected.candidate - 1, survivors: r.survivors, ...replyOf(relay) });
   }
-  loadLog.missing = load();
+  loadLog.missing = readLoad();
 
   // Timeout with a grandchild: the group is contained within the bound and nothing survives it. On
   // agy Stop the reply must also be relay's fail-open reply.
@@ -485,7 +521,7 @@ async function runRoute(options) {
     conditions.timeout.push({ elapsedMs: r.elapsedMs, ok: exitOf(relay.status) !== null && lines(e.RELAY_QUAL_GRANDCHILD_FILE).length > 0 && reply.observed === reply.expected,
       cleanup: alive.length === 0 && r.survivors.length === 0 ? 'complete' : 'failed', survivors: [...r.survivors, ...alive.map((pid) => `grandchild ${pid}`)], ...reply, ...replyOf(relay) });
   }
-  loadLog.timeout = load();
+  loadLog.timeout = readLoad();
 
   // Concurrent: batches of calls at once per side, sharing that side's registry.
   const batchSize = q.conditions.concurrent.batchSize, concBase = stateDir('concurrent-baseline'), concCand = stateDir('concurrent-candidate');
@@ -501,7 +537,7 @@ async function runRoute(options) {
       conditions.concurrent.candidate.push(...batch);
     }
   } finally { await concService?.close(); }
-  loadLog.concurrent = load();
+  loadLog.concurrent = readLoad();
 
   // No-subscriber relay paths and the direct native reader: required diagnostics, never gated.
   const none = /** @type {any} */ ({ candidate: [], native: [], failures: [], starts: {} });
@@ -532,11 +568,12 @@ async function runRoute(options) {
     none.starts[name] = probe.started;
   }
   conditions.noSubscriber = none;
-  loadLog.end = load();
+  loadLog.end = readLoad();
 
+  const contested = summarizeLoad(loadLog, cpuTotal, contention);
   const result = {
     schema: 1, mode: pilot ? 'pilot' : 'measure', route: { harness, event, ...(manifest.case === undefined ? {} : { case: manifest.case }), outerMs }, host: execFileSync('uname', ['-n'], { encoding: 'utf8' }).trim(), runtime, node, timeoutMs: q.timeoutMs,
-    cpus: cpus().length, load: loadLog, harnessAncestor,
+    cpus: cpuTotal, load: loadLog, contested, harnessAncestor,
     candidate: { path: candidate, commit: git(candidate, ['rev-parse', 'HEAD']), dirty: git(candidate, ['status', '--porcelain', '--untracked-files=no']).length > 0,
       entry: join(candidate, 'bin/relay.js'), configSha256: manifest.candidate.configSha256, measuredConfigSha256: sha(candidateConfig), selected },
     manifest, manifestSetSha256: sha(setFile), workloadSha256: sha(workloadFile), deployedDigest, workLists: lists, fixtures,
@@ -549,7 +586,10 @@ async function runRoute(options) {
     derivedConfigs: { missing: sha(missingConfig), timeout: sha(hangConfig) }, payloadBytes: Buffer.byteLength(payload), conditions,
     label: 'synthetic transport evidence: fixture bodies stand in for policy commands, whose own cost is replayed before each policy cutover',
   };
-  writeFileSync(join(out, routeDir(manifest), `${runtime}${pilot ? '-pilot' : ''}.json`), `${JSON.stringify(result, null, 2)}\n`);
+  const resultFile = join(out, routeDir(manifest), `${runtime}${pilot ? '-pilot' : ''}.json`);
+  const tmpFile = `${resultFile}.tmp-${process.pid}`;
+  writeFileSync(tmpFile, `${JSON.stringify(result, null, 2)}\n`);
+  renameSync(tmpFile, resultFile);
   return 0;
 }
 
@@ -586,15 +626,27 @@ function table(result) {
     `  load ${JSON.stringify(result.load)}`].join('\n');
 }
 
-async function main() {
-  const options = parse(process.argv.slice(2));
+/**
+ * Entry point for route qualification. Accepts injectable load/CPU/spawn deps for deterministic tests.
+ * @param {string[]} argv
+ * @param {{ readLoad?: () => string, cpuCount?: () => number, spawnRoute?: (manifest: any, args: string[], opts: { timeout: number }) => { status: number|null, signal?: string|null, error?: Error } }} [deps]
+ */
+export async function runMain(argv, deps = {}) {
+  const {
+    readLoad = readLoadSnapshot,
+    cpuCount = () => cpus().length,
+    spawnRoute = (_m, args, { timeout }) => spawnSync(process.execPath, args, { stdio: ['ignore', 'inherit', 'inherit'], timeout, killSignal: 'SIGKILL' }),
+  } = deps;
+  const options = parseArgs(argv);
   if (!options.output) refuse('--output DIR is required');
   const workloadFile = options.workload ?? join(HERE, 'workload.json');
   if (options.prepare) { prepare(resolve(String(options.output)), JSON.parse(readFileSync(workloadFile, 'utf8'))); return 0; }
   if (!options.candidate || !options['baseline-manifest'] || !options.workload) refuse('--candidate, --baseline-manifest and --workload are required');
   if (options.pilot === options.measure) refuse('choose exactly one of --pilot and --measure');
-  if (options.one) return runRoute(options);
+  if (options.one) return runRoute(options, { readLoad, cpuCount });
   const workload = JSON.parse(readFileSync(workloadFile, 'utf8')), out = resolve(String(options.output)), mode = options.pilot ? 'pilot' : 'measure';
+  const contention = requireContention(workload);
+  resolvePreflightLimit({ cpus: cpuCount(), contention, requireIdle: options['require-idle'] === true, maxLoadPerCore: options.maxLoadPerCore });
   const manifests = manifestsOf(resolve(String(options['baseline-manifest'])));
   const known = manifests.map(routeKey);
   for (const r of options.route) if (!known.includes(r)) refuse(`--route ${r} is not in the manifest set (${known.join(', ')})`);
@@ -607,12 +659,29 @@ async function main() {
   for (const m of selected) {
     const file = join(out, routeDir(m), `${process.version}${mode === 'pilot' ? '-pilot' : ''}.json`);
     const prior = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null;
-    if (!(prior && prior.candidate?.commit === commit && prior.manifestSetSha256 === setSha && prior.mode === mode)) {
+    const action = priorRouteAction({ prior, commit, manifestSetSha256: setSha, mode, workload });
+    if (action !== 'skip') {
+      if (action === 'remeasure') process.stdout.write(`${routeKey(m)}: prior result was inconclusive; re-measuring\n`);
+      if (mode === 'measure') {
+        const preflight = checkPreflightLoad({
+          loadText: readLoad(),
+          cpus: cpuCount(),
+          contention,
+          requireIdle: options['require-idle'] === true,
+          maxLoadPerCore: options.maxLoadPerCore,
+          allowContested: options['allow-contested'] === true,
+        });
+        if (!preflight.ok) {
+          process.stderr.write(`${preflight.message}\n`);
+          return 75;
+        }
+      }
       // Each route names itself for its harness (becomeHarness), so its hooks have a verified fake harness ancestor.
       const link = presentsInDispatch(m) ? mkdtempSync(join(tmpdir(), 'rq-')) : null;
-      const args = [fileURLToPath(import.meta.url), ...process.argv.slice(2).filter((a, i, all) => a !== '--route' && all[i - 1] !== '--route'), '--one', routeKey(m), ...(link === null ? [] : ['--state-link', link])];
-      const child = spawnSync(process.execPath, args, { stdio: ['ignore', 'inherit', 'inherit'], timeout: workload.qualification.wallMs, killSignal: 'SIGKILL' });
+      const args = [fileURLToPath(import.meta.url), ...argv.filter((a, i, all) => a !== '--route' && all[i - 1] !== '--route'), '--one', routeKey(m), ...(link === null ? [] : ['--state-link', link])];
+      const child = spawnRoute(m, args, { timeout: workload.qualification.wallMs });
       if (link !== null) rmSync(link, { recursive: true, force: true });
+      if (child.status === 75) return 75;
       if (child.status !== 0 || !existsSync(file)) { failed++; process.stdout.write(`${routeKey(m)}: run failed (${child.error?.message ?? `exit ${child.status ?? child.signal}`}); no result written\n`); continue; }
     }
     const result = JSON.parse(readFileSync(file, 'utf8'));
@@ -634,6 +703,6 @@ async function main() {
 }
 
 if (isEntry(import.meta.url)) {
-  try { process.exitCode = await main(); }
+  try { process.exitCode = await runMain(process.argv.slice(2)); }
   catch (error) { process.stderr.write(`run.mjs: ${/** @type {Error} */ (error).message}\n`); process.exitCode = 2; }
 }
