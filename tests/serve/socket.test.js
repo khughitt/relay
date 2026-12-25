@@ -729,3 +729,54 @@ test('quiet-host enter and leave take exact fields and round-trip over the socke
   assert.deepEqual([left.ok, left.state, left.end], [true, 'ended', 'left']);
   assert.equal((await client.request('quiet-host.leave', { id: '9d8e7f6a-5b4c-4d3e-8f2a-1b0c9d8e7f6a' })).error.code, 'NOT_FOUND');
 });
+test('hello chooses the highest supported version', async (t) => {
+  const { client } = await setup(t);
+  const { version } = JSON.parse(await fs.readFile(new URL('../../package.json', import.meta.url), 'utf8'));
+  for (const protocols of [[1], [1, 2]]) {
+    const { reqId, ...reply } = await client.request('hello', { protocols });
+    assert.deepEqual(reply, { ok: true, protocol: 1, schema: 1, relay: version }, JSON.stringify(protocols));
+  }
+});
+// An entry key marks a refusal by the inbox; a version mismatch and a malformed hello are request errors.
+test('hello refuses an unsupported version without an entry key', async (t) => {
+  const { client } = await setup(t);
+  const reply = await client.request('hello', { protocols: [2] });
+  assert.deepEqual([reply.ok, reply.error.code, reply.supported], [false, 'UNSUPPORTED_PROTOCOL', [1]]);
+  assert.equal(Object.hasOwn(reply, 'entry'), false);
+});
+test('a malformed hello is INVALID_REQUEST', async (t) => {
+  const { client } = await setup(t);
+  for (const fields of [{}, ...[[], ['1'], [0], [1.5], [-1], [2 ** 53], '1'].map((protocols) => ({ protocols }))]) {
+    const reply = await client.request('hello', fields);
+    assert.deepEqual([reply.ok, reply.error?.code], [false, 'INVALID_REQUEST'], JSON.stringify(fields));
+    assert.deepEqual([Object.hasOwn(reply, 'entry'), Object.hasOwn(reply, 'supported')], [false, false], JSON.stringify(fields));
+  }
+});
+test('hello writes nothing and leaves the connection as it was', async (t) => {
+  const ctx = await setup(t), notice = noticeMessage(), root = join(ctx.p.stateDir, 'inbox');
+  assert.equal((await ctx.client.request('notify', { message: notice })).ok, true);
+  // A rewrite with the same bytes replaces the file, so its inode is part of the comparison.
+  const stored = async () => Promise.all([join(root, 'seq'), ...(await fs.readdir(join(root, 'entries'))).sort().map((name) => join(root, 'entries', name))]
+    .map(async (path) => [path, (await fs.stat(path)).ino, await fs.readFile(path, 'utf8')]));
+  const before = await stored(), subscribers = ctx.inbox.subscribers();
+  assert.equal(before.length, 2);
+  for (let i = 0; i < 2; i += 1) assert.equal((await ctx.client.request('hello', { protocols: [1] })).ok, true);
+  assert.deepEqual(await stored(), before);
+  assert.equal(ctx.inbox.subscribers(), subscribers);
+  const pushes = []; ctx.client.onPush((m) => pushes.push(m));
+  const q = questionMessage({ createdAt: Date.now(), body: { expiresAt: Date.now() + 3_600_000 } });
+  const asked = await ctx.client.request('ask', { message: q, waiter: HANDLE, handback: false });
+  assert.deepEqual([asked.ok, asked.entry?.state], [true, 'pending']);
+  const listed = await ctx.client.request('list');
+  assert.deepEqual([listed.seq, listed.entries.map((e) => e.id).sort()], [asked.entry.seq, [notice.id, q.id].sort()]);
+  pushes.length = 0;
+  const watched = await ctx.client.request('watch', { since: 0 });
+  assert.deepEqual([watched.ok, watched.seq], [true, listed.seq]);
+  assert.deepEqual(pushes.map((m) => [m.type, m.entry.id]), [['entry', notice.id], ['entry', q.id]]);
+});
+// relay's own CLI and hook routes ship with the service and never negotiate.
+test('operations work without hello', async (t) => {
+  const ctx = await setup(t), fresh = await connectSocket(ctx.socketPath); t.after(() => fresh.close());
+  const listed = await fresh.request('list');
+  assert.deepEqual([listed.ok, listed.entries], [true, []]);
+});

@@ -181,7 +181,7 @@
  * @typedef {{harness: string, version: string, mode: string, platform: string, relayCommit: string|null, configDigest: string}} QualificationTarget
  * @typedef {{events: string[], node: string|null, relay: string, subscribers: string|null}} RelayPair
  * @typedef {RelayPair & {nodeDigest: string|null, binaryDigest: string, configDigest: string|null}} PairDigests
- * @typedef {Error & {code?: string|number, killed?: boolean, signal?: string, stderr?: string, status?: number, entry?: QuestionEntry}} Failure
+ * @typedef {Error & {code?: string|number, killed?: boolean, signal?: string, stderr?: string, status?: number, entry?: QuestionEntry, supported?: readonly number[]}} Failure
  */
 export {};
 
@@ -197,8 +197,8 @@ export {};
  * 'quiet-host.wait':QuietWaitReply, 'quiet-host.detach':Awaited<ReturnType<QuietHost['detach']>>,
  * 'quiet-host.enter':Awaited<ReturnType<QuietHost['enter']>>, 'quiet-host.leave':Awaited<ReturnType<QuietHost['leave']>>}} QuietHostResponses
  * @typedef {Record<'broadcast.open'|'broadcast.lookup'|'broadcast.read'|'broadcast.received'|'broadcast.decide'|'broadcast.status'|'broadcast.check'|'broadcast.close'|'broadcast.enter',Record<string,unknown>>} BroadcastResponses
- * @typedef {AddressedResponses & QuietHostResponses & BroadcastResponses & {ask: {entry: PublicQuestionEntry, passthrough?: false}|{passthrough: true, entry?: never}, handed: {entry: AnsweredEntry}, take: {entry: AnsweredEntry}, confirm: {entry: PublicQuestionEntry}, answer: {entry: PublicQuestionEntry}, defer: {entry: PublicQuestionEntry}, withdraw: {entry: PublicQuestionEntry}, notify: {entry: NoticeEntry}, seen: {entry: NoticeEntry}, list: {seq: number, entries: PublicStoredEntry[]}, get: {entry: PublicStoredEntry}, 'presence.get': {presence: {mode: string, updatedAt: number}}, 'presence.set': {presence: {mode: string, updatedAt: number}}, watch: {seq: number}}} SocketResponses
- * @typedef {{ok: false, error: Refusal & {message: string}, entry?: PublicEntry|null, passthrough?: never}} SocketFailure
+ * @typedef {AddressedResponses & QuietHostResponses & BroadcastResponses & {hello: {protocol: number, schema: number, relay: string}, ask: {entry: PublicQuestionEntry, passthrough?: false}|{passthrough: true, entry?: never}, handed: {entry: AnsweredEntry}, take: {entry: AnsweredEntry}, confirm: {entry: PublicQuestionEntry}, answer: {entry: PublicQuestionEntry}, defer: {entry: PublicQuestionEntry}, withdraw: {entry: PublicQuestionEntry}, notify: {entry: NoticeEntry}, seen: {entry: NoticeEntry}, list: {seq: number, entries: PublicStoredEntry[]}, get: {entry: PublicStoredEntry}, 'presence.get': {presence: {mode: string, updatedAt: number}}, 'presence.set': {presence: {mode: string, updatedAt: number}}, watch: {seq: number}}} SocketResponses
+ * @typedef {{ok: false, error: Refusal & {message: string}, entry?: PublicEntry|null, supported?: readonly number[], passthrough?: never}} SocketFailure
  * @typedef {{type: 'state', entry: PublicQuestionEntry}|{type:'entry',entry:PublicEntry}|{type:'presence',presence:{mode:string,updatedAt:number}}|{type:'agent.entry',entry:AddressedEntry}|{type:'quiet-host.status',status:QuietHostResponses['quiet-host.status']}|({type:'quiet-host.closed'} & QuietWaitReply)} SocketPush
  */
 /**

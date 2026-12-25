@@ -2,7 +2,7 @@
 
 Type: protocol, data model; document types 1.
 
-This document covers the durable interaction inbox of `relay serve`: its message and entry records, the question lifecycle, the local socket protocol, addressed questions and notices between agent sessions, peer runs, the HTTP protocol, and the Claude Code and Codex question routes. Messages and stored entries are `schema: 1`. The HTTP protocol is version 1, the `/v1` in its paths; the socket protocol is currently unversioned. [holds.md](holds.md) covers the quiet-host and broadcast operations on the same socket, [api.md](api.md) the CLI commands and error codes, [registry.md](registry.md) the agent rows and process handles that addressed messages bind to, [adapters.md](adapters.md) the hook routes that present them, and [`inbox-service.md`](runbooks/inbox-service.md) how to operate the service.
+This document covers the durable interaction inbox of `relay serve`: its message and entry records, the question lifecycle, the local socket protocol, addressed questions and notices between agent sessions, peer runs, the HTTP protocol, and the Claude Code and Codex question routes. Messages and stored entries are `schema: 1`. The HTTP protocol is version 1, the `/v1` in its paths; the socket's public operations are protocol version 1, negotiated by `hello` ([Public inbox protocol](#public-inbox-protocol)). [holds.md](holds.md) covers the quiet-host and broadcast operations on the same socket, [api.md](api.md) the CLI commands and error codes, [registry.md](registry.md) the agent rows and process handles that addressed messages bind to, [adapters.md](adapters.md) the hook routes that present them, and [`inbox-service.md`](runbooks/inbox-service.md) how to operate the service.
 
 `relay serve` keeps the inbox under `$STATE/inbox/` and exposes it over a private Unix domain socket (`$STATE/serve.sock`), the CLI (`relay ask`, `relay inbox`, `relay presence`, `relay peer`, `relay addressed`), and an optional guarded loopback/Tailscale HTTP surface. No root package export is added for interaction modules; the packaged JSON Schema is `schemas/interaction/message.schema.json`.
 
@@ -153,6 +153,7 @@ Detached questions (`native: null`, `from: { kind: 'agent', ... }`, `to: { kind:
 
 | `op` | Fields | Result / pushes / errors |
 | --- | --- | --- |
+| `hello` | `protocols` (non-empty array of positive safe integers) | `{protocol, schema, relay}`; see [Public inbox protocol](#public-inbox-protocol). |
 | `ask` | `message` (question), `waiter` (`Handle \| null`), `handback` (`boolean`) | Detached asks require `waiter: null` and `handback: false`, always return `entry`, and create no waiter subscription. Codex native asks on this socket fail with `UNSUPPORTED_ROUTE` in either presence mode. On supported native routes a new ask returns `passthrough: true` while `here`, or `entry` with later `{type: "state", entry}` pushes. Expiry is clamped to `createdAt + 7d` (detached) or `createdAt + 23h` (Claude Code). Identical resends with the same waiter return the saved entry; a resend of an existing native question whose `waiter` handle does not match the recorded waiter fails with `NOT_WAITER`, and reusing an existing entry ID with different question content fails with `ID_CONFLICT`. |
 | `handed` | `id` (question UUID), `waiter` (`Handle`) | `entry`. Invalid IDs return `INVALID_MESSAGE` and notice IDs return `NOT_A_QUESTION`. Only the recorded waiter may take the answer (`NOT_WAITER` otherwise). Replay is idempotent. |
 | `take` | `id` (question UUID) | `entry`; consumes a detached `answered` or `undeliverable` question, or returns its `consumed` entry unchanged. |
@@ -168,6 +169,34 @@ Detached questions (`native: null`, `from: { kind: 'agent', ... }`, `to: { kind:
 Malformed JSON and JSON values other than objects return `INVALID_REQUEST`. A `seen` request pipelined after `notify` on the same connection waits for the notice to be stored.
 
 Restart grants recorded waiters 10 s to reattach before confirmed-dead waiter sweeps withdraw pending questions or mark saved answers `undeliverable`. Detached `ask` messages validate party direction, route, and `createdAt <= serviceNow + 1000` (`INVALID_MESSAGE` otherwise) before replay lookup.
+
+### Public inbox protocol
+
+A consumer outside relay, such as a phone adapter, may rely on `hello` and seven operations of this socket: `list`, `get`, `watch`, `answer`, `defer`, `presence.get` and `presence.set`. Together they are the public inbox protocol, version 1, with the framing, fields and results given above. Every other operation is internal: `ask`, `handed`, `take`, `confirm`, `withdraw`, `notify`, `seen`, and all `agent.`, `quiet-host.` and `broadcast.` operations. The internal operations are private to one relay release.
+
+**Negotiation.** `hello` takes the versions the caller speaks and replies `{protocol: 1, schema: 1, relay: "<package version>"}`. `protocol` is the highest version in `protocols` that the service supports. `schema` is the message schema number (`relay:interaction/message/<n>`); the entry shape is covered by `protocol`. `relay` is for diagnostics, and clients must not branch on it. When the service supports none of the requested versions, the reply is `{ok: false, error: {code: "UNSUPPORTED_PROTOCOL", message}, supported: [1]}`. A malformed `protocols` is `INVALID_REQUEST`. `hello` writes nothing and changes nothing about the connection, and the service does not require it: relay's own CLI and hook routes ship with the service and do not send it. A relay older than this protocol answers `hello` with `UNKNOWN_OP`.
+
+**Public view.** Every reply and push of a public operation is relay's public view. Connector ownership never appears: `route` reads `{handback: true, waiter: null}` on a connector-owned question. Hidden kinds (addressed questions and notices, holds, broadcasts and launches) are absent from `list` and `watch` and read as `NOT_FOUND` through `get`, `answer` and `defer`.
+
+**Error classes.** An error reply falls into one of three classes, and the presence of an `entry` key is part of the contract:
+
+| Class | Shape | Codes in protocol 1 |
+| --- | --- | --- |
+| Refusal: the request was well formed and the inbox declined it | `ok: false` with an `entry` key, `null` when no public entry applies | `get`: `NOT_FOUND`. `answer`: `NOT_FOUND`, `NOT_A_QUESTION`, `ALREADY_ANSWERED` (with `answer`), `WITHDRAWN`, `EXPIRED`, `RELEASED`, `INVALID_ANSWER`, `LOCAL_ONLY`, `STALE` (with `revision`), `ID_CONFLICT`. `defer`: `NOT_FOUND`, `NOT_A_QUESTION`, `ALREADY_ANSWERED` (with `answer`), `WITHDRAWN`, `EXPIRED`, `RELEASED`, `ID_CONFLICT`. |
+| Request error: the caller sent something the protocol does not accept | `ok: false`, no `entry` key | `INVALID_REQUEST` (a line that is not a JSON object, a malformed `hello`, a second `watch`), `UNKNOWN_OP`, `UNSUPPORTED_PROTOCOL` (with `supported`), `INVALID_MESSAGE` (`answer` or `defer` with a message that fails validation or has the wrong kind), `INVALID_INPUT` (a bad `since`, `states` or `mode`) |
+| Service fault: relay could not do its work | `ok: false`, no `entry` key, any other code | `STORE_FAILED` (a write failed; the service stops and must be restarted, and its reply usually does not arrive), `INTERNAL` |
+
+A consumer treats an unknown code by its shape: with an `entry` key it is a refusal, without one it is a service fault.
+
+**Unknown outcomes.** A write (`answer`, `defer`, `presence.set`) whose reply does not arrive, or arrives as a service fault, has an unknown outcome: the change may have been saved. A failed store write is the main case. The service halts on it and closes every connection as it stops, so the caller normally sees its connection close with the request outstanding and no `STORE_FAILED` reply, and the write can still be on disk. Protocol 1 does not promise that a fault reply is delivered. A consumer never reports such a write as rejected. It re-reads once the service is back: an answer retried with the same `answerId` returns the saved entry in every answer-holding state and never creates a second answer, and a deferral or presence change is re-read from the entry or from `presence.get`.
+
+**Compatibility.** One negotiated number covers the operations and the entry shape. The protocol version rises when:
+
+- a public operation, field, push, ordering guarantee or the meaning of an error code is removed, renamed or changed;
+- `schema` changes; or
+- a value is added to an enumeration that entries carry: the entry `kind` values in the public view, `state`, `presentation`, question `class`, item `type`, answer `outcome` and `surface`.
+
+Adding an operation, an optional request field, a reply field, an error code or a push `type` does not raise it. Consumers ignore reply fields and push types they do not know.
 
 ### Addressed socket operations
 
@@ -430,6 +459,7 @@ For `relay ask`, an `undeliverable` entry (including one replayed on waiter reat
 | `NO_SESSION`, `WORKER_SESSION` | `NO_SESSION`: a `relay peer`, `addressed`, `broadcast` or `quiet-host` command that needs an agent session run outside one, or run from a process detached from one; `relay addressed recover` run inside one. `WORKER_SESSION`: `relay peer` or `relay addressed` run from a worker thread. |
 | `UNSUPPORTED_HARNESS`, `SESSION_GONE`, `MESSAGE_TOO_LONG`, `NOT_A_NOTICE` | `relay peer`: an unsupported harness, a wait outliving its session, text over 2,000 characters; `seen` on a question. |
 | `INVALID_MESSAGE`, `INVALID_INPUT`, `INVALID_REQUEST`, `UNKNOWN_OP` | Invalid message schema/party/timestamp, duplicate `AskUserQuestion` prompt text, invalid cursor/presence, or malformed socket frame. |
+| `UNSUPPORTED_PROTOCOL` | `hello` named no public inbox protocol version this relay supports; `supported` lists the ones it does. |
 | `SERVE_RUNNING`, `SERVE_UNAVAILABLE`, `STORE_FAILED` | Existing live `relay serve`, unavailable `$STATE/serve.sock`, or failed durable write requiring restart. |
 | `CLEANUP_FAILED` | `relay serve` exits `1`: a listener or the Codex connector did not close cleanly. |
 | `WATCH_INTERRUPTED` | `relay addressed watch` lost its connection or binding; the message gives the last sequence to resume from with `--since`. |

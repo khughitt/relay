@@ -606,6 +606,7 @@ Interaction error codes (`relay serve`, `relay ask`, `relay inbox`, `relay prese
 | `NO_SESSION`, `WORKER_SESSION` | `NO_SESSION`: a `relay peer`, `addressed`, `broadcast` or `quiet-host` command that needs an agent session run outside one, or run from a process detached from one; `relay addressed recover` run inside one. `WORKER_SESSION`: `relay peer` or `relay addressed` run from a worker thread. |
 | `UNSUPPORTED_HARNESS`, `SESSION_GONE`, `MESSAGE_TOO_LONG`, `NOT_A_NOTICE` | `relay peer`: an unsupported harness, a wait outliving its session, text over 2,000 characters; `seen` on a question. |
 | `INVALID_MESSAGE`, `INVALID_INPUT`, `INVALID_REQUEST`, `UNKNOWN_OP` | Invalid message, native input/presence/cursor, socket frame, or operation. |
+| `UNSUPPORTED_PROTOCOL` | `hello` named no [public inbox protocol](questions.md#public-inbox-protocol) version this relay supports; `supported` lists the ones it does. |
 | `SERVE_RUNNING`, `SERVE_UNAVAILABLE`, `STORE_FAILED` | Existing live service, unavailable socket, or failed durable write requiring restart. |
 | `CLEANUP_FAILED` | `relay serve` exits `1`: a listener or the Codex connector did not close cleanly. |
 | `WATCH_INTERRUPTED` | `relay addressed watch` lost its connection or binding; the message gives the last sequence to resume from with `--since`. |

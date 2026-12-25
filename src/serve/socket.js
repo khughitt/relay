@@ -4,6 +4,7 @@ import { relayError } from '../protocol.js';
 import { ADDRESS_BATCH, validateMember } from '../identity/addressed.js';
 import { validateHandle } from '../handle.js';
 import net from 'node:net';
+import { readFileSync } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -13,6 +14,8 @@ import { lineReader } from './lines.js';
 import {publicView} from './public-entry.js';
 import { checkSocketPath } from './socket-path.js';
 import { checkNoticeSelector, withinReply } from './addressed-notice.js';
+import { MESSAGE_SCHEMA, negotiate } from './public-inbox/index.js';
+const { version } = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
 /** @typedef {import("node:net").Socket & {waiting: Map<string, Owner>, barrier?: Promise<void>, watching?: boolean, unwatch?: () => void, quietWait?: {id:string, attachmentId:string, unsubscribe:()=>void}}} ServiceSocket */
 /** @typedef {{socket: ServiceSocket, previous: Owner|null|undefined, accepted: boolean, refused: boolean}} Owner */
 // relay serve's local socket (docs/questions.md, "Local socket protocol"). A connection that asked a question is that
@@ -112,6 +115,8 @@ export async function serveSocket({ inbox, socketPath, processOps, reattachMs = 
   };
   /** @type {Record<string, (req: Record<string, any>, socket: ServiceSocket) => unknown>} */
   const handlers = {
+    // Stateless and optional: a connection that never sends it is served the same.
+    hello: (req) => ({ protocol: negotiate(req.protocols), schema: MESSAGE_SCHEMA, relay: version }),
     'broadcast.open': (req) => broadcast().open(req),
     'broadcast.lookup': (req) => broadcast().lookup(req),
     'broadcast.read': (req) => broadcast().read(req),
@@ -290,7 +295,8 @@ export async function serveSocket({ inbox, socketPath, processOps, reattachMs = 
         return send(socket, { reqId, ok: false, error: { code, message: message ?? code }, entry: result.entry ?? null, ...detail }, addressed);
       } catch (caught) { const error = /** @type {import('../types.js').Failure} */ (caught);
         if (!error.code) report(error);
-        return send(socket, { reqId, ok: false, error: { code: error.code ?? 'INTERNAL', message: error.code ? error.message : 'internal error' } });
+        return send(socket, { reqId, ok: false, error: { code: error.code ?? 'INTERNAL', message: error.code ? error.message : 'internal error' },
+          ...(error.supported ? { supported: error.supported } : {}) });
       }
     };
     // Public operations enter the inbox queue on dispatch (ask also reserves its waiter).
