@@ -16,6 +16,8 @@ Package `"relay"` exports (`package.json`):
 - `./qualification` (`./src/install/qualification.js`): the schema-2 HookQualification record and route admission, for a settings generator or preflight outside relay ([Route qualification exports](#route-qualification-exports); [adapters.md](adapters.md#route-qualification)).
 - `./qualification/store` (`./src/qualification/index.js`): the host contract store's reader and writers, and the shared observations file's reader, writer declaration and promotion ([Route qualification exports](#route-qualification-exports)).
 - `./fixtures/hook-qualification.json` (`./tests/fixtures/hook-qualification.json`): a valid agy HookQualification record whose unproven checks carry open owners; its routes do not qualify.
+- `./inbox-client` (`./src/serve/public-inbox/client.js`): the client of the [public inbox protocol](questions.md#public-inbox-protocol), for a consumer such as a phone adapter ([Inbox client](#inbox-client)).
+- `./schemas/interaction/message.schema.json`: the JSON Schema of interaction messages, `$id` `relay:interaction/message/1`.
 
 Companion reference documents:
 
@@ -177,6 +179,52 @@ its codes and evidence fields follow the [calling-session contract](#calling-ses
 the clock and absolute deadline pass to the default registry read. `startPid`,
 `platform`, `readRaw` and a zero-argument `readRegistry` provide identity test seams.
 An injected `readRegistry` owns its own read options.
+
+### Inbox client
+
+`relay/inbox-client` connects a program outside relay to the inbox of a running `relay serve`. It exports exactly three names. The operations, entry shape, error classes and unknown-outcome rule are in [questions.md](questions.md#public-inbox-protocol), as are `Message`, `Surface` and `Presence`. `PublicQuestionEntry` is that document's `QuestionEntry` in the public view, and `PublicEntry` is either that or a `NoticeEntry`.
+
+```ts
+INBOX_PROTOCOLS: readonly number[];   // [1]
+connectInbox(options?: { env?: NodeJS.ProcessEnv; signal?: AbortSignal;
+  protocols?: readonly number[] }): Promise<InboxConnection>;
+replyMessage(entry: PublicQuestionEntry, kind: 'answer' | 'defer', surface: Surface,
+  body: Record<string, unknown>, options?: { id?: string; now?: number }): Message;
+
+type InboxConnection = {
+  protocol: number; schema: number; relay: string;
+  list(selection?: { since?: number; states?: string[] }): Promise<Reply<{ seq: number; entries: PublicEntry[] }>>;
+  get(id: string): Promise<Reply<{ entry: PublicEntry }>>;
+  watch(since: number, onEvent: (event: { type: 'entry'; entry: PublicEntry }
+    | { type: 'presence'; presence: Presence }) => void): Promise<Reply<{ seq: number }>>;
+  answer(message: Message): Promise<Reply<{ entry: PublicQuestionEntry }>>;
+  defer(message: Message): Promise<Reply<{ entry: PublicQuestionEntry }>>;
+  presence(): Promise<Reply<{ presence: Presence }>>;
+  setPresence(mode: 'here' | 'away'): Promise<Reply<{ presence: Presence }>>;
+  closed: Promise<void>;
+  close(): void;
+};
+type Reply<T> = ({ ok: true } & T) | Refusal | Failure;
+type Refusal = { ok: false; error: { code: string; message: string }; entry: PublicEntry | null;
+  answer?: Message; revision?: string };
+type Failure = { ok: false; error: { code: string; message: string } };   // request error or service fault
+```
+
+`connectInbox` finds the socket from `env` (default `process.env`) as `relay serve` does: `RELAY_STATE_DIR`, else `$XDG_STATE_HOME/relay`, else `~/.local/state/relay`. It connects, sends `hello` and resolves only once that succeeds. `protocols` names the versions the caller was written for, all of `INBOX_PROTOCOLS` by default; pin it so that a later relay cannot negotiate a version the caller does not know. `signal` closes the connection whenever it aborts, during negotiation or after. `connectInbox` never starts a service and never writes under the state directory. It rejects, closing any socket it opened, with one of these codes:
+
+| Code | Meaning |
+| --- | --- |
+| `SERVE_UNAVAILABLE` | No service is listening, or the connection closed before `hello` was answered. |
+| `UNSUPPORTED_PROTOCOL` | Negotiation failed. The error carries `supported` when the service reported it, and omits it when the service predates `hello`. |
+| `INVALID_INPUT` | The state directory is not absolute, or `protocols` is not a non-empty subset of `INBOX_PROTOCOLS`. |
+| `INVALID_CONFIG` | The platform cannot use the socket path. |
+| `INVALID_REPLY` | The reply to `hello` is malformed, or is an error that `hello` does not define. |
+
+An operation resolves with whatever the service replied, `ok: false` included. It rejects only when the transport fails: `SERVE_UNAVAILABLE` when the connection closes with the request outstanding, `INVALID_REPLY` on a malformed line. After a rejected `answer`, `defer` or `setPresence` the change may still have been saved. A closed connection is not reopened; connect again. `watch` delivers the replayed entries through `onEvent` before it resolves. One connection holds one watch: a second is refused with `INVALID_REQUEST`, and closing the connection ends the watch.
+
+`replyMessage` builds the message that answers or defers a question entry, validated and normalized: `surface` replaces any `surface` in `body`, and unknown body fields are dropped. It throws `INVALID_MESSAGE` for a body the schema refuses, `NOT_A_QUESTION` for a notice entry, and `INVALID_INPUT` for a `kind` other than `answer` or `defer`.
+
+A consumer selects a relay artifact with a git dependency on a release tag that carries these exports, `git+https://github.com/khughitt/relay.git#v<version>`; its lockfile records the commit.
 
 ### Subscriber commands
 

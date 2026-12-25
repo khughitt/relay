@@ -6,6 +6,7 @@ import { createEntry } from '../../src/interaction/lifecycle.js';
 import { makeLaunch, endLaunch } from '../../src/interaction/launch.js';
 import { nativeAnswers } from '../../src/routes/claude-code.js';
 import { connectSocket } from '../../src/serve/client.js';
+import { connectInbox, replyMessage } from '../../src/serve/public-inbox/client.js';
 import { qualifyRoutes } from '../../src/install/qualification.js';
 
 const handle = validateHandle({ platform: 'linux', host: 'host', bootId: null, pid: 1, start: '0' });
@@ -173,3 +174,51 @@ paths().subscribersPath;
 reconcile({});
 // @ts-expect-error Dispatch requires explicit policy.
 dispatchHook({ harness: 'codex', nativeEvent: 'Stop', input: process.stdin });
+
+// The signatures of relay/inbox-client are a contract with consumers outside relay (docs/api.md, "Inbox client").
+/** @typedef {import('../../src/types.js').PublicEntry} PublicEntry */
+/** @typedef {import('../../src/types.js').PublicQuestionEntry} PublicQuestionEntry */
+/** @typedef {import('../../src/types.js').Message} Message */
+/** @typedef {{mode: 'here'|'away', updatedAt: number}} Presence */
+/**
+ * @template T
+ * @typedef {({ok: true} & T)
+ *   |{ok: false, error: {code: string, message: string}, entry: PublicEntry|null, answer?: Message, revision?: string}
+ *   |{ok: false, error: {code: string, message: string}}} Reply
+ */
+/** @typedef {{protocol: number, schema: number, relay: string,
+ *   list(selection?: {since?: number, states?: string[]}): Promise<Reply<{seq: number, entries: PublicEntry[]}>>,
+ *   get(id: string): Promise<Reply<{entry: PublicEntry}>>,
+ *   watch(since: number, onEvent: (event: {type: 'entry', entry: PublicEntry}|{type: 'presence', presence: Presence}) => void): Promise<Reply<{seq: number}>>,
+ *   answer(message: Message): Promise<Reply<{entry: PublicQuestionEntry}>>,
+ *   defer(message: Message): Promise<Reply<{entry: PublicQuestionEntry}>>,
+ *   presence(): Promise<Reply<{presence: Presence}>>,
+ *   setPresence(mode: 'here'|'away'): Promise<Reply<{presence: Presence}>>,
+ *   closed: Promise<void>, close(): void}} ExpectedConnection */
+/** @type {(options?: {env?: NodeJS.ProcessEnv, signal?: AbortSignal, protocols?: readonly number[]}) => Promise<ExpectedConnection>} */
+const connectAsDocumented = connectInbox;
+/** @type {(entry: PublicQuestionEntry, kind: 'answer'|'defer', surface: 'phone'|'desktop'|'cli'|'terminal', body: Record<string, unknown>, options?: {id?: string, now?: number}) => Message} */
+const replyAsDocumented = replyMessage;
+/** @satisfies {Record<keyof ExpectedConnection, true>} */
+const connectionKeys = { protocol: true, schema: true, relay: true, list: true, get: true, watch: true, answer: true, defer: true, presence: true, setPresence: true, closed: true, close: true };
+/** @type {Record<keyof import('../../src/types.js').InboxConnection, true>} */
+const sameConnectionKeys = connectionKeys;
+
+const inbox = await connectInbox({ protocols: [1] });
+const read = await inbox.get('unused');
+if (!read.ok) {
+  // @ts-expect-error Only a refusal carries an entry: a failure has to be told apart first.
+  read.entry;
+  if ('entry' in read) {
+    /** @type {PublicEntry|null} */
+    const refusedEntry = read.entry;
+  }
+} else if (read.entry.kind === 'question') {
+  await inbox.answer(replyMessage(read.entry, 'answer', 'phone', {}));
+  // @ts-expect-error A withdrawal is not a reply.
+  replyMessage(read.entry, 'withdrawal', 'phone', {});
+}
+// @ts-expect-error Presence is here or away.
+inbox.setPresence('busy');
+// @ts-expect-error The client exposes the public operations alone.
+inbox.request('take');

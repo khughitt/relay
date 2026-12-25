@@ -94,6 +94,7 @@
  * @typedef {Omit<QuestionEntry,'route'> & {route:{handback:boolean,waiter:Handle|null}}} PublicQuestionEntry
  * @typedef {PublicQuestionEntry|NoticeEntry} PublicEntry
  * @typedef {PublicEntry & {seq:number}} PublicStoredEntry
+ * @typedef {{mode: 'here'|'away', updatedAt: number}} Presence
  * @typedef {{harness:string, version:string, mode:string, configuration:string, covered:boolean, gaps:string[]}} HoldCoverage
  * @typedef {{revision:number, configuration:string, refs:string[], fenced:boolean|null, load:'drained'|'busy'|null, stopped:boolean, ended:boolean, discharged:boolean, continued:'prior-work'|'after-prompt'|null, withheld:string|null, missing:string|null, root:PeerMember|null}} HoldObservation
  * @typedef {{agentId:string, process:Handle|null, source:'issuance'|'entrant', root:PeerMember|null, live:'alive'|'gone'|'unknown', receivedAt:number|null, waits:{id:string,process:Handle}[], waited:boolean, woke:boolean, observation:HoldObservation|null, unavailable:boolean}} HoldRow
@@ -197,11 +198,32 @@ export {};
  * 'quiet-host.wait':QuietWaitReply, 'quiet-host.detach':Awaited<ReturnType<QuietHost['detach']>>,
  * 'quiet-host.enter':Awaited<ReturnType<QuietHost['enter']>>, 'quiet-host.leave':Awaited<ReturnType<QuietHost['leave']>>}} QuietHostResponses
  * @typedef {Record<'broadcast.open'|'broadcast.lookup'|'broadcast.read'|'broadcast.received'|'broadcast.decide'|'broadcast.status'|'broadcast.check'|'broadcast.close'|'broadcast.enter',Record<string,unknown>>} BroadcastResponses
- * @typedef {AddressedResponses & QuietHostResponses & BroadcastResponses & {hello: {protocol: number, schema: number, relay: string}, ask: {entry: PublicQuestionEntry, passthrough?: false}|{passthrough: true, entry?: never}, handed: {entry: AnsweredEntry}, take: {entry: AnsweredEntry}, confirm: {entry: PublicQuestionEntry}, answer: {entry: PublicQuestionEntry}, defer: {entry: PublicQuestionEntry}, withdraw: {entry: PublicQuestionEntry}, notify: {entry: NoticeEntry}, seen: {entry: NoticeEntry}, list: {seq: number, entries: PublicStoredEntry[]}, get: {entry: PublicStoredEntry}, 'presence.get': {presence: {mode: string, updatedAt: number}}, 'presence.set': {presence: {mode: string, updatedAt: number}}, watch: {seq: number}}} SocketResponses
+ * @typedef {AddressedResponses & QuietHostResponses & BroadcastResponses & {hello: {protocol: number, schema: number, relay: string}, ask: {entry: PublicQuestionEntry, passthrough?: false}|{passthrough: true, entry?: never}, handed: {entry: AnsweredEntry}, take: {entry: AnsweredEntry}, confirm: {entry: PublicQuestionEntry}, answer: {entry: PublicQuestionEntry}, defer: {entry: PublicQuestionEntry}, withdraw: {entry: PublicQuestionEntry}, notify: {entry: NoticeEntry}, seen: {entry: NoticeEntry}, list: {seq: number, entries: PublicStoredEntry[]}, get: {entry: PublicStoredEntry}, 'presence.get': {presence: Presence}, 'presence.set': {presence: Presence}, watch: {seq: number}}} SocketResponses
  * @typedef {{ok: false, error: Refusal & {message: string}, entry?: PublicEntry|null, supported?: readonly number[], passthrough?: never}} SocketFailure
- * @typedef {{type: 'state', entry: PublicQuestionEntry}|{type:'entry',entry:PublicEntry}|{type:'presence',presence:{mode:string,updatedAt:number}}|{type:'agent.entry',entry:AddressedEntry}|{type:'quiet-host.status',status:QuietHostResponses['quiet-host.status']}|({type:'quiet-host.closed'} & QuietWaitReply)} SocketPush
+ * @typedef {{type: 'state', entry: PublicQuestionEntry}|{type:'entry',entry:PublicEntry}|{type:'presence',presence:Presence}|{type:'agent.entry',entry:AddressedEntry}|{type:'quiet-host.status',status:QuietHostResponses['quiet-host.status']}|({type:'quiet-host.closed'} & QuietWaitReply)} SocketPush
  */
 /**
  * @template T
  * @typedef {({ok: true} & T)|SocketFailure} SocketReply
+ */
+
+/**
+ * The public inbox client (docs/api.md, "Inbox client"). An `entry` key on a failed reply marks a refusal.
+ * @typedef {{ok: false, error: {code: string, message: string}, entry: PublicEntry|null, answer?: Message, revision?: string}} InboxRefusal
+ * @typedef {{ok: false, error: {code: string, message: string}}} InboxFailure
+ */
+/**
+ * @template T
+ * @typedef {({ok: true} & T)|InboxRefusal|InboxFailure} InboxReply
+ */
+/**
+ * @typedef {{protocol: number, schema: number, relay: string,
+ *   list(selection?: {since?: number, states?: string[]}): Promise<InboxReply<{seq: number, entries: PublicEntry[]}>>,
+ *   get(id: string): Promise<InboxReply<{entry: PublicEntry}>>,
+ *   watch(since: number, onEvent: (event: {type: 'entry', entry: PublicEntry}|{type: 'presence', presence: Presence}) => void): Promise<InboxReply<{seq: number}>>,
+ *   answer(message: Message): Promise<InboxReply<{entry: PublicQuestionEntry}>>,
+ *   defer(message: Message): Promise<InboxReply<{entry: PublicQuestionEntry}>>,
+ *   presence(): Promise<InboxReply<{presence: Presence}>>,
+ *   setPresence(mode: 'here'|'away'): Promise<InboxReply<{presence: Presence}>>,
+ *   closed: Promise<void>, close(): void}} InboxConnection
  */

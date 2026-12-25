@@ -15,7 +15,9 @@
     "./fixtures/whoami.json": "./tests/fixtures/whoami.json",
     "./qualification": "./src/install/qualification.js",
     "./qualification/store": "./src/qualification/index.js",
-    "./fixtures/hook-qualification.json": "./tests/fixtures/hook-qualification.json"
+    "./fixtures/hook-qualification.json": "./tests/fixtures/hook-qualification.json",
+    "./inbox-client": "./src/serve/public-inbox/client.js",
+    "./schemas/interaction/message.schema.json": "./schemas/interaction/message.schema.json"
   },
   "scripts": {
     "test": "node --test --test-concurrency=4 --test-timeout=60000 'tests/**/*.test.js' 'integrations/*/*.test.mjs'"
