@@ -10,7 +10,7 @@ import { dirname } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { validateMessage } from '../interaction/message.js';
 import { isUuid } from '../interaction/shape.js';
-import { lineReader } from './lines.js';
+import { requestLineReader } from './lines.js';
 import {publicView} from './public-entry.js';
 import { checkSocketPath } from './socket-path.js';
 import { checkNoticeSelector, withinReply } from './addressed-notice.js';
@@ -313,7 +313,7 @@ export async function serveSocket({ inbox, socketPath, processOps, reattachMs = 
     const socket = /** @type {ServiceSocket} */ (rawSocket);
     socket.waiting = new Map(); sockets.add(socket);
     socket.on('error', () => {}); // always followed by close
-    lineReader(socket, (line) => {
+    requestLineReader(socket, (line) => {
       if (closing) return;
       const run = handle(socket, line);
       pending.add(run);

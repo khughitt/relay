@@ -205,9 +205,9 @@ test('withdraw over the socket accepts only user and asker reasons', async (t) =
 });
 
 for (const [name, data] of [
-  ['unfinished ASCII', 'x'.repeat(1024 * 1024 + 1)],
+  ['unfinished ASCII', 'x'.repeat(1_179_648 + 1)],
   ['complete ASCII', 'x'.repeat(1024 * 1024 + 1) + '\n'],
-  ['unfinished Unicode', '界'.repeat(350000)],
+  ['unfinished Unicode', '界'.repeat(400000)],
   ['complete Unicode', '界'.repeat(350000) + '\n'],
 ]) {
   test(`an oversized ${name} request closes before dispatch`, { timeout: 10000 }, async (t) => {
@@ -219,6 +219,69 @@ for (const [name, data] of [
     const closed = new Promise((r) => raw.once('close', r));
     raw.write(data); await closed;
     assert.equal(replies, '');
+  });
+}
+
+// The two request-line caps are written as numbers because docs/questions.md fixes them.
+test('the reply cap is 1,179,648 bytes', async () => {
+  const { LINE_LIMIT, REPLY_LINE_LIMIT } = await import('../../src/serve/lines.js');
+  assert.deepEqual([LINE_LIMIT, REPLY_LINE_LIMIT], [1_048_576, 1_179_648]);
+});
+// Trailing spaces bring a line to an exact size and leave the parsed request unchanged.
+const padded = (text, bytes) => `${text}${' '.repeat(bytes - Buffer.byteLength(text))}\n`;
+const requestLine = (op, fields, bytes) => padded(JSON.stringify({ reqId: 1, op, ...fields }), bytes);
+// Sends raw bytes on a new connection and settles on its first reply line, or null when it closes without one.
+async function firstReply(t, socketPath, data) {
+  const raw = net.createConnection(socketPath); t.after(() => raw.destroy());
+  raw.on('error', () => {});
+  return new Promise((resolve) => {
+    let replies = '';
+    raw.on('data', (d) => { replies += d; if (replies.includes('\n')) resolve(JSON.parse(replies.slice(0, replies.indexOf('\n')))); });
+    raw.once('close', () => resolve(replies === '' ? null : { partial: replies }));
+    raw.write(data);
+  });
+}
+async function pendingQuestion(ctx) {
+  const now = Date.now(), q = questionMessage({ createdAt: now, body: { expiresAt: now + 3_600_000 } });
+  const asked = await ctx.client.request('ask', { message: q, waiter: HANDLE, handback: true });
+  assert.deepEqual([asked.ok, asked.entry?.state], [true, 'pending']);
+  return q;
+}
+for (const [kind, article, message, state] of [['answer', 'an', answerMessage, 'answered'], ['defer', 'a', deferMessage, 'released']]) {
+  test(`${article} ${kind} line at the reply cap is accepted`, { timeout: 10000 }, async (t) => {
+    const ctx = await setup(t), q = await pendingQuestion(ctx);
+    const reply = await firstReply(t, ctx.socketPath, requestLine(kind, { message: message(q) }, 1_179_648));
+    assert.deepEqual([reply?.reqId, reply?.ok, reply?.entry?.id], [1, true, q.id]);
+    assert.equal(ctx.inbox.get(q.id).state, state);
+  });
+  test(`${article} ${kind} line one byte over the reply cap closes without a reply`, { timeout: 10000 }, async (t) => {
+    const ctx = await setup(t), q = await pendingQuestion(ctx);
+    assert.equal(await firstReply(t, ctx.socketPath, requestLine(kind, { message: message(q) }, 1_179_648 + 1)), null);
+    await ctx.inbox.idle();
+    assert.equal(ctx.inbox.get(q.id).state, 'pending');
+  });
+}
+for (const [name, bytes, accepted] of [
+  ['an ask line at the request cap is accepted', 1_048_576, true],
+  ['an ask line between the caps closes without a reply or an entry', 1_048_577, false],
+]) {
+  test(name, { timeout: 10000 }, async (t) => {
+    const ctx = await setup(t), now = Date.now();
+    const q = questionMessage({ createdAt: now, body: { native: null, expiresAt: now + 3_600_000 } });
+    const reply = await firstReply(t, ctx.socketPath, requestLine('ask', { message: q, waiter: null, handback: false }, bytes));
+    assert.equal(reply?.ok ?? null, accepted ? true : null);
+    const later = await connectSocket(ctx.socketPath); t.after(() => later.close());
+    assert.deepEqual((await later.request('list')).entries.map((e) => e.id), accepted ? [q.id] : []);
+  });
+}
+for (const [name, data] of [
+  ['an unknown operation between the caps closes without a reply', requestLine('fly', {}, 1_048_577)],
+  ['an unparseable line between the caps closes without a reply', padded('{"reqId":1,"op":"answer"', 1_048_577)],
+  ['a blank line between the caps closes the connection', padded('', 1_048_577)],
+]) {
+  test(name, { timeout: 10000 }, async (t) => {
+    const { socketPath } = await setup(t);
+    assert.equal(await firstReply(t, socketPath, data), null);
   });
 }
 
