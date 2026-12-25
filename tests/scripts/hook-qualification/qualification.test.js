@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { judge } from '../../../scripts/hook-qualification/judge.mjs';
+import { judge, classifySingleRuntime } from '../../../scripts/hook-qualification/judge.mjs';
+import { LOAD_SNAPSHOT_KEYS } from '../../../scripts/hook-qualification/contention.mjs';
 import { ADDRESSED_WORK_SHA256, FIXTURE_WORK_SHA256 } from '../../../scripts/hook-qualification/fixture-programs.mjs';
 import { COMMIT } from '../../fixtures/qualification.js';
 
@@ -50,12 +51,13 @@ function manifest(host) {
       { invocation: 'turn-pause', baseline: 'turn-pause', candidate: 'candidate:turn-pause' }],
     candidate: { configSha256: 'c'.repeat(64) } };
 }
+const idleLoad = (load1 = '0.40') => Object.fromEntries(LOAD_SNAPSHOT_KEYS.map((k) => [k, `${load1} 0.30 0.20 1/200 100`]));
 function result(host, runtime) {
   const c = q.conditions;
   const pair = (n, base, cand, dirs) => ({ baseline: range(n, (i) => sample(base, dirs ? `/s/${host}/${runtime}/b${i}` : `/s/${host}/${runtime}/warm-b`)),
     candidate: range(n, (i) => candidateSample(cand, dirs ? `/s/${host}/${runtime}/c${i}` : `/s/${host}/${runtime}/warm-c`)) });
   return {
-    schema: 1, mode: 'measure', route: { harness: 'claude-code', event: 'PreToolUse', outerMs: 20000 }, host, runtime, harnessAncestor: { pid: 4100, resolved: 4100 },
+    schema: 1, mode: 'measure', route: { harness: 'claude-code', event: 'PreToolUse', outerMs: 20000 }, host, runtime, cpus: 32, load: idleLoad(), harnessAncestor: { pid: 4100, resolved: 4100 },
     candidate: { commit: COMMIT, dirty: false, configSha256: 'c'.repeat(64), measuredConfigSha256: MEASURED }, manifest: manifest(host), deployedDigest: PACKAGE,
     workLists: { baseline: ['deployed-relay:ops-guard', 'deployed-relay:familiar', 'turn-pause'], candidate: ['candidate:ops-guard', 'candidate:turn-pause', 'candidate:familiar'] },
     fixtures: { baseline: { 'deployed-relay:ops-guard': SCRIPT, 'deployed-relay:familiar': SCRIPT, 'turn-pause': SCRIPT },
@@ -800,4 +802,113 @@ test('the judge decides baselineKind per source via inventory.relayedCases and v
     assert.equal(v.passed, false, name);
     assert.match(v.failures.join('\n'), pattern, name);
   }
+});
+
+test('judge returns three-way verdict, handles 8-core self-load, busy passes, bursts, high load, missing load, and single-runtime classification', () => {
+  // 1. Idle pass on 32-core and 8-core (load1 2.20 <= idleMinLoad1 2.60).
+  const idle32 = judge(oneHost(), workload);
+  assert.equal(idle32.verdict, 'passed');
+  assert.equal(idle32.passed, true);
+  assert.equal(idle32.inconclusive, false);
+  assert.deepEqual(idle32.inconclusiveReasons, []);
+  assert.ok(idle32.evidence.every((line) => line.endsWith(' load=idle(maxLoad1=0.40,maxPerCore=0.01)')));
+
+  const idle8Samples = oneHost().map((r) => ({ ...r, cpus: 8, load: idleLoad('2.20') }));
+  const idle8 = judge(idle8Samples, workload);
+  assert.equal(idle8.verdict, 'passed');
+  assert.ok(idle8.evidence.every((line) => line.endsWith(' load=idle(maxLoad1=2.20,maxPerCore=0.28)')));
+
+  // 2. Busy pass within 0.34 / 3.3 (32-core at 8.0, 8-core at 3.2) and qualification admission compatibility.
+  const busy32Samples = oneHost().map((r) => ({ ...r, cpus: 32, load: idleLoad('8.00') }));
+  const busy32 = judge(busy32Samples, workload);
+  assert.equal(busy32.verdict, 'passed');
+  assert.equal(busy32.passed, true);
+  assert.equal(busy32.inconclusive, false);
+  assert.ok(busy32.evidence.every((line) => line.endsWith(' load=busy(maxLoad1=8.00,maxPerCore=0.25)')));
+  const busyRecord = record([STOP]);
+  buildIn(busyRecord, 'Stop').latency.evidence = busy32.evidence;
+  assert.equal(admit(busyRecord, STOP).event, 'Stop', 'qualifyBinding accepts trailing load=busy(...) evidence');
+
+  const busy8Samples = oneHost().map((r) => ({ ...r, cpus: 8, load: idleLoad('3.20') }));
+  assert.equal(judge(busy8Samples, workload).verdict, 'passed');
+
+  // 3. Missing cpus, empty load {}, partial load, or unavailable -> no TypeError, load=unknown, inconclusive.
+  for (const [label, mutate] of [
+    ['missing cpus', (s) => { delete s[0].cpus; }],
+    ['empty load', (s) => { s[0].load = {}; }],
+    ['partial load', (s) => { delete s[0].load.end; }],
+    ['unavailable load', (s) => { s[0].load.warm = 'unavailable'; }],
+  ]) {
+    const s = oneHost();
+    mutate(s);
+    const v = judge(s, workload);
+    assert.equal(v.verdict, 'inconclusive', label);
+    assert.equal(v.passed, false, label);
+    assert.equal(v.inconclusive, true, label);
+    assert.ok(v.inconclusiveReasons.length > 0, label);
+    assert.match(v.evidence[0], / load=unknown$/, label);
+  }
+
+  // 4. Single-runtime failures retain inconclusiveReasons even when !complete, and classifySingleRuntime distinguishes all 3 outcomes.
+  const singleBusyMiss = oneHost()[0];
+  singleBusyMiss.load = idleLoad('6.00');
+  singleBusyMiss.conditions.warm.candidate.forEach((x) => { x.elapsedMs = 250; });
+  const singleVerdict = judge([singleBusyMiss], workload);
+  assert.equal(singleVerdict.complete, false);
+  assert.equal(singleVerdict.verdict, 'failed');
+  assert.equal(singleVerdict.inconclusive, false);
+  assert.ok(singleVerdict.inconclusiveReasons.length > 0);
+  const localFindings = singleVerdict.failures.filter((f) => !/Node 22 and a development runtime/.test(f));
+  assert.ok(localFindings.some((f) => /contested\/inconclusive/.test(f)), 'single-runtime local findings keep inconclusiveReasons');
+  assert.equal(classifySingleRuntime(oneHost()[0], workload), 'passed');
+  assert.equal(classifySingleRuntime(busy32Samples[0], workload), 'passed');
+  assert.equal(classifySingleRuntime(singleBusyMiss, workload), 'inconclusive');
+  const singleIdleMiss = oneHost()[0];
+  singleIdleMiss.conditions.warm.candidate.forEach((x) => { x.elapsedMs = 250; });
+  assert.equal(classifySingleRuntime(singleIdleMiss, workload), 'failed');
+
+  // 5. Short timer burst at low load1 (1.2 on 32-core, cold baseline p99 - p50 = 150 ms causing miss) -> inconclusive.
+  const burst = oneHost();
+  burst[0].load = idleLoad('1.20');
+  burst[0].conditions.cold.baseline[49].elapsedMs = 300; // p99/max spread 150 ms > 35 ms floor
+  burst[0].conditions.cold.candidate[49].elapsedMs = 550; // raw miss +250 > 200
+  const burstV = judge(burst, workload);
+  assert.equal(burstV.verdict, 'inconclusive');
+  assert.equal(burstV.inconclusive, true);
+
+  // 6. Capped-baseline regression catch: baseline warm p95 spiked +90 ms above p50, raw delta 50 <= 100, capped delta 120 > 100 -> inconclusive.
+  const masked = oneHost();
+  masked[0].load = idleLoad('5.00');
+  masked[0].conditions.warm.baseline.forEach((x, i) => { x.elapsedMs = i >= 188 ? 190 : 100; });
+  masked[0].conditions.warm.candidate.forEach((x, i) => { x.elapsedMs = i >= 188 ? 240 : 120; });
+  const maskedV = judge(masked, workload);
+  assert.equal(maskedV.verdict, 'inconclusive');
+  assert.match(maskedV.inconclusiveReasons.join('\n'), /warm p95 capped delta 120\.0 > 100 ms/);
+
+  // 7. Sustained high load above 0.34 / 3.3 (11.5 on 32-core, 3.5 on 8-core) -> inconclusive even with clean deltas.
+  const high32 = oneHost().map((r) => ({ ...r, cpus: 32, load: idleLoad('11.50') }));
+  assert.equal(judge(high32, workload).verdict, 'inconclusive');
+  const high8 = oneHost().map((r) => ({ ...r, cpus: 8, load: idleLoad('3.50') }));
+  assert.equal(judge(high8, workload).verdict, 'inconclusive');
+
+  // 8. Genuine idle bound miss -> hard failed, never inconclusive.
+  const idleMiss = oneHost();
+  idleMiss[0].conditions.warm.candidate.forEach((x) => { x.elapsedMs = 250; });
+  const idleMissV = judge(idleMiss, workload);
+  assert.equal(idleMissV.verdict, 'failed');
+  assert.equal(idleMissV.inconclusive, false);
+  assert.deepEqual(idleMissV.inconclusiveReasons, []);
+
+  // 9. Soundness failure under high load (load1 = 25.0, !s.ok or survivor) -> hard failed, never excused as inconclusive.
+  const unsoundHigh = oneHost().map((r) => ({ ...r, cpus: 32, load: idleLoad('25.00') }));
+  unsoundHigh[0].conditions.warm.candidate[0].ok = false;
+  const unsoundV = judge(unsoundHigh, workload);
+  assert.equal(unsoundV.verdict, 'failed');
+  assert.equal(unsoundV.inconclusive, false);
+  assert.match(unsoundV.failures.join('\n'), /failed calls/);
+
+  // 10. Frozen workload copy missing qualification.contention throws QUALIFICATION_INPUT (plan round 2 F2).
+  const noContention = structuredClone(workload);
+  delete noContention.qualification.contention;
+  assert.throws(() => judge(oneHost(), noContention), { code: 'QUALIFICATION_INPUT', message: /qualification\.contention/ });
 });
