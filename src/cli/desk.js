@@ -7,6 +7,7 @@ import { paths } from '../bus/paths.js';
 import { presentRows } from './pretty.js';
 import { servePaths } from '../serve/socket-path.js';
 import { validateMessage } from '../interaction/message.js';
+import { replyMessage } from '../interaction/reply.js';
 
 /** @param {string} message */
 const usage = (message) => relayError('USAGE', message);
@@ -104,11 +105,11 @@ export async function runInbox({ action, args = [], decline = false, since, file
     if (action === 'answer') {
       if (decline && rest.length) throw usage('--decline takes no values');
       const values = decline ? {} : parseValues(entry, rest);
-      r = unwrapReply(await conn.request('answer', { message: reply(entry, 'answer', { answerId: newId(), surface, outcome: decline ? 'declined' : 'answered',
-        artifactRevision: entry.question.body.artifact?.revision ?? null, values }, clock, newId) }));
+      r = unwrapReply(await conn.request('answer', { message: replyMessage(entry, 'answer', surface, { answerId: newId(), outcome: decline ? 'declined' : 'answered',
+        artifactRevision: entry.question.body.artifact?.revision ?? null, values }, { id: newId(), now: clock() }) }));
     } else if (action === 'defer') {
       if (rest.length) throw usage('inbox defer takes only an id');
-      r = unwrapReply(await conn.request('defer', { message: reply(entry, 'defer', { surface: 'cli' }, clock, newId) }));
+      r = unwrapReply(await conn.request('defer', { message: replyMessage(entry, 'defer', 'cli', {}, { id: newId(), now: clock() }) }));
     } else if (action === 'withdraw') {
       if (rest.length) throw usage('inbox withdraw takes only an id');
       const message = reply(entry, 'withdrawal', { reason }, clock, newId);
