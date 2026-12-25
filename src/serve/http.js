@@ -1,5 +1,5 @@
 // @ts-check
-import { relayError } from '../interaction/support.js';
+import { relayError } from '../protocol.js';
 import http from 'node:http';
 import * as fs from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';

@@ -1,5 +1,5 @@
 // @ts-check
-import { relayError } from '../interaction/support.js';
+import { relayError } from '../protocol.js';
 import { validateHandle } from '../handle.js';
 import { createProcessOps } from '../bus/proc.js';
 import { paths } from '../bus/paths.js';

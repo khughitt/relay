@@ -1,5 +1,5 @@
 // @ts-check
-import { relayError } from '../interaction/support.js';
+import { relayError } from '../protocol.js';
 import { isAbsolute } from 'node:path';
 /** @type {(message: string) => never} */
 const invalid = (message) => { throw relayError('INVALID_CONFIG', message); };

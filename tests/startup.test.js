@@ -46,7 +46,7 @@ test('a configured mid-turn presenter adds only the service client to the dispat
     { encoding: 'utf8', env, input: JSON.stringify({ session_id: 's', cwd: root, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'true' } }) });
   assert.ok([0, 1].includes(r.status), r.stderr);
   const loaded = (await readFile(log, 'utf8')).split('\n').filter((url) => url.includes('/src/'));
-  const added = ['/src/delivery/mid-turn.js', '/src/interaction/notice-pointer.js', '/src/interaction/shape.js', '/src/interaction/support.js',
+  const added = ['/src/delivery/mid-turn.js', '/src/interaction/notice-pointer.js', '/src/interaction/shape.js',
     '/src/serve/client.js', '/src/serve/lines.js', '/src/serve/socket-path.js'];
   assert.deepEqual([...new Set(loaded.filter((url) => ['/src/serve/', '/src/interaction/', '/src/cli/', '/src/delivery/mid-turn'].some((part) => url.includes(part)))
     .map((url) => url.slice(url.lastIndexOf('/src/'))))].sort(), added, r.stderr);

@@ -1,5 +1,5 @@
 // @ts-check
-import { relayError } from '../interaction/support.js';
+import { relayError } from '../protocol.js';
 import * as claudeCode from './claude-code.js';
 import {nativeAnswers as codexAnswers} from '../interaction/codex-contract.js';
 import * as codex from './codex.js';

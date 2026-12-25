@@ -1,5 +1,5 @@
 // @ts-check
-import { relayError } from '../interaction/support.js';
+import { relayError } from '../protocol.js';
 import net from 'node:net';
 import { lineReader } from './lines.js';
 import { checkSocketPath } from './socket-path.js';

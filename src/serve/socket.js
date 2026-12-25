@@ -1,5 +1,6 @@
 // @ts-check
-import { ensurePrivateDir, relayError } from '../interaction/support.js';
+import { ensurePrivateDir } from '../bus/store.js';
+import { relayError } from '../protocol.js';
 import { ADDRESS_BATCH, validateMember } from '../identity/addressed.js';
 import { validateHandle } from '../handle.js';
 import net from 'node:net';
