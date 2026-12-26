@@ -46,3 +46,13 @@ test('OpenCode has neither an importable plugin nor event adapters', async () =>
   }
   await assert.rejects(import('relay/opencode'), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' });
 });
+
+test('the inbox client subpath exports exactly its three names', async () => {
+  const client = await import('relay/inbox-client');
+  assert.deepEqual(Object.keys(client).sort(), ['INBOX_PROTOCOLS', 'connectInbox', 'replyMessage']);
+});
+
+test('the message schema is a package export', async () => {
+  const schema = JSON.parse(await readFile(new URL(import.meta.resolve('relay/schemas/interaction/message.schema.json')), 'utf8'));
+  assert.equal(schema.$id, 'relay:interaction/message/1');
+});

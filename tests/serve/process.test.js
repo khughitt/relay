@@ -83,6 +83,13 @@ test('service lifetime exceeds the lock acquisition deadline', { timeout: 15000 
   await assert.rejects(runServe({ env: { RELAY_STATE_DIR: p.stateDir }, signal: new AbortController().signal }), { code: 'SERVE_RUNNING' });
 });
 
+test('serve without HTTP settings opens no listener', { timeout: 15000 }, async (t) => {
+  const p = await tempState(t), controller = new AbortController(), reported = [];
+  await runServe({ env: { RELAY_STATE_DIR: p.stateDir }, signal: controller.signal, log: () => {},
+    ready: (info) => { reported.push(info); controller.abort(); } });
+  assert.deepEqual(reported, [{ socketPath: join(p.stateDir, 'serve.sock'), httpPort: null }]);
+});
+
 test('service startup refuses an unsafe state directory without changing its mode', async (t) => {
   const p = await tempState(t); await fs.chmod(p.stateDir, 0o755);
   await assert.rejects(runServe({ env: { RELAY_STATE_DIR: p.stateDir }, signal: new AbortController().signal }), { code: 'IO_ERROR' });

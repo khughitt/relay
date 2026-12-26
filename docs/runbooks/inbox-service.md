@@ -5,11 +5,11 @@ Type: operator guide; document types 1.
 `relay serve` owns the durable inbox and private local socket. HTTP is optional and
 binds only `127.0.0.1`; relay ships no phone client. The Claude terminal route has
 passing capability evidence for 2.1.332 and user-present tailnet acceptance evidence from 2.1.296. This runbook
-describes operation: the user unit, phone access, the Claude question route, desk
-commands, recovery, the quiet-host verifier, the admission settings and the Codex
-connector. The package installs no unit, tailnet service or live hook. The contracts it
-operates are [questions.md](../questions.md) (messages, lifecycle, socket and HTTP) and
-[holds.md](../holds.md) (quiet-host holds and broadcasts).
+describes operation: the user unit, phone access and its rollback, the Claude question
+route, desk commands, recovery, the quiet-host verifier, the admission settings and the
+Codex connector. The package installs no unit, tailnet service or live hook. The
+contracts it operates are [questions.md](../questions.md) (messages, lifecycle, socket
+and HTTP) and [holds.md](../holds.md) (quiet-host holds and broadcasts).
 
 ## User unit
 
@@ -31,6 +31,12 @@ Restart=on-failure
 [Install]
 WantedBy=default.target
 ```
+
+The service needs no phone settings. With none of `RELAY_HTTP_PORT`, `RELAY_SERVE_HOST`,
+`RELAY_SERVE_LOGIN` and `RELAY_CLIENT_DIR` set, `relay serve` serves the socket and the
+CLI and opens no network listener. Leave out the three `Environment` lines above to run
+it that way. Each of the other three settings fails configuration without
+`RELAY_HTTP_PORT`.
 
 Use the same `RELAY_STATE_DIR` in the unit and CLI when overriding the default
 XDG state path. The chosen state directory must be owned by you and mode 0700;
@@ -76,6 +82,28 @@ Set `RELAY_CLIENT_DIR` to an absolute static-client directory if a client is sup
 separately; its files use the same guarded origin. Without it, the API still runs.
 A sleeping host serves nothing. Clients should show their last sync and retry with
 the same `answerId` after reconnecting; expiry runs before a queued answer is applied.
+
+## Phone endpoint rollback
+
+A separate phone adapter can serve the phone in place of relay's built-in HTTP. It
+reaches the inbox through the [public inbox protocol](../questions.md#public-inbox-protocol)
+and binds the same loopback port that the built-in listener used, so the operating
+system allows only one active phone endpoint.
+
+Rolling the phone endpoint back is a configuration change on the running relay, never a
+relay downgrade: stop the adapter, restore the service's HTTP settings and restart the
+service.
+
+The rollback window opens at the authorized cutover from built-in HTTP to the adapter.
+The rollback window closes on the evidence that the adapter's cutover plan defines:
+qualification of the split services and the user's acceptance of the rollout. Every relay
+release keeps built-in HTTP until the rollback window closes, so the release the service
+runs can always serve the phone again. Record that release as the rollback artifact at
+cutover, and again at each relay upgrade while the window is open. Never record a release
+older than the one the service runs.
+
+These rules cover the phone endpoint only. An open rollback window places no condition on
+the quiet-host verifier or the admission settings below, which have their own gates.
 
 ## Installing the question route
 
@@ -215,6 +243,15 @@ under that procedure. Preserve the registry and inbox data. Never sweep control 
 temporary files with a wildcard. Restart the unit and inspect its journal before
 restoring hook invocations.
 
+## Versions that can open the live store
+
+The quiet-host verifier and the admission settings below let the service store new kinds
+of entry, which a relay version that predates them quarantines. Their gates are therefore
+checked against every relay version that can open the live store: the running release and
+each version the host's service rollback allows. The host's service rollback record names
+those versions. Each of these gates also needs the inbox backed up with a tested restore
+and the user's approval of the activation at that moment.
+
 ## Quiet-host verifier
 
 Set `RELAY_HOLD_VERIFIER` only in the service environment. It names the
@@ -223,11 +260,12 @@ refuses a new hold or extension when the setting is absent or the verifier
 cannot authorize it. Recovery, explicit closes and expiry use the persisted
 request and remain available during verifier loss.
 
-Keep the production setting unset during the current rollback window. The
-designated rollback reader quarantines quiet-host and addressed entries. Before
-any live writes, the rollback procedure needs a compatible reader or a closed
-rollback window, the inbox backup and tested restore, and authorization for
-activation. The [socket and verifier contract](../holds.md#quiet-host-socket-contract)
+Keep the production setting unset until the gate for live writes is met. Before
+any live writes, every relay version that can open the live store, including any
+the host's service rollback allows, must round-trip the new quiet-host entries
+without quarantine or rewrite. The rollback procedure also needs the inbox
+backup and tested restore, and authorization for activation. The
+[socket and verifier contract](../holds.md#quiet-host-socket-contract)
 describes the isolated fixture interface.
 
 ## Addressed admission
@@ -241,19 +279,18 @@ default, or `1`; other values fail configuration.
   effect only with `RELAY_ADDRESSED_ADMISSION=1` as well. Question admission
   alone never admits a notice.
 
-Set either to `1` only on disposable stores for verification while a rollback
-reader that predates the entry kind could open the store. Such a reader
-quarantines the entries it does not know. Turning a setting back to `0`
-refuses new entries with `ADMISSION_DISABLED`. The current reader still
-reads, acknowledges, withdraws and expires existing entries. Before the
-first production admission:
+Until the steps below are done, set either to `1` only on disposable stores for
+verification. Turning a setting back to `0` refuses new entries with
+`ADMISSION_DISABLED`. The current reader still reads, acknowledges, withdraws
+and expires existing entries. Before the first production admission:
 
 1. Back up the inbox with a tested restore.
 2. On a disposable copy of the store, round-trip representative existing
    records and new notices through the reader that will run, and confirm it
    loads them without quarantine or rewrite.
-3. Confirm that every reader that can open the live store, including any
-   rollback version, is notice-capable.
+3. Confirm that every relay version that can open the live store, including any
+   the host's service rollback allows, round-trips the new entries without
+   quarantine or rewrite.
 
 Once notices exist, roll back only to a notice-capable reader. Restoring the
 backup instead needs a reconciliation that keeps every write made since the
@@ -267,14 +304,15 @@ the lifecycle and socket operations.
 
 `RELAY_BROADCAST_ADMISSION` is a service setting for informational broadcasts,
 shared-subsystem holds and save-for-shutdown requests. Unset or `0` disables
-new issuance. Set `1` only on disposable stores for verification while the
-rollback window is open. Other values fail configuration. Strong holds also
-require an authorized reply from `RELAY_HOLD_VERIFIER`. Reading and reconciling
-existing records remains available with admission disabled.
+new issuance. Until the production conditions below are met, set `1` only on
+disposable stores for verification. Other values fail configuration. Strong
+holds also require an authorized reply from `RELAY_HOLD_VERIFIER`. Reading and
+reconciling existing records remains available with admission disabled.
 
-Before production issuance, establish exact round-trip compatibility with
-the designated rollback reader, or close the rollback window, verify the
-readers on all sharing hosts, and back up the inbox with a tested restore.
+Before production issuance, confirm that every relay version that can open the
+live store, including any the host's service rollback allows, round-trips the
+new entries without quarantine or rewrite, verify the readers on all sharing
+hosts, and back up the inbox with a tested restore.
 
 ## Codex blocking question connector
 

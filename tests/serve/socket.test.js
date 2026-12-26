@@ -205,9 +205,9 @@ test('withdraw over the socket accepts only user and asker reasons', async (t) =
 });
 
 for (const [name, data] of [
-  ['unfinished ASCII', 'x'.repeat(1024 * 1024 + 1)],
+  ['unfinished ASCII', 'x'.repeat(1_179_648 + 1)],
   ['complete ASCII', 'x'.repeat(1024 * 1024 + 1) + '\n'],
-  ['unfinished Unicode', '界'.repeat(350000)],
+  ['unfinished Unicode', '界'.repeat(400000)],
   ['complete Unicode', '界'.repeat(350000) + '\n'],
 ]) {
   test(`an oversized ${name} request closes before dispatch`, { timeout: 10000 }, async (t) => {
@@ -219,6 +219,69 @@ for (const [name, data] of [
     const closed = new Promise((r) => raw.once('close', r));
     raw.write(data); await closed;
     assert.equal(replies, '');
+  });
+}
+
+// The two request-line caps are written as numbers because docs/questions.md fixes them.
+test('the reply cap is 1,179,648 bytes', async () => {
+  const { LINE_LIMIT, REPLY_LINE_LIMIT } = await import('../../src/serve/lines.js');
+  assert.deepEqual([LINE_LIMIT, REPLY_LINE_LIMIT], [1_048_576, 1_179_648]);
+});
+// Trailing spaces bring a line to an exact size and leave the parsed request unchanged.
+const padded = (text, bytes) => `${text}${' '.repeat(bytes - Buffer.byteLength(text))}\n`;
+const requestLine = (op, fields, bytes) => padded(JSON.stringify({ reqId: 1, op, ...fields }), bytes);
+// Sends raw bytes on a new connection and settles on its first reply line, or null when it closes without one.
+async function firstReply(t, socketPath, data) {
+  const raw = net.createConnection(socketPath); t.after(() => raw.destroy());
+  raw.on('error', () => {});
+  return new Promise((resolve) => {
+    let replies = '';
+    raw.on('data', (d) => { replies += d; if (replies.includes('\n')) resolve(JSON.parse(replies.slice(0, replies.indexOf('\n')))); });
+    raw.once('close', () => resolve(replies === '' ? null : { partial: replies }));
+    raw.write(data);
+  });
+}
+async function pendingQuestion(ctx) {
+  const now = Date.now(), q = questionMessage({ createdAt: now, body: { expiresAt: now + 3_600_000 } });
+  const asked = await ctx.client.request('ask', { message: q, waiter: HANDLE, handback: true });
+  assert.deepEqual([asked.ok, asked.entry?.state], [true, 'pending']);
+  return q;
+}
+for (const [kind, article, message, state] of [['answer', 'an', answerMessage, 'answered'], ['defer', 'a', deferMessage, 'released']]) {
+  test(`${article} ${kind} line at the reply cap is accepted`, { timeout: 10000 }, async (t) => {
+    const ctx = await setup(t), q = await pendingQuestion(ctx);
+    const reply = await firstReply(t, ctx.socketPath, requestLine(kind, { message: message(q) }, 1_179_648));
+    assert.deepEqual([reply?.reqId, reply?.ok, reply?.entry?.id], [1, true, q.id]);
+    assert.equal(ctx.inbox.get(q.id).state, state);
+  });
+  test(`${article} ${kind} line one byte over the reply cap closes without a reply`, { timeout: 10000 }, async (t) => {
+    const ctx = await setup(t), q = await pendingQuestion(ctx);
+    assert.equal(await firstReply(t, ctx.socketPath, requestLine(kind, { message: message(q) }, 1_179_648 + 1)), null);
+    await ctx.inbox.idle();
+    assert.equal(ctx.inbox.get(q.id).state, 'pending');
+  });
+}
+for (const [name, bytes, accepted] of [
+  ['an ask line at the request cap is accepted', 1_048_576, true],
+  ['an ask line between the caps closes without a reply or an entry', 1_048_577, false],
+]) {
+  test(name, { timeout: 10000 }, async (t) => {
+    const ctx = await setup(t), now = Date.now();
+    const q = questionMessage({ createdAt: now, body: { native: null, expiresAt: now + 3_600_000 } });
+    const reply = await firstReply(t, ctx.socketPath, requestLine('ask', { message: q, waiter: null, handback: false }, bytes));
+    assert.equal(reply?.ok ?? null, accepted ? true : null);
+    const later = await connectSocket(ctx.socketPath); t.after(() => later.close());
+    assert.deepEqual((await later.request('list')).entries.map((e) => e.id), accepted ? [q.id] : []);
+  });
+}
+for (const [name, data] of [
+  ['an unknown operation between the caps closes without a reply', requestLine('fly', {}, 1_048_577)],
+  ['an unparseable line between the caps closes without a reply', padded('{"reqId":1,"op":"answer"', 1_048_577)],
+  ['a blank line between the caps closes the connection', padded('', 1_048_577)],
+]) {
+  test(name, { timeout: 10000 }, async (t) => {
+    const { socketPath } = await setup(t);
+    assert.equal(await firstReply(t, socketPath, data), null);
   });
 }
 
@@ -728,4 +791,55 @@ test('quiet-host enter and leave take exact fields and round-trip over the socke
   const left = await client.request('quiet-host.leave', { id });
   assert.deepEqual([left.ok, left.state, left.end], [true, 'ended', 'left']);
   assert.equal((await client.request('quiet-host.leave', { id: '9d8e7f6a-5b4c-4d3e-8f2a-1b0c9d8e7f6a' })).error.code, 'NOT_FOUND');
+});
+test('hello chooses the highest supported version', async (t) => {
+  const { client } = await setup(t);
+  const { version } = JSON.parse(await fs.readFile(new URL('../../package.json', import.meta.url), 'utf8'));
+  for (const protocols of [[1], [1, 2]]) {
+    const { reqId, ...reply } = await client.request('hello', { protocols });
+    assert.deepEqual(reply, { ok: true, protocol: 1, schema: 1, relay: version }, JSON.stringify(protocols));
+  }
+});
+// An entry key marks a refusal by the inbox; a version mismatch and a malformed hello are request errors.
+test('hello refuses an unsupported version without an entry key', async (t) => {
+  const { client } = await setup(t);
+  const reply = await client.request('hello', { protocols: [2] });
+  assert.deepEqual([reply.ok, reply.error.code, reply.supported], [false, 'UNSUPPORTED_PROTOCOL', [1]]);
+  assert.equal(Object.hasOwn(reply, 'entry'), false);
+});
+test('a malformed hello is INVALID_REQUEST', async (t) => {
+  const { client } = await setup(t);
+  for (const fields of [{}, ...[[], ['1'], [0], [1.5], [-1], [2 ** 53], '1'].map((protocols) => ({ protocols }))]) {
+    const reply = await client.request('hello', fields);
+    assert.deepEqual([reply.ok, reply.error?.code], [false, 'INVALID_REQUEST'], JSON.stringify(fields));
+    assert.deepEqual([Object.hasOwn(reply, 'entry'), Object.hasOwn(reply, 'supported')], [false, false], JSON.stringify(fields));
+  }
+});
+test('hello writes nothing and leaves the connection as it was', async (t) => {
+  const ctx = await setup(t), notice = noticeMessage(), root = join(ctx.p.stateDir, 'inbox');
+  assert.equal((await ctx.client.request('notify', { message: notice })).ok, true);
+  // A rewrite with the same bytes replaces the file, so its inode is part of the comparison.
+  const stored = async () => Promise.all([join(root, 'seq'), ...(await fs.readdir(join(root, 'entries'))).sort().map((name) => join(root, 'entries', name))]
+    .map(async (path) => [path, (await fs.stat(path)).ino, await fs.readFile(path, 'utf8')]));
+  const before = await stored(), subscribers = ctx.inbox.subscribers();
+  assert.equal(before.length, 2);
+  for (let i = 0; i < 2; i += 1) assert.equal((await ctx.client.request('hello', { protocols: [1] })).ok, true);
+  assert.deepEqual(await stored(), before);
+  assert.equal(ctx.inbox.subscribers(), subscribers);
+  const pushes = []; ctx.client.onPush((m) => pushes.push(m));
+  const q = questionMessage({ createdAt: Date.now(), body: { expiresAt: Date.now() + 3_600_000 } });
+  const asked = await ctx.client.request('ask', { message: q, waiter: HANDLE, handback: false });
+  assert.deepEqual([asked.ok, asked.entry?.state], [true, 'pending']);
+  const listed = await ctx.client.request('list');
+  assert.deepEqual([listed.seq, listed.entries.map((e) => e.id).sort()], [asked.entry.seq, [notice.id, q.id].sort()]);
+  pushes.length = 0;
+  const watched = await ctx.client.request('watch', { since: 0 });
+  assert.deepEqual([watched.ok, watched.seq], [true, listed.seq]);
+  assert.deepEqual(pushes.map((m) => [m.type, m.entry.id]), [['entry', notice.id], ['entry', q.id]]);
+});
+// relay's own CLI and hook routes ship with the service and never negotiate.
+test('operations work without hello', async (t) => {
+  const ctx = await setup(t), fresh = await connectSocket(ctx.socketPath); t.after(() => fresh.close());
+  const listed = await fresh.request('list');
+  assert.deepEqual([listed.ok, listed.entries], [true, []]);
 });

@@ -2,7 +2,8 @@
 // package under test and run it there: run in place, 'relay' would resolve to this checkout.
 // The caller supplies RELAY_STATE_DIR (absent or 0700) and XDG_CONFIG_HOME in scratch space.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -12,6 +13,7 @@ import * as relay from 'relay';
 import * as piExtension from 'relay/pi';
 import * as qualification from 'relay/qualification';
 import * as contractStore from 'relay/qualification/store';
+import * as inboxClient from 'relay/inbox-client';
 
 const EXPORTS = ['STATES', 'paths', 'adapterFor', 'normalizeEvent', 'normalizeHookEvent', 'registryEventFor', 'projectEnvelope', 'readNativeInput', 'createProcessOps', 'readSnapshot', 'readSnapshotFor', 'listAgents',
   'applyEvent', 'reapRegistry', 'CONTEXT_LIMIT', 'parseReply', 'parseNoticeReply', 'combineContext', 'validateSubscribers', 'loadSubscribers', 'matchSubscribers', 'budgetFor',
@@ -20,6 +22,7 @@ assert.deepEqual(Object.keys(relay).sort(), EXPORTS);
 const packageRoot = new URL('../', import.meta.resolve('relay'));
 const messageSchema = JSON.parse(await readFile(new URL('schemas/interaction/message.schema.json', packageRoot), 'utf8'));
 assert.equal(messageSchema.$schema, 'https://json-schema.org/draft/2020-12/schema');
+assert.equal(import.meta.resolve('relay/schemas/interaction/message.schema.json'), new URL('schemas/interaction/message.schema.json', packageRoot).href);
 for (const docPath of [
   'docs/api.md',
   'docs/registry.md',
@@ -69,4 +72,41 @@ try {
   assert.equal(cli(['pairs', '--harness', 'codex', '--target', hooks]), '[]\n');
   assert.equal(readFileSync(hooks, 'utf8'), '{"hooks":{}}\n');
 } finally { rmSync(scratch, { recursive: true, force: true }); }
+
+// The public inbox client against the installed service, which starts from a state directory alone:
+// none of its HTTP settings is in this environment.
+assert.deepEqual(Object.keys(inboxClient).sort(), ['INBOX_PROTOCOLS', 'connectInbox', 'replyMessage']);
+const installed = JSON.parse(await readFile(new URL('package.json', packageRoot), 'utf8'));
+const serviceRoot = mkdtempSync(join(tmpdir(), 'relay-smoke-'));
+const serviceEnv = { PATH: process.env.PATH, HOME: serviceRoot, RELAY_STATE_DIR: join(serviceRoot, 'state') };
+const service = spawn(process.execPath, [fileURLToPath(new URL('node_modules/relay/bin/relay.js', import.meta.url)), 'serve'],
+  { env: serviceEnv, stdio: ['ignore', 'ignore', 'pipe'] });
+// The caller stops an overdue smoke with SIGTERM, which must not leave the service running.
+process.on('exit', () => service.kill('SIGKILL'));
+for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, () => process.exit(1));
+const serviceExit = once(service, 'exit');
+let serviceLog = '';
+service.stderr.on('data', (chunk) => { serviceLog += chunk; });
+try {
+  const deadline = performance.now() + 5000;
+  let inbox;
+  while (!inbox) {
+    try { inbox = await inboxClient.connectInbox({ env: serviceEnv }); }
+    catch (error) {
+      if (error.code !== 'SERVE_UNAVAILABLE' || performance.now() > deadline) throw new Error(`no inbox connection: ${error.code}; service: ${serviceLog}`, { cause: error });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  }
+  assert.deepEqual([inbox.protocol, inbox.schema, inbox.relay], [1, 1, installed.version]);
+  const listed = await inbox.list(), presence = await inbox.presence();
+  assert.deepEqual([listed.ok, listed.entries], [true, []]);
+  assert.deepEqual([presence.ok, presence.presence.mode], [true, 'here']);
+  inbox.close();
+  await inbox.closed;
+  service.kill('SIGTERM');
+  assert.deepEqual(await serviceExit, [0, null], serviceLog);
+} finally {
+  if (service.exitCode === null && service.signalCode === null) { service.kill('SIGKILL'); await serviceExit; }
+  rmSync(serviceRoot, { recursive: true, force: true });
+}
 console.log('installed package verified');

@@ -1,5 +1,5 @@
 // @ts-check
-import { relayError } from '../interaction/support.js';
+import { relayError } from '../protocol.js';
 import {validateMessage} from '../interaction/message.js';
 import {callId} from '../interaction/codex-contract.js';
 export const EXPIRY_MS=23*3600*1000;

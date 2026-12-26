@@ -215,6 +215,11 @@ test('presence rejects corrupt timestamps and unsafe permissions without repairi
   await assert.rejects(openInbox({ stateDir: p.stateDir, clock: () => NOW }), { code: 'IO_ERROR' });
   assert.equal((await fs.stat(path)).mode & 0o777, 0o644);
 });
+test('a presence file that is not JSON is CORRUPT_STATE', async (t) => {
+  const p = await tempState(t);
+  await fs.writeFile(join(p.stateDir, 'presence.json'), '{', { mode: 0o600 });
+  await assert.rejects(openInbox({ stateDir: p.stateDir, clock: () => NOW }), { code: 'CORRUPT_STATE' });
+});
 test('presence persists before publishing, invalid updates leave the queue usable', async (t) => {
   const { p, inbox, open, advance, at } = await setup(t);
   const events = [], unsubscribe = inbox.subscribe((event) => events.push(event));

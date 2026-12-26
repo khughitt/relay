@@ -1,5 +1,6 @@
 // @ts-check
-import { relayError, readJson } from '../interaction/support.js';
+import { readJson } from '../bus/store.js';
+import { relayError } from '../protocol.js';
 import * as fs from 'node:fs/promises';
 import { join } from 'node:path';
 import { inboxVisible as publicEntry } from './public-entry.js';

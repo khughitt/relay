@@ -14,7 +14,7 @@ import { serveHttp } from '../../src/serve/http.js';
 import { classify } from '../../src/serve/guard.js';
 import { serveConfig } from '../../src/serve/config.js';
 import { expectAnswers } from '../../src/routes/index.js';
-import { questionMessage, answerMessage, withdrawalMessage, HANDLE, uuid, addressedQuestion, addressedRegistry, addressedNotice } from '../fixtures/interaction.js';
+import { questionMessage, answerMessage, withdrawalMessage, noticeMessage, HANDLE, uuid, addressedQuestion, addressedRegistry, addressedNotice } from '../fixtures/interaction.js';
 import { until, nextCall, settledYet, turn } from '../fixtures/wait.js';
 
 const LOGIN = 'me@example.com', HOST = 'desk.tail1234.ts.net';
@@ -270,6 +270,35 @@ test('invalid JSON, scalar bodies and non-JSON media types receive client errors
   }
   assert.equal((await call(port, { method: 'PUT', path: '/v1/presence', headers: { ...headers, 'content-type': 'application/jsonp' }, body: { mode: 'here' } })).status, 415);
   assert.equal((await call(port, { method: 'PUT', path: '/v1/presence', headers, body: { mode: 'elsewhere' } })).status, 400);
+});
+
+test('an unknown body field is ignored and not saved', async (t) => {
+  const { port, q, inbox } = await setup(t), headers = { ...phone, origin: `https://${HOST}` }, body = answerBody();
+  const deferred = await call(port, { method: 'POST', path: `/v1/inbox/${q.id}/defer`, headers, body: { extra: 1 } });
+  assert.deepEqual([deferred.status, inbox.get(q.id).messages.at(-1).message.body], [200, { surface: 'phone' }]);
+  const answered = await call(port, { method: 'POST', path: `/v1/inbox/${q.id}/answer`, headers, body: { ...body, extra: 1 } });
+  assert.deepEqual([answered.status, inbox.get(q.id).answer.body], [200, { ...body, surface: 'phone' }]);
+});
+
+test('an answer or defer on a notice id is 404 NOT_FOUND', async (t) => {
+  const { port, inbox } = await setup(t), headers = { ...phone, origin: `https://${HOST}` };
+  const n = noticeMessage({ createdAt: Date.now() }); n.body.expiresAt = Date.now() + 3_600_000;
+  await inbox.notify(n);
+  assert.equal((await call(port, { path: `/v1/inbox/${n.id}`, headers: phone })).status, 200);
+  for (const [op, body] of [['answer', answerBody()], ['defer', {}]]) {
+    const r = await call(port, { method: 'POST', path: `/v1/inbox/${n.id}/${op}`, headers, body });
+    assert.deepEqual([r.status, r.json.error.code], [404, 'NOT_FOUND'], op);
+  }
+});
+
+test('body errors precede the lookup and the lookup precedes validation', async (t) => {
+  const { port, q, inbox } = await setup(t), headers = { ...phone, origin: `https://${HOST}`, 'content-type': 'application/json' };
+  const malformed = JSON.stringify(answerBody({ answerId: 'not-a-uuid' }));
+  for (const [id, rawBody, status, code] of [[uuid(), '{', 400, 'INVALID_INPUT'], [uuid(), malformed, 404, 'NOT_FOUND'], [q.id, malformed, 400, 'INVALID_MESSAGE']]) {
+    const r = await call(port, { method: 'POST', path: `/v1/inbox/${id}/answer`, headers, rawBody });
+    assert.deepEqual([r.status, r.json.error.code], [status, code]);
+  }
+  assert.equal(inbox.get(q.id).state, 'pending');
 });
 
 test('an invalid SSE cursor is refused with 400 INVALID_INPUT instead of replaying from 0', { timeout: 5000 }, async (t) => {

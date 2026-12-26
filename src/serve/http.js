@@ -1,10 +1,9 @@
 // @ts-check
-import { relayError } from '../interaction/support.js';
+import { relayError } from '../protocol.js';
 import http from 'node:http';
 import * as fs from 'node:fs/promises';
-import { randomUUID } from 'node:crypto';
 import { extname, resolve, sep } from 'node:path';
-import { validateMessage } from '../interaction/message.js';
+import { replyMessage } from '../interaction/reply.js';
 import { classify } from './guard.js';
 import {publicEntry,publicView} from './public-entry.js';
 const BODY_LIMIT = 64 * 1024;
@@ -52,9 +51,6 @@ export async function serveHttp({ inbox, http: cfg, readSnapshot, clock = Date.n
   const pending = new Set(), requests = new Set(), streams = new Set(), sockets = new Set();
   const root = cfg.clientDir ? await fs.realpath(cfg.clientDir) : null;
   if (root && !(await fs.stat(root)).isDirectory()) throw relayError('INVALID_CONFIG', 'RELAY_CLIENT_DIR must name a directory');
-  /** @template {import("../types.js").Message["kind"]} K @param {import("../types.js").QuestionEntry} entry @param {K} kind @param {unknown} body @returns {Extract<import("../types.js").Message, {kind: K}>} */
-  const message = (entry, kind, body) => /** @type {Extract<import("../types.js").Message, {kind: K}>} */ (validateMessage({ schema: 1, id: randomUUID(), kind, correlationId: entry.id, from: { kind: 'user' },
-    to: entry.question.from, createdAt: clock(), context: entry.question.context, body }));
   /** @param {import("node:http").ServerResponse} res @param {string} id */
   async function question(res, id) {
     const e = await inbox.fetch(id);
@@ -136,7 +132,7 @@ export async function serveHttp({ inbox, http: cfg, readSnapshot, clock = Date.n
     if (req.method === 'POST' && match?.[2]) {
       const body = await readBody(req), e = await question(res, match[1]); if (!e) return;
       const op = /** @type {"answer"|"defer"} */ (match[2]);
-      const m = message(e, op, { ...body, surface: verdict.surface });
+      const m = replyMessage(e, op, /** @type {'phone'|'desktop'} */ (verdict.surface), body, { now: clock() });
       return reply(res, await (/** @type {(id: string, message: typeof m) => Promise<{entry: import("../types.js").Entry|null, error: import("../types.js").Refusal|null}>} */ (inbox[op]))(e.id, m));
     }
     return fail(res, 404, 'NOT_FOUND', 'not found');

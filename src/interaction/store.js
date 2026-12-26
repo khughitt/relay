@@ -2,7 +2,8 @@
 import { broadcastTerminal } from './broadcast.js';
 import { isAddressedNotice, NOTICE_SLOTS, slotOpen } from './addressed-notice.js';
 import { validateMember } from '../identity/addressed.js';
-import { relayError, ensurePrivateDir, checkPrivate } from './support.js';
+import { ensurePrivateDir, checkPrivate } from '../bus/store.js';
+import { relayError } from '../protocol.js';
 import * as fs from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
