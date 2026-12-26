@@ -8,12 +8,13 @@ const stacks = new WeakMap();
 /**
  * Registers release to run when t ends: last registered first, each one even after another throws.
  * Register a release after whatever it frees resources for: a gate after the code that waits on it.
- * @param {{after: (hook: () => Promise<void>) => void}} t @param {() => unknown} release
+ * @param {{after: (hook: () => Promise<void>) => void, signal?: AbortSignal}} t @param {() => unknown} release
  */
 export function cleanup(t, release) {
   let stack = stacks.get(t);
   if (!stack) {
-    const created = { releases: [], ended: false };
+    // Node never runs a hook added to a test that has already timed out.
+    const created = { releases: [], ended: Boolean(t.signal?.aborted) };
     stack = created;
     stacks.set(t, created);
     t.after(() => unwind(created));
@@ -26,7 +27,8 @@ export function cleanup(t, release) {
 /** @param {{releases: (() => unknown)[], ended: boolean}} stack */
 async function unwind(stack) {
   const errors = [];
-  for (let release; (release = stack.releases.pop());) {
+  while (stack.releases.length) {
+    const release = /** @type {() => unknown} */ (stack.releases.pop());
     try { await release(); } catch (error) { errors.push(error); }
   }
   stack.ended = true;

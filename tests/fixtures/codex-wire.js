@@ -45,6 +45,6 @@ async function peer(t,{headers=[],status='101 Switching Protocols',peerLimit='16
   await new Promise((r,j)=>server.once('error',j).listen(path,r));
   return {path,received,get socket(){return sock},get request(){return request}};
 }
-// Long enough for a spawned Node process to start on a loaded host.
-async function until(fn,ms=4000){const deadline=performance.now()+ms;while(performance.now()<deadline){if(fn())return;await new Promise(r=>setTimeout(r,5));}assert.fail('observation deadline');}
+// Allows for a loaded host, but stays under the shortest test timeout (3 s) so a failed wait is named.
+async function until(fn,ms=2500){const deadline=performance.now()+ms;while(performance.now()<deadline){if(fn())return;await new Promise(r=>setTimeout(r,5));}assert.fail('observation deadline');}
 export {frame,peer,until};

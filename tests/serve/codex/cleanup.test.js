@@ -34,6 +34,23 @@ test('cleanup reports every failure', async () => {
   });
 });
 
+test('a release that is not a function is reported and skips nothing', async () => {
+  const t = context(), ran = [];
+  cleanup(t, () => ran.push('directory'));
+  cleanup(t, undefined);
+  await assert.rejects(t.end(), TypeError);
+  assert.deepEqual(ran, ['directory']);
+});
+
+test('what a timed-out test opens is released at once, even when it registered nothing before', () => {
+  const ran = [];
+  // Node never runs a hook added after the test has ended.
+  const t = { signal: AbortSignal.abort(), after() {} };
+  cleanup(t, () => ran.push('directory'));
+  cleanup(t, () => ran.push('socket'));
+  assert.deepEqual(ran, ['directory', 'socket']);
+});
+
 test('a peer that cannot listen leaves no directory behind', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'relay-listen-'));
   const inherited = process.env.TMPDIR;

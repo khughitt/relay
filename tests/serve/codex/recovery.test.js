@@ -18,7 +18,7 @@ for(const state of ['answered','handed'])test(`fresh process recovers ${state} o
  let stderr='';child.stderr.on('data',b=>{stderr+=b;if(stderr.length>8192)child.kill('SIGTERM')});child.stdout.resume();
  const ended=new Promise(resolve=>child.once('exit',(code,signal)=>resolve({code,signal})));cleanup(t,async()=>{if(child.exitCode===null)child.kill('SIGTERM');await ended;});
  const result=new Promise(resolve=>child.on('message',m=>{if(m.entry&&!m.phase)resolve(m)}));
- await until(()=>f.sent.some(m=>m.id===91&&m.result));assert.deepEqual(f.sent.find(m=>m.id===91&&m.result).result,blue);
+ await until(()=>f.sent.some(m=>m.id===91&&m.result),3000);assert.deepEqual(f.sent.find(m=>m.id===91&&m.result).result,blue);
  await f.append(line('response_item',{type:'function_call_output',call_id:'call',output:JSON.stringify(blue)})+line('event_msg',{type:'task_complete',turn_id:'turn'}));f.metadata.status={type:'idle'};f.push({method:'turn/completed',params:{threadId:'thread',turn:{id:'turn',status:'completed'}}});
  const message=await result,exit=await ended;assert.equal(exit.code,0,stderr);assert.equal(message.rejected,0);assert.equal(message.entry.id,q.id);assert.equal(message.entry.answer.body.answerId,answer.body.answerId);assert.deepEqual(message.entry.observed,blue);assert.equal(f.sent.filter(m=>m.id===91&&m.result).length,1);
 });
@@ -39,7 +39,7 @@ for(const boundary of ['handed','wire','receipt'])test(`actual crash at ${bounda
  if(boundary==='wire'){await f.append(line('response_item',{type:'function_call_output',call_id:'call',output:JSON.stringify(blue)})+line('event_msg',{type:'task_complete',turn_id:'turn'}));f.metadata.status={type:'idle'};}
  const second=await worker({want:boundary==='wire'?'unconfirmed':'consumed'});
  if(boundary==='handed'){
-  await until(()=>f.sent.some(m=>m.id===91&&m.result));await f.append(line('response_item',{type:'function_call_output',call_id:'call',output:JSON.stringify(blue)})+line('event_msg',{type:'task_complete',turn_id:'turn'}));f.metadata.status={type:'idle'};f.push({method:'turn/completed',params:{threadId:'thread',turn:{id:'turn',status:'completed'}}});
+  await until(()=>f.sent.some(m=>m.id===91&&m.result),3000);await f.append(line('response_item',{type:'function_call_output',call_id:'call',output:JSON.stringify(blue)})+line('event_msg',{type:'task_complete',turn_id:'turn'}));f.metadata.status={type:'idle'};f.push({method:'turn/completed',params:{threadId:'thread',turn:{id:'turn',status:'completed'}}});
  }
  await until(()=>second.messages.some(m=>m.entry&&!m.phase),3000);const restored=second.messages.find(m=>m.entry&&!m.phase).entry;assert.equal((await second.ended).code,0);
  assert.equal(restored.id,saved.id);assert.equal(restored.answer.body.answerId,answerId);assert.equal(restored.state,boundary==='wire'?'unconfirmed':'consumed');assert.equal(f.sent.filter(m=>m.id===91&&m.result).length,1);
