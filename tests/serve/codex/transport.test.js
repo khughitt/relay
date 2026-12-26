@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import net from 'node:net';
+import {cleanup} from '../../fixtures/cleanup.js';
 import {frame,peer,until} from '../../fixtures/codex-wire.js';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -11,7 +12,7 @@ const pause = () => new Promise(resolve => setImmediate(resolve));
 async function client(t,p,opts={}) {
  const texts=[],errors=[];let failed;const failure=new Promise(r=>failed=r);
  const wire=await mod.connectUnixWebSocket({socketPath:p.path,onText:x=>texts.push(x),onFailure:x=>{errors.push(x);failed(x)},...opts});
- t.after(()=>wire.close());return {wire,texts,errors,failure};
+ cleanup(t,()=>wire.close());return {wire,texts,errors,failure};
 }
 
 for(const [name,opts,code] of [
@@ -96,9 +97,9 @@ for(const revoke of ['resolved','superseded','readdressed'])test('queued guarded
   return original.call(this,chunk,...args);
  });
  const guard=createRequestDelivery({send:(m,beforeWrite)=>rpc.send(m,beforeWrite),onSuperseded:async()=>{}}),tuple={threadId:'t',turnId:'v',itemId:'c'},q={id:77,method:'item/tool/requestUserInput',params:{...tuple,isBlocking:true,questions:[{id:'q',isOther:false,isSecret:false,options:[{label:'Blue'}]}]}};
- const wire=await mod.connectUnixWebSocket({socketPath:p.path,signal:abort.signal,onText:text=>rpc.receive(text),onFailure:code=>rpc?.stop(code)});t.after(()=>wire.close());
+ const wire=await mod.connectUnixWebSocket({socketPath:p.path,signal:abort.signal,onText:text=>rpc.receive(text),onFailure:code=>rpc?.stop(code)});cleanup(t,()=>wire.close());
  const sendText=wire.sendText;wire.sendText=(...args)=>{if(args[0].includes('"id":77'))queued=true;return sendText(...args)};
- rpc=new Rpc(wire,m=>{if(m.method==='serverRequest/resolved')guard.resolved(tuple);else if(m.method==='item/tool/requestUserInput')void guard.observe(m).catch(()=>{});observed=true},abort.signal);t.after(()=>{guard.close();rpc.stop('test-complete')});
+ rpc=new Rpc(wire,m=>{if(m.method==='serverRequest/resolved')guard.resolved(tuple);else if(m.method==='item/tool/requestUserInput')void guard.observe(m).catch(()=>{});observed=true},abort.signal);cleanup(t,()=>{guard.close();rpc.stop('test-complete')});
  await guard.observe(q);await guard.admit(tuple,true);p.socket.write(frame('hold',{op:9}));await until(()=>!!release);
  const answer=guard.sendAnswer(tuple,{answers:{q:{answers:['Blue']}}}),checked=assert.rejects(answer,/revoked/);await until(()=>queued);
  p.socket.write(frame(JSON.stringify(revoke==='resolved'?{method:'serverRequest/resolved',params:{threadId:'t',requestId:77}}:{...q,id:78,params:{...q.params,...(revoke==='superseded'?{itemId:'new'}:{})}})));await until(()=>observed);release();await checked;await pause();assert.equal(p.received.filter(x=>x.op===1).length,0);

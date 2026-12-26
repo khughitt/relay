@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { mkdtempSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { cleanup } from './cleanup.js';
 // Where the tests' subscribers are found: a directory holding only `node`, and the system
 // directories. Nothing comes from the inherited PATH.
 const nodeDir = mkdtempSync(join(tmpdir(), 'relay-node-'));
@@ -12,12 +13,12 @@ export const TEST_SEARCH_PATH = [nodeDir, '/usr/bin', '/bin'];
 export const subscriberConfig = (subscribers, searchPath = TEST_SEARCH_PATH) => ({ schema: 3, searchPath, subscribers });
 export async function tempState(t) {
   const stateDir = await mkdtemp(join(tmpdir(), 'relay-test-'));
-  t.after(() => rm(stateDir, { recursive: true, force: true }));
+  cleanup(t, () => rm(stateDir, { recursive: true, force: true }));
   return paths({ RELAY_STATE_DIR: stateDir });
 }
 export async function tempPaths(t) {
   const root = await mkdtemp(join(tmpdir(), 'relay-test-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  cleanup(t, () => rm(root, { recursive: true, force: true }));
   const configDir = join(root, 'config', 'relay');
   return { ...paths({ RELAY_STATE_DIR: join(root, 'state') }), configDir, subscribersPath: join(configDir, 'subscribers.json') };
 }

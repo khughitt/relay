@@ -5,12 +5,13 @@ import {openCodexConnector} from '../../../src/serve/codex/connector.js';
 import {connectRpc} from '../../../src/serve/codex/rpc.js';
 import {openInbox} from '../../../src/serve/inbox.js';
 import {expectAnswers} from '../../../src/routes/index.js';
+import {cleanup} from '../../fixtures/cleanup.js';
 import {serverFixture,until,line} from '../../fixtures/codex-server.js';
 import {answerMessage,deferMessage} from '../../fixtures/interaction.js';
 import {params,blue,owner,codexQuestion} from '../../fixtures/codex-question.js';
 import {toQuestion} from '../../../src/routes/codex.js';
 import {randomUUID} from 'node:crypto';
-async function start(t,f){const c=await openCodexConnector(f.options);t.after(()=>c.close());await until(()=>f.inbox.retained().length===1);return c;}
+async function start(t,f){const c=await openCodexConnector(f.options);cleanup(t,()=>c.close());await until(()=>f.inbox.retained().length===1);return c;}
 const output=value=>line('response_item',{type:'function_call_output',call_id:'call',output:JSON.stringify(value)});
 const end=()=>({method:'turn/completed',params:{threadId:'thread',turn:{id:'turn',status:'completed'}}});
 async function answer(f){const e=f.inbox.retained()[0],a=answerMessage(e.question,{values:{q1:{type:'choice',optionIds:['o1']}}});await f.inbox.answer(e.id,a);return a;}
@@ -38,20 +39,20 @@ test('defer sends nothing and later exact native observation updates released hi
  await until(()=>f.inbox.retained()[0].observed!==null);assert.equal(f.inbox.retained()[0].state,'released');assert.deepEqual(f.inbox.retained()[0].observed,blue);assert.equal(f.sent.filter(m=>m.result).length,0);
 });
 test('resolution during a queued response prevents the actual wire write',{timeout:5000},async t=>{
- const f=await serverFixture(t);let release;const blocked=new Promise(r=>release=r);t.after(()=>release());let queued=false;
+ const f=await serverFixture(t);let release;const blocked=new Promise(r=>release=r);let queued=false;
  f.options.connect=async options=>{const rpc=await connectRpc(options),send=rpc.send.bind(rpc);rpc.send=async(m,before)=>{if(m?.result){queued=true;await blocked}return send(m,before)};return rpc};
- await start(t,f);await answer(f);await until(()=>queued);assert.equal(f.inbox.retained()[0].state,'handed');
+ await start(t,f);cleanup(t,()=>release());await answer(f);await until(()=>queued);assert.equal(f.inbox.retained()[0].state,'handed');
  f.push({method:'serverRequest/resolved',params:{threadId:'thread',requestId:91}});await pause(20);release();await pause(50);
  assert.equal(f.sent.filter(m=>m.result).length,0);
 });
 for(const secret of [true,false])test(`changed ${secret?'secret':'ordinary'} replay revokes a queued answer at receipt`,{timeout:5000},async t=>{
- const f=await serverFixture(t);let release;const blocked=new Promise(r=>release=r);t.after(()=>release());let queued=false;
+ const f=await serverFixture(t);let release;const blocked=new Promise(r=>release=r);let queued=false;
  f.options.connect=async options=>{const rpc=await connectRpc(options),send=rpc.send.bind(rpc);rpc.send=async(m,before)=>{if(m?.result){queued=true;await blocked}return send(m,before)};return rpc};
- await start(t,f);await answer(f);await until(()=>queued);
+ await start(t,f);cleanup(t,()=>release());await answer(f);await until(()=>queued);
  f.push({id:92,method:'item/tool/requestUserInput',params:{...params,questions:[{...params.questions[0],isSecret:secret,question:'CHANGED PRIVATE QUESTION'}]}});await pause(20);release();await pause(50);assert.equal(f.sent.filter(m=>m.result).length,0);assert.ok(!JSON.stringify(f.inbox.retained()).includes('CHANGED PRIVATE'));
 });
 test('matching replay during writer lag keeps one immutable inbox identity',{timeout:5000},async t=>{
- const f=await serverFixture(t);await import('node:fs/promises').then(fs=>fs.writeFile(f.path,''));const c=await openCodexConnector(f.options);t.after(()=>c.close());
+ const f=await serverFixture(t);await import('node:fs/promises').then(fs=>fs.writeFile(f.path,''));const c=await openCodexConnector(f.options);cleanup(t,()=>c.close());
  await until(()=>f.count('thread/resume')===1);f.push({id:92,method:'item/tool/requestUserInput',params});
  await f.append(line('response_item',{type:'function_call',call_id:'call',name:'request_user_input'}));await until(()=>f.inbox.retained().length===1);await pause(60);assert.equal(f.inbox.retained().length,1);assert.equal(f.logs.length,0);
 });
@@ -83,7 +84,7 @@ for(const handed of [false,true])test(`structural non-answer ${handed?'after':'b
 test('an old turn terminal cannot revoke a new turn request',{timeout:5000},async t=>{
  const f=await serverFixture(t,{status:{type:'idle'}}),oldParams={...params,turnId:'old',itemId:'old-call'},q=toQuestion(oldParams,{id:randomUUID(),now:Date.now(),agentId:'codex:thread',cwd:'/repo'});
  await f.inbox.codexAsk(q,{...owner,tuple:{threadId:'thread',turnId:'old',itemId:'old-call'}});await f.inbox.defer(q.id,deferMessage(q));
- const c=await openCodexConnector(f.options);t.after(()=>c.close());await until(()=>f.count('thread/loaded/list')>1);f.metadata.status={type:'active',activeFlags:['waitingOnUserInput']};f.push({method:'thread/status/changed',params:{threadId:'thread',status:f.metadata.status}});await until(()=>f.inbox.retained().length===2);
+ const c=await openCodexConnector(f.options);cleanup(t,()=>c.close());await until(()=>f.count('thread/loaded/list')>1);f.metadata.status={type:'active',activeFlags:['waitingOnUserInput']};f.push({method:'thread/status/changed',params:{threadId:'thread',status:f.metadata.status}});await until(()=>f.inbox.retained().length===2);
  f.push({method:'turn/completed',params:{threadId:'thread',turn:{id:'old',status:'completed'}}});await pause(30);
  const current=f.inbox.retained().find(e=>e.id!==q.id);await f.inbox.answer(current.id,answerMessage(current.question,{values:{q1:{type:'choice',optionIds:['o1']}}}));
  await until(()=>f.sent.some(m=>m.result));assert.equal(f.count('thread/unsubscribe'),0);
@@ -91,7 +92,7 @@ test('an old turn terminal cannot revoke a new turn request',{timeout:5000},asyn
 test('wrong replay cannot inherit a durable saved answer',{timeout:5000},async t=>{
  const f=await serverFixture(t),q=toQuestion({...params,turnId:'old',itemId:'old-call'},{id:randomUUID(),now:Date.now(),agentId:'codex:thread',cwd:'/repo'});
  await f.inbox.codexAsk(q,{...owner,tuple:{threadId:'thread',turnId:'old',itemId:'old-call'}});await f.inbox.answer(q.id,answerMessage(q));
- const c=await openCodexConnector(f.options);t.after(()=>c.close());await until(()=>f.logs.includes('CODEX_JOIN_RACED'));assert.equal(f.sent.filter(m=>m.result).length,0);assert.equal(f.inbox.retained().length,1);assert.equal(f.inbox.retained()[0].id,q.id);
+ const c=await openCodexConnector(f.options);cleanup(t,()=>c.close());await until(()=>f.logs.includes('CODEX_JOIN_RACED'));assert.equal(f.sent.filter(m=>m.result).length,0);assert.equal(f.inbox.retained().length,1);assert.equal(f.inbox.retained()[0].id,q.id);
 });
 test('socket loss alone does not settle an unanswered question',{timeout:5000},async t=>{
  const f=await serverFixture(t);await start(t,f);f.push({method:'serverRequest/resolved',params:{threadId:'thread',requestId:999}});f.p.socket.destroy();await pause(60);assert.equal(f.inbox.retained()[0].state,'pending');
@@ -100,5 +101,5 @@ test('persisted owner-bound terminal settles structural no-answer after reload',
  const f=await serverFixture(t,{status:{type:'idle'}}),q=toQuestion(params,{id:randomUUID(),now:Date.now(),agentId:'codex:thread',cwd:'/repo'}),bound={...owner,rolloutPath:f.path};
  await f.inbox.codexAsk(q,bound);await f.inbox.codexObserve(q.id,bound,{answers:null,terminal:true});
  await f.append(line('response_item',{type:'function_call_output',call_id:'call',output:'native non-answer'})+line('event_msg',{type:'turn_aborted',turn_id:'turn'}));
- const {inbox}=await openInbox({stateDir:f.state.stateDir,expectAnswers});const c=await openCodexConnector({...f.options,inbox});t.after(()=>c.close());await until(()=>inbox.retained()[0].state==='withdrawn');assert.equal(f.count('thread/resume'),0);
+ const {inbox}=await openInbox({stateDir:f.state.stateDir,expectAnswers});const c=await openCodexConnector({...f.options,inbox});cleanup(t,()=>c.close());await until(()=>inbox.retained()[0].state==='withdrawn');assert.equal(f.count('thread/resume'),0);
 });

@@ -3,13 +3,14 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {writeFile} from 'node:fs/promises';
 import {setTimeout as pause} from 'node:timers/promises';
+import {cleanup} from '../../fixtures/cleanup.js';
 import {serverFixture,until,line,waiting} from '../../fixtures/codex-server.js';
 import {blue,owner,params} from '../../fixtures/codex-question.js';
 import {answerMessage,deferMessage} from '../../fixtures/interaction.js';
 import {toQuestion} from '../../../src/routes/codex.js';
 import {connectRpc} from '../../../src/serve/codex/rpc.js';
 const mod=await import('../../../src/serve/codex/connector.js').catch(e=>{if(e.code==='ERR_MODULE_NOT_FOUND')return {};throw e});
-async function start(t,f){assert.equal(typeof mod.openCodexConnector,'function');const c=await mod.openCodexConnector(f.options);t.after(()=>c.close());return c;}
+async function start(t,f){assert.equal(typeof mod.openCodexConnector,'function');const c=await mod.openCodexConnector(f.options);cleanup(t,()=>c.close());return c;}
 test('waiting native thread admits one immutable question through real RPC and store',async t=>{
  const f=await serverFixture(t);await start(t,f);await until(()=>f.inbox.retained().length===1);
  const [e]=f.inbox.retained();assert.equal(e.state,'pending');assert.equal(e.question.body.native.callId,'["thread","turn","call"]');
