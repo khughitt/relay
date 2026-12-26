@@ -249,7 +249,8 @@ The quiet-host verifier and the admission settings below let the service store n
 of entry, which a relay version that predates them quarantines. Their gates are therefore
 checked against every relay version that can open the live store: the running release and
 each version the host's service rollback allows. The host's service rollback record names
-those versions.
+those versions. Each of these gates also needs the inbox backed up with a tested restore
+and the user's approval of the activation at that moment.
 
 ## Quiet-host verifier
 
