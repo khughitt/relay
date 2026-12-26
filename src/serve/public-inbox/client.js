@@ -50,7 +50,7 @@ async function negotiated(client, protocols) {
 /** @param {import("../../types.js").Connection} client @param {{protocol: number, schema: number, relay: string}} hello
  * @returns {import("../../types.js").InboxConnection} */
 function inboxConnection(client, hello) {
-  let watching = false, earlier = Promise.resolve();
+  let watching = false, inFlight = 0, last = Promise.resolve(); // inFlight counts the watches not yet answered, last ends with them
   return {
     ...hello,
     list: ({ since, states } = {}) => client.request('list', { since, states }),
@@ -58,15 +58,19 @@ function inboxConnection(client, hello) {
     watch(since, onEvent) {
       // The replay precedes the reply, so listening starts first. A second watch is the service's to refuse,
       // and its listener must not hear the established one's events. Whether a watch listens therefore depends
-      // on how the one before it ended, and one issued while another is in flight waits for that.
-      const taken = earlier.then(async () => {
+      // on how the one before it ended, and one issued while another is in flight waits for that. With none in
+      // flight it is sent at once, as every other operation is, so that calls reach the service in their order.
+      const take = async () => {
         const stop = watching ? null : client.onPush((push) => { if (push.type === 'entry' || push.type === 'presence') onEvent(push); });
-        const reply = await client.request('watch', { since });
-        if (reply.ok) watching = true;
-        else stop?.();
-        return reply;
-      });
-      earlier = taken.then(() => {}, () => {});
+        try {
+          const reply = await client.request('watch', { since });
+          if (reply.ok) watching = true;
+          else stop?.();
+          return reply;
+        } finally { inFlight -= 1; } // before the caller hears of it, so that its next watch does not wait
+      };
+      const taken = inFlight++ === 0 ? take() : last.then(take);
+      last = taken.then(() => {}, () => {});
       return taken;
     },
     answer: (message) => client.request('answer', { message }),

@@ -87,7 +87,14 @@ test('an abort during negotiation rejects and closes the socket', async (t) => {
   const stub = await stubSocket(t, () => { abort.abort(); return null; });
   await assert.rejects(connectInbox({ env: stub.env, signal: abort.signal }), { code: 'SERVE_UNAVAILABLE' });
   await connectionEnded(stub);
-  await assert.rejects(connectInbox({ env: stub.env, signal: abort.signal }), { code: 'SERVE_UNAVAILABLE' }, 'already aborted');
+});
+
+test('an already-aborted signal rejects without opening a connection', async (t) => {
+  const stub = await stubSocket(t, () => HELLO);
+  await assert.rejects(connectInbox({ env: stub.env, signal: AbortSignal.abort() }), { code: 'SERVE_UNAVAILABLE' });
+  // The stub accepts in order, so this connection being its first shows that none came before it.
+  await connected(t, stub.env);
+  assert.deepEqual([stub.connections.length, stub.requests.length], [1, 1]);
 });
 
 test('an abort after negotiation closes the connection', async (t) => {
@@ -167,6 +174,27 @@ test('a watch issued while another is in flight waits for it, and only an establ
     assert.deepEqual([watches.map((reply) => reply.ok), heard], [outcomes, expected], name);
     assert.deepEqual(stub.requests.map(({ op, since }) => [op, since]), [['hello', undefined], ['watch', cursors[0]], ['watch', cursors[1]], ['presence.get', undefined]], name);
   }
+});
+
+// A caller that subscribes and then reads must not have the read reach the service first: a presence change
+// between the two would be in neither the snapshot nor a push.
+test('a watch with none in flight is sent when it is called', async (t) => {
+  const refused = { ok: false, error: { code: 'INVALID_INPUT', message: 'since' } };
+  const stub = await stubSocket(t, afterHello(({ op, since }) => op === 'watch' && since === -1 ? refused : { ok: true }));
+  const sent = () => stub.requests.splice(0).map(({ op }) => op);
+  const first = await connected(t, stub.env);
+  await Promise.all([first.watch(0, () => {}), first.list(), first.presence()]);
+  assert.deepEqual(sent(), ['hello', 'watch', 'list', 'presence.get'], 'the first watch');
+
+  const retried = await connected(t, stub.env);
+  assert.equal((await retried.watch(-1, () => {})).ok, false);
+  await Promise.all([retried.watch(0, () => {}), retried.presence()]);
+  assert.deepEqual(sent(), ['hello', 'watch', 'watch', 'presence.get'], 'a watch right after a refused one');
+
+  const queued = await connected(t, stub.env);
+  await Promise.all([queued.watch(-1, () => {}), queued.watch(-1, () => {})]);
+  await Promise.all([queued.watch(0, () => {}), queued.presence()]);
+  assert.deepEqual(sent(), ['hello', 'watch', 'watch', 'watch', 'presence.get'], 'a watch right after a queued one');
 });
 
 test('an unavailable service leaves the state directory absent', async (t) => {

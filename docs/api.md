@@ -210,17 +210,17 @@ type Refusal = { ok: false; error: { code: string; message: string }; entry: Pub
 type Failure = { ok: false; error: { code: string; message: string } };   // request error or service fault
 ```
 
-`connectInbox` finds the socket from `env` (default `process.env`) as `relay serve` does: `RELAY_STATE_DIR`, else `$XDG_STATE_HOME/relay`, else `~/.local/state/relay`. It connects, sends `hello` and resolves only once that succeeds. `protocols` names the versions the caller was written for, all of `INBOX_PROTOCOLS` by default; pin it so that a later relay cannot negotiate a version the caller does not know. `signal` closes the connection whenever it aborts, during negotiation or after. `connectInbox` never starts a service and never writes under the state directory. It rejects, closing any socket it opened, with one of these codes:
+`connectInbox` finds the socket from `env` (default `process.env`) as `relay serve` does: `RELAY_STATE_DIR`, else `$XDG_STATE_HOME/relay`, else `~/.local/state/relay`. It connects, sends `hello` and resolves only once that succeeds. `protocols` names the versions the caller was written for, all of `INBOX_PROTOCOLS` by default; pin it so that a later relay cannot negotiate a version the caller does not know. `signal` closes the connection whenever it aborts, during negotiation or after; one that has already aborted opens none. `connectInbox` never starts a service and never writes under the state directory. It rejects, closing any socket it opened, with one of these codes:
 
 | Code | Meaning |
 | --- | --- |
-| `SERVE_UNAVAILABLE` | No service is listening, or the connection closed before `hello` was answered. |
+| `SERVE_UNAVAILABLE` | No service is listening, `signal` had already aborted, or the connection closed before `hello` was answered. |
 | `UNSUPPORTED_PROTOCOL` | Negotiation failed. The error carries `supported` when the service reported it, and omits it when the service predates `hello`. |
 | `INVALID_INPUT` | The state directory is not absolute, or `protocols` is not a non-empty subset of `INBOX_PROTOCOLS`. |
 | `INVALID_CONFIG` | The platform cannot use the socket path. |
 | `INVALID_REPLY` | The reply to `hello` is malformed, or is an error that `hello` does not define. |
 
-An operation resolves with whatever the service replied, `ok: false` included. It rejects only when the transport fails: `SERVE_UNAVAILABLE` when the connection closes with the request outstanding, `INVALID_REPLY` on a malformed line. After a rejected `answer`, `defer` or `setPresence` the change may still have been saved. A closed connection is not reopened; connect again. `watch` delivers the replayed entries through `onEvent` before it resolves. One connection holds one watch: a second is refused with `INVALID_REQUEST`, and closing the connection ends the watch. A `watch` issued while another is in flight is sent once that one has been answered, so a refused watch's `onEvent` hears nothing.
+An operation resolves with whatever the service replied, `ok: false` included. It rejects only when the transport fails: `SERVE_UNAVAILABLE` when the connection closes with the request outstanding, `INVALID_REPLY` on a malformed line. After a rejected `answer`, `defer` or `setPresence` the change may still have been saved. A closed connection is not reopened; connect again. `watch` delivers the replayed entries through `onEvent` before it resolves. One connection holds one watch: a second is refused with `INVALID_REQUEST`, and closing the connection ends the watch. Operations are sent in the order they are called, except that a `watch` issued while another is in flight is sent only once that one has been answered, so a refused watch's `onEvent` hears nothing; operations called meanwhile go first.
 
 `replyMessage` builds the message that answers or defers a question entry, validated and normalized: `surface` replaces any `surface` in `body`, and unknown body fields are dropped. It throws `INVALID_MESSAGE` for a body the schema refuses, `NOT_A_QUESTION` for a notice entry, and `INVALID_INPUT` for a `kind` other than `answer` or `defer`.
 

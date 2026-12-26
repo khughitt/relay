@@ -8,6 +8,8 @@ import { checkSocketPath } from './socket-path.js';
 export function connectSocket(socketPath, { signal, maxReplyBytes = Infinity } = {}) {
   return new Promise((resolve, reject) => {
     checkSocketPath(socketPath); // a throw here rejects before any connect
+    // Node connects a socket created with an already-aborted signal after destroying it, and nothing would close it.
+    if (signal?.aborted) throw relayError('SERVE_UNAVAILABLE', 'the connection was aborted before it opened', signal.reason);
     const socket = net.createConnection({ path: socketPath, signal });
     socket.once('error', (cause) => reject(relayError('SERVE_UNAVAILABLE', 'relay serve is not running', cause)));
     socket.once('connect', () => { socket.removeAllListeners('error'); resolve(wrap(socket, maxReplyBytes)); });
