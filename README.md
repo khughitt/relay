@@ -20,7 +20,7 @@ Part of **[guild](https://github.com/khughitt/tasks/blob/main/INSTALL.md)**: gui
 
 ## Install
 
-To install the CLI from [v0.16.0](https://github.com/khughitt/relay/releases/tag/v0.16.0), use Node.js 22 or newer, npm, and Git.
+To install the CLI from [v0.17.0](https://github.com/khughitt/relay/releases/tag/v0.17.0), use Node.js 22 or newer, npm, and Git.
 
 **Upgrading from v0.14.0 or earlier:** keep the previous release and its subscriber file
 together for rollback, so install each release under its own prefix, as below. Give the new
@@ -30,8 +30,8 @@ refused with `INVALID_CONFIG`, and a hook that can deny then denies. Read the
 [migration notes](docs/api.md#subscriber-commands) for the hook reinstall and the pi change.
 
 ```sh
-RELAY_PREFIX="$HOME/.local/share/relay/v0.16.0"
-npm install --global --prefix "$RELAY_PREFIX" 'git+https://github.com/khughitt/relay.git#v0.16.0'
+RELAY_PREFIX="$HOME/.local/share/relay/v0.17.0"
+npm install --global --prefix "$RELAY_PREFIX" 'git+https://github.com/khughitt/relay.git#v0.17.0'
 "$RELAY_PREFIX/bin/relay" list --json
 ```
 
