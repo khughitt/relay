@@ -230,7 +230,11 @@ type QualificationTarget = { harness: string; version: string;        // the ins
   relayCommit: string | null; configDigest: string };                  // the installed relay's commit; sha256 of the subscriber file
 type MergedQualification = { harness: string; build: BuildEntry[]; cells: ContractObservation[] };
 type ResolvedCheck = { status: 'passed' | 'not-applicable'; provenance: 'observed' | 'carried'; from: { version: string; at: string } };
-type AdmittedRoute = Route & { contextLimit: number | null; checks: Record<string, ResolvedCheck> };
+type AdmittedRoute = Route & { cases: string[];                       // the matcher cases the resolved selection observed
+  contextLimit: number | null; checks: Record<string, ResolvedCheck> };
+type QualificationGap = { check: string;                              // a BUILD_CHECKS or CONTRACT_CHECKS name
+  code: 'missing' | 'unknown' | 'drift' | 'not-passed' | 'not-observed' | 'budget' | 'cases' | 'context-limit';
+  reason: string; owner?: string };                                    // owner: the open task the evidence names
 
 parseQualification(text: string): HookQualification;                  // JSON text; refuses schema 1 with its migration
 validateQualification(value: unknown): HookQualification;
@@ -243,12 +247,29 @@ qualifyInstall(options: { harness: string; subscribers: Subscribers; bindings: B
   qualification: HookQualification | null; observations?: ContractBlock[];
   target: QualificationTarget }): { events: string[]; routes: AdmittedRoute[]; warnings: string[] };
 qualifyBinding(merged: MergedQualification, route: Route, target: QualificationTarget): AdmittedRoute;
+routeGaps(merged: MergedQualification, route: Route, target: QualificationTarget):
+  { gaps: QualificationGap[]; cases: string[]; admitted: AdmittedRoute | null; warnings: string[] };
 applicableChecks(harness: string, route: { event: string; role: string }): string[];
 compareVersions(a: string, b: string): number;                         // dotted decimal, segment by segment; negative when a is earlier
 // BUILD_CHECKS, CONTRACT_CHECKS, QUALIFICATION_CHECKS, BUILD_STATUSES, CONTRACT_STATUSES, QUALIFICATION_ROLES: frozen string arrays
 ```
 
-`qualifyInstall` is `requiredRoutes` followed by `qualifyRoutes` over `mergeQualification(qualification, observations)`; a `null` qualification refuses with `UNQUALIFIED_ROUTE`. `qualifyRoutes` serves a consumer that names its routes itself, for example routes another relay runtime's `requiredRoutes` returned: it takes the merged record, refuses a missing target (`INVALID_CONFIG`) or a record for another harness, admits every route or throws on the first that fails, and returns one warning per route admitted on a carried check, the same text `relay install` prints. A consumer builds the merged record from three sources: the committed record, the probing host's shared observations file, and the host store, in that order (later sources win ties):
+`qualifyInstall` is `requiredRoutes` followed by `qualifyRoutes` over `mergeQualification(qualification, observations)`; a `null` qualification refuses with `UNQUALIFIED_ROUTE`. `qualifyRoutes` serves a consumer that names its routes itself, for example routes another relay runtime's `requiredRoutes` returned: it takes the merged record, refuses a missing target (`INVALID_CONFIG`) or a record for another harness, admits every route or throws on the first that fails, and returns one warning per route admitted on a carried check, the same text `relay install` prints. `routeGaps` lists every missing proof of one route instead of stopping at the first, for a consumer that plans work: `qualifyBinding` is `routeGaps` followed by a throw of `gaps[0]`, so the two cannot disagree. Gaps come in the order admission refuses: the build entry, the contract checks, the retry flag, the build route's checks, its latency budget and cases, and the context limit. The codes are:
+
+| Code | The proof |
+| --- | --- |
+| `missing` | does not exist: no build entry or build route (one gap per build check the route needs, with one shared reason), no contract observation at this or an earlier version, or latency evidence that names no host or no budget |
+| `unknown` | a contract run could not establish it |
+| `drift` | a contract run observed it to fail |
+| `not-passed` | the build route's result for the check is not `passed` |
+| `not-observed` | `retryFlag` is carried or not applicable where the installed version must show it |
+| `budget` | latency was measured at an outer budget above the binding's |
+| `cases` | latency leaves out a matcher case selection observed |
+| `context-limit` | the native context limit is absent or below relay's |
+
+A check that rests on a missing observation is not judged until that observation exists: with no selection, uncovered latency cases are not reported, and with no delivery, neither is the context limit. `cases` names the matcher cases selection observed, empty when it has none. `admitted` is the qualified route, or `null` when there is any gap. `warnings` holds the carried-check warning, also for a route that has gaps, where it leaves out checks that are themselves gaps. A target for another harness is refused, not reported.
+
+A consumer builds the merged record from three sources: the committed record, the probing host's shared observations file, and the host store, in that order (later sources win ties):
 
 ```js
 import { mergeQualification, parseQualification, qualifyRoutes } from 'relay/qualification';

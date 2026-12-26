@@ -60,6 +60,9 @@ export function applicableChecks(harness, { event, role }) {
   });
 }
 
+/** @param {string} harness @param {{event: string, role: string, outerMs: number}} route */
+const routeName = (harness, { event, role, outerMs }) => `(${harness},${event},${role},${outerMs})`;
+
 /** Whether a route replies through a native context channel, and so needs a qualified limit. @param {import("../types.js").Adapter} adapter @param {string} event @param {string} role */
 const usesContext = (adapter, event, role) => (role === 'notice' || role === 'guard') && adapter.replies[event.split(':', 1)[0]]?.context === true;
 
@@ -91,14 +94,20 @@ function parseCases(cases, where) {
   return /** @type {string[]} */ (cases);
 }
 
-/** @param {unknown} value @param {string} where @param {boolean} required @param {string} [exemption] why the check is not required, when the reason is not the role and event */
-function parseBuildCheck(value, where, required, exemption = 'this role and event') {
+/**
+ * @param {unknown} value @param {string} where
+ * @param {'required'|'exempt'|'optional'} need optional: either a result or not-applicable
+ * @param {string} [exemption] why the check is exempt, when the reason is not the role and event
+ */
+function parseBuildCheck(value, where, need, exemption = 'this role and event') {
   if (!object(value)) invalid(`${where} must be {status, evidence[], owner?}`);
   only(value, ['status', 'evidence', 'owner'], where);
   if (!BUILD_STATUSES.includes(value.status)) invalid(`${where} status must be one of ${BUILD_STATUSES.join(', ')}, not ${JSON.stringify(value.status)}`);
   parseEvidence(value.evidence, where, value.status !== 'not-applicable');
   parseOwner(value.owner, where);
-  if ((value.status === 'not-applicable') === required) invalid(required ? `${where} cannot be not-applicable for this role and event` : `${where} must be not-applicable for ${exemption}`);
+  const exempt = value.status === 'not-applicable';
+  if (exempt && need === 'required') invalid(`${where} cannot be not-applicable for this role and event`);
+  if (!exempt && need === 'exempt') invalid(`${where} must be not-applicable for ${exemption}`);
   if (!['passed', 'not-applicable'].includes(value.status) && !value.owner) invalid(`${where} ${value.status} needs an owner`);
 }
 
@@ -147,10 +156,13 @@ function parseBuildEntry(harness, value, where) {
     seen.add(key);
     const required = applicableChecks(harness, /** @type {{event: string, role: string}} */ (row));
     for (const check of BUILD_CHECKS) {
-      // Latency times a composition against its native baseline; an entry that names none has
-      // nothing to time, and since it matches no installation no later run could fill the cell.
-      if (check === 'latency' && value.configDigest === null) parseBuildCheck(row[check], `${name} ${check}`, false, 'an entry that names no composition');
-      else parseBuildCheck(row[check], `${name} ${check}`, required.includes(check));
+      // An entry that names no composition has nothing to time or replay, and since it matches no
+      // installation no later run could fill the cell. Its policy equivalence may be not-applicable
+      // but need not be: earlier entries record it unknown, with an owner.
+      const nameless = value.configDigest === null;
+      if (check === 'latency' && nameless) parseBuildCheck(row[check], `${name} ${check}`, 'exempt', 'an entry that names no composition');
+      else if (!required.includes(check)) parseBuildCheck(row[check], `${name} ${check}`, 'exempt');
+      else parseBuildCheck(row[check], `${name} ${check}`, check === 'policyEquivalence' && nameless ? 'optional' : 'required');
     }
     if (row.latency.status === 'passed' && !row.cases.length) invalid(`${name} passed latency must name the matcher cases it covered`);
   }
@@ -213,6 +225,12 @@ export function parseQualification(text) {
   return validateQualification(value);
 }
 
+/**
+ * One missing proof. @param {string} check @param {import("../types.js").QualificationGap['code']} code @param {string} reason @param {string} [owner]
+ * @returns {import("../types.js").QualificationGap}
+ */
+const gapOf = (check, code, reason, owner) => ({ check, code, reason, ...(owner === undefined ? {} : { owner }) });
+
 const CONCLUSIVE = ['passed', 'drift', 'not-applicable'];
 /**
  * The committed record merged with the host store's observations. For each (version, mode,
@@ -252,7 +270,7 @@ export function mergeQualification(qualification, observations) {
  * passed (or not-applicable) is carried from that version.
  * @param {import("../types.js").MergedQualification} merged @param {{event: string, role: string}} route @param {string} check
  * @param {import("../types.js").QualificationTarget} target
- * @returns {{ok: true, resolved: import("../types.js").ResolvedCheck, observation: import("../types.js").ContractObservation}|{ok: false, reason: string}}
+ * @returns {{ok: true, resolved: import("../types.js").ResolvedCheck, observation: import("../types.js").ContractObservation}|{ok: false, gap: import("../types.js").QualificationGap}}
  */
 function resolveCheck(merged, route, check, target) {
   const cells = merged.cells.filter((o) => o.check === check && o.event === route.event && o.role === route.role && o.sessionMode === target.mode
@@ -261,94 +279,130 @@ function resolveCheck(merged, route, check, target) {
   let unknown = null;
   for (const observation of cells) {
     const { cell, version } = observation;
-    if (cell.status === 'drift') return { ok: false, reason: `${check} drifted at ${version} (${cell.at}): ${cell.evidence.join('; ')}` };
+    if (cell.status === 'drift') return { ok: false, gap: gapOf(check, 'drift', `${check} drifted at ${version} (${cell.at}): ${cell.evidence.join('; ')}`, cell.owner) };
     if (cell.status === 'unknown') { unknown ??= observation; continue; }
     const provenance = compareVersions(version, target.version) === 0 ? 'observed' : 'carried';
     return { ok: true, observation, resolved: { status: /** @type {'passed'|'not-applicable'} */ (cell.status), provenance, from: { version, at: cell.at } } };
   }
   const why = unknown ? `${unknown.cell.owner ? `owner ${unknown.cell.owner}, ` : ''}${unknown.version} (${unknown.cell.at}): ${unknown.cell.evidence.join('; ')}` : 'no observation at this or an earlier version';
-  return { ok: false, reason: `${check} is unknown at ${target.version} ${target.mode}: ${why}` };
-}
-
-/** @param {import("../types.js").MergedQualification} merged @param {import("../types.js").QualificationTarget} target @param {string} name */
-function buildEntries(merged, target, name) {
-  const entries = merged.build.filter((e) => e.platform === target.platform && e.relayCommit === target.relayCommit && e.configDigest === target.configDigest);
-  if (entries.length) return entries;
-  const commit = merged.build.filter((e) => e.relayCommit === target.relayCommit), digest = commit.filter((e) => e.configDigest === target.configDigest);
-  if (!commit.length) unqualified(`unqualified route ${name}: no build result at the installation's relayCommit ${target.relayCommit ?? 'unknown'} (the record has ${[...new Set(merged.build.map((e) => e.relayCommit))].join(', ') || 'none'})`);
-  if (!digest.length) unqualified(`unqualified route ${name}: no build result for the installation's configDigest ${target.configDigest} at relayCommit ${target.relayCommit}`);
-  return unqualified(`unqualified route ${name}: no build result on the installation's platform ${target.platform} at relayCommit ${target.relayCommit} and configDigest ${target.configDigest}`);
+  return { ok: false, gap: gapOf(check, unknown ? 'unknown' : 'missing', `${check} is unknown at ${target.version} ${target.mode}: ${why}`, unknown?.cell.owner) };
 }
 
 /**
- * Why a build route does not fill this binding, or null when it does.
- * @param {string} harness @param {import("../types.js").BuildRoute} entry @param {{event: string, role: string, outerMs: number}} route @param {string[]} cases
+ * The build entries for this installation, or why there are none: which of its commit, digest and platform no entry matches.
+ * @param {import("../types.js").MergedQualification} merged @param {import("../types.js").QualificationTarget} target
+ * @returns {{entries: import("../types.js").BuildEntry[], absent: string|null}}
  */
-function buildFailure(harness, entry, route, cases) {
-  const required = applicableChecks(harness, route);
-  for (const check of BUILD_CHECKS.filter((c) => required.includes(c))) {
+function buildEntries(merged, target) {
+  const commit = merged.build.filter((e) => e.relayCommit === target.relayCommit), digest = commit.filter((e) => e.configDigest === target.configDigest);
+  const entries = digest.filter((e) => e.platform === target.platform);
+  const absent = !commit.length ? `no build result at the installation's relayCommit ${target.relayCommit ?? 'unknown'} (the record has ${[...new Set(merged.build.map((e) => e.relayCommit))].join(', ') || 'none'})`
+    : !digest.length ? `no build result for the installation's configDigest ${target.configDigest} at relayCommit ${target.relayCommit}`
+      : !entries.length ? `no build result on the installation's platform ${target.platform} at relayCommit ${target.relayCommit} and configDigest ${target.configDigest}` : null;
+  return { entries, absent };
+}
+
+/**
+ * Every reason a build route does not fill this binding; none when it does. `cases` is null when no
+ * selection observation names the binding's cases, so whether the latency covers them is not known.
+ * @param {import("../types.js").BuildRoute} entry @param {{outerMs: number}} route @param {string[]} required @param {string[]|null} cases
+ * @returns {import("../types.js").QualificationGap[]}
+ */
+function buildGaps(entry, route, required, cases) {
+  const gaps = required.flatMap((check) => {
     const result = entry[/** @type {keyof import("../types.js").BuildChecks} */ (check)];
-    if (result.status !== 'passed') return `${check} is ${result.status}${result.owner ? ` (owner ${result.owner})` : ''}: ${result.evidence[0] ?? 'no reason recorded'}`;
-  }
+    return result.status === 'passed' ? [] : [gapOf(check, 'not-passed', `${check} is ${result.status}${result.owner ? ` (owner ${result.owner})` : ''}: ${result.evidence[0] ?? 'no reason recorded'}`, result.owner)];
+  });
+  // What a latency that has not passed covers says nothing: it is measured again whole.
+  if (entry.latency.status !== 'passed') return gaps;
   const lines = entry.latency.evidence.filter((item) => /(?:^|\s)host=[A-Za-z0-9._-]+/.test(item));
-  if (!lines.length) return 'latency names no passed host result (evidence naming host=NAME)';
+  if (!lines.length) gaps.push(gapOf('latency', 'missing', 'latency names no passed host result (evidence naming host=NAME)'));
   // Each host's result names the outer budget it was measured at. A composition's transport cost does
   // not grow with its outer deadline once admitted, so a smaller measured budget stands for the
   // binding's (whose admission install checks); a larger one never does.
   for (const line of lines) {
     const measured = /(?:^|\s)outerMs=(\d+)(?:\s|$)/.exec(line)?.[1];
-    if (measured === undefined) return `latency evidence must name the outer budget it was measured at (outerMs=N): ${line}`;
-    if (Number(measured) > route.outerMs) return `latency was measured at outerMs=${measured}, above the binding's ${route.outerMs}`;
+    if (measured === undefined) gaps.push(gapOf('latency', 'missing', `latency evidence must name the outer budget it was measured at (outerMs=N): ${line}`));
+    else if (Number(measured) > route.outerMs) gaps.push(gapOf('latency', 'budget', `latency was measured at outerMs=${measured}, above the binding's ${route.outerMs}`));
   }
-  const missing = cases.filter((item) => !entry.cases.includes(item));
-  if (missing.length) return `latency covers cases [${entry.cases.join(', ')}], not ${missing.join(', ')}, a case of this binding at this version and mode`;
-  return null;
+  const uncovered = (cases ?? []).filter((item) => !entry.cases.includes(item));
+  if (uncovered.length) gaps.push(gapOf('latency', 'cases', `latency covers cases [${entry.cases.join(', ')}], not ${uncovered.join(', ')}, a case of this binding at this version and mode`));
+  return gaps;
 }
 
 /**
- * Qualifies one route for one installation, or throws UNQUALIFIED_ROUTE naming the missing proof.
- * The result names each contract check's provenance; a carried check names its source version.
+ * Everything between one route and admission for one installation, in the order admission refuses:
+ * the build entry, the contract checks, the retry flag, the build route's checks, its latency budget
+ * and cases, and the context limit. An absent build entry or route is one gap per build check the
+ * route needs. A check that rests on a missing observation (a context limit, the cases latency must
+ * cover) is not judged until that observation exists. `cases` names the matcher cases selection
+ * observed, `admitted` is the qualified route when there are no gaps, and `warnings` names the
+ * checks carried from an earlier version. Reporting never admits: qualifyBinding refuses on the first gap.
  * @param {import("../types.js").MergedQualification} merged @param {{event: string, role: string, outerMs: number}} route
  * @param {import("../types.js").QualificationTarget} target
- * @returns {{event: string, role: string, outerMs: number, contextLimit: number|null, checks: Record<string, import("../types.js").ResolvedCheck>}}
+ * @returns {{gaps: import("../types.js").QualificationGap[], cases: string[], admitted: import("../types.js").AdmittedRoute|null, warnings: string[]}}
  */
-export function qualifyBinding(merged, route, target) {
-  const harness = merged.harness, name = `(${harness},${route.event},${route.role},${route.outerMs})`;
+export function routeGaps(merged, route, target) {
+  const harness = merged.harness, name = routeName(harness, route);
   if (target.harness !== harness) unqualified(`unqualified route ${name}: the record is for ${harness}, the installation's harness is ${target.harness}`);
-  const entries = buildEntries(merged, target, name);
-  const required = applicableChecks(harness, route);
+  const required = applicableChecks(harness, route), requiredBuild = BUILD_CHECKS.filter((check) => required.includes(check));
+  const missingBuild = (/** @type {string} */ reason) => requiredBuild.map((check) => gapOf(check, 'missing', reason));
+  /** @type {import("../types.js").QualificationGap[]} */
+  const gaps = [];
+  const { entries, absent } = buildEntries(merged, target);
+  if (absent !== null) gaps.push(...missingBuild(absent));
   /** @type {Record<string, import("../types.js").ResolvedCheck>} */
   const checks = {};
-  /** @type {Record<string, import("../types.js").ContractObservation>} */
+  /** @type {Record<string, import("../types.js").ContractObservation|undefined>} */
   const observations = {};
   for (const check of CONTRACT_CHECKS.filter((c) => required.includes(c))) {
     const result = resolveCheck(merged, route, check, target);
-    if (!result.ok) unqualified(`unqualified route ${name}: ${result.reason}`);
+    if (!result.ok) { gaps.push(result.gap); continue; }
     checks[check] = result.resolved; observations[check] = result.observation;
   }
   // A Stop that refuses on infrastructure failure, on a version that no longer sends the retry
   // flag, can keep a session from ending: its retry proof is never carried. relay's own failure
   // (dispatch-failure.js failureReply) refuses such an event whatever role runs on it, so the
   // rule holds for every route on it, not only guards.
-  if (retryEscapes(harness, route.event.split(':', 1)[0])) {
-    const retry = checks.retryFlag;
-    if (retry.status !== 'passed' || retry.provenance !== 'observed') {
-      unqualified(`unqualified route ${name}: a fail-closed ${route.event} route needs retryFlag passed, observed at ${target.version} ${target.mode}; it is ${retry.provenance === 'carried' ? `carried from ${retry.from.version} (${retry.from.at})` : retry.status}, so it waits for the contract probe at this version`);
-    }
+  const retry = checks.retryFlag;
+  if (retry !== undefined && (retry.status !== 'passed' || retry.provenance !== 'observed')) {
+    gaps.push(gapOf('retryFlag', 'not-observed', `a fail-closed ${route.event} route needs retryFlag passed, observed at ${target.version} ${target.mode}; it is ${retry.provenance === 'carried' ? `carried from ${retry.from.version} (${retry.from.at})` : retry.status}, so it waits for the contract probe at this version`));
   }
-  const cases = observations.selection.cases;
-  const candidates = entries.flatMap((entry) => entry.routes).filter((r) => r.event === route.event && r.role === route.role && r.outerMs <= route.outerMs).sort((a, b) => b.outerMs - a.outerMs);
-  if (!candidates.length) unqualified(`unqualified route ${name}: no build result ${name} at an outer budget no larger than ${route.outerMs} for relayCommit ${target.relayCommit} and configDigest ${target.configDigest}`);
-  const failures = candidates.map((candidate) => buildFailure(harness, candidate, route, cases));
-  if (!failures.includes(null)) unqualified(`unqualified route ${name}: ${failures[0]}`);
+  const cases = observations.selection?.cases ?? null;
+  if (absent === null) {
+    const candidates = entries.flatMap((entry) => entry.routes).filter((r) => r.event === route.event && r.role === route.role && r.outerMs <= route.outerMs).sort((a, b) => b.outerMs - a.outerMs);
+    const failures = candidates.map((candidate) => buildGaps(candidate, route, requiredBuild, cases));
+    if (!candidates.length) gaps.push(...missingBuild(`no build result ${name} at an outer budget no larger than ${route.outerMs} for relayCommit ${target.relayCommit} and configDigest ${target.configDigest}`));
+    else if (failures.every((found) => found.length > 0)) gaps.push(...failures[0]);
+  }
   let contextLimit = null;
-  if (usesContext(adapterFor(harness), route.event, route.role)) {
-    const limit = observations.liveDelivery.contextLimit;
-    if (limit === null) unqualified(`unqualified route ${name}: contextLimit, the qualified native context limit, is missing from its delivery observation at ${checks.liveDelivery.from.version}`);
-    if (limit < CONTEXT_LIMIT) unqualified(`unqualified route ${name}: native context limit ${limit} is below relay's ${CONTEXT_LIMIT}; relay cannot enforce a smaller limit`);
-    contextLimit = limit;
+  const delivery = observations.liveDelivery;
+  if (delivery !== undefined && usesContext(adapterFor(harness), route.event, route.role)) {
+    contextLimit = delivery.contextLimit;
+    if (contextLimit === null) gaps.push(gapOf('liveDelivery', 'context-limit', `contextLimit, the qualified native context limit, is missing from its delivery observation at ${checks.liveDelivery.from.version}`));
+    else if (contextLimit < CONTEXT_LIMIT) gaps.push(gapOf('liveDelivery', 'context-limit', `native context limit ${contextLimit} is below relay's ${CONTEXT_LIMIT}; relay cannot enforce a smaller limit`));
   }
-  return { event: route.event, role: route.role, outerMs: route.outerMs, contextLimit, checks };
+  const admitted = gaps.length ? null : { event: route.event, role: route.role, outerMs: route.outerMs, cases: [...cases ?? []], contextLimit, checks };
+  const carried = Object.entries(checks).filter(([check, { provenance }]) => provenance === 'carried' && !gaps.some((gap) => gap.check === check));
+  const warnings = !carried.length ? [] : [`route ${name} at ${harness} ${target.version} ${target.mode} ${admitted ? 'is admitted on' : 'has gaps and'} carried evidence: ${carried.map(([check, { from }]) => `${check} from ${from.version} (${from.at})`).join(', ')}; the contract probe has not observed these checks at this version`];
+  return { gaps, cases: [...cases ?? []], admitted, warnings };
+}
+
+/**
+ * Qualifies one route for one installation, or throws UNQUALIFIED_ROUTE naming the first missing
+ * proof (routeGaps names them all). The result names each contract check's provenance; a carried
+ * check names its source version.
+ * @param {import("../types.js").MergedQualification} merged @param {{event: string, role: string, outerMs: number}} route
+ * @param {import("../types.js").QualificationTarget} target
+ * @returns {import("../types.js").AdmittedRoute}
+ */
+export function qualifyBinding(merged, route, target) {
+  return admittedOf(merged.harness, route, routeGaps(merged, route, target));
+}
+
+/** The admitted route of a routeGaps result, or a throw of its first gap. @param {string} harness @param {{event: string, role: string, outerMs: number}} route @param {ReturnType<typeof routeGaps>} result */
+function admittedOf(harness, route, { gaps, admitted }) {
+  return admitted ?? unqualified(`unqualified route ${routeName(harness, route)}: ${gaps[0].reason}`);
 }
 
 /**
@@ -376,18 +430,16 @@ export function requiredRoutes({ harness, subscribers, bindings }) {
  * version and date.
  * @param {{harness: string, qualification: import("../types.js").MergedQualification, routes: {event: string, role: string, outerMs: number}[],
  *   target: import("../types.js").QualificationTarget|undefined}} options
- * @returns {{routes: ReturnType<typeof qualifyBinding>[], warnings: string[]}}
+ * @returns {{routes: import("../types.js").AdmittedRoute[], warnings: string[]}}
  */
 export function qualifyRoutes({ harness, qualification, routes, target }) {
   if (!target) throw relayError('INVALID_CONFIG', 'qualifying routes needs the installation identity');
   if (qualification.harness !== harness) unqualified(`qualification is for ${qualification.harness}, the installation is ${harness}`);
-  const admitted = routes.map((route) => qualifyBinding(qualification, route, target));
-  const warnings = admitted.flatMap((route) => {
-    const carried = Object.entries(route.checks).filter(([, check]) => check.provenance === 'carried');
-    if (!carried.length) return [];
-    return [`route (${harness},${route.event},${route.role},${route.outerMs}) at ${harness} ${target.version} ${target.mode} is admitted on carried evidence: ${carried.map(([check, { from }]) => `${check} from ${from.version} (${from.at})`).join(', ')}; the contract probe has not observed these checks at this version`];
+  const results = routes.map((route) => {
+    const result = routeGaps(qualification, route, target);
+    return { admitted: admittedOf(harness, route, result), warnings: result.warnings };
   });
-  return { routes: admitted, warnings };
+  return { routes: results.map((result) => result.admitted), warnings: results.flatMap((result) => result.warnings) };
 }
 
 /**

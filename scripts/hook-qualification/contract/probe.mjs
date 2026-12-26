@@ -11,9 +11,10 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { relayCommandOf } from '../../../src/install/hooks.js';
 import { QUALIFICATION_ROLES } from '../../../src/install/qualification.js';
 import { compareLive, decodedOf } from '../decode.mjs';
-import { bindingsOf, isRouteBinding, matcherLiterals } from '../hook-settings.mjs';
+import { bindingsOf, probeRefusal } from '../hook-settings.mjs';
 import { checkoutIdentity, interfaces, runProbe } from '../probes/cli.mjs';
 import { buildTimedInput } from '../run.mjs';
 import { judgeRoute, runSelection } from '../selection.mjs';
@@ -103,28 +104,31 @@ function askUnknown(runDir) {
 }
 
 /**
- * Preserve a single host `startup|resume|clear` SessionStart matcher when planning Claude Code bindings over the
- * host hook table, so the contract watch replaces that group in place (one relay writer) instead of appending a
- * second `startup|resume` group. Pre-cutover `startup|resume` hosts stay on `startup|resume`, and widening onto
- * `compact` or duplicate relay writers is never silently adopted.
+ * The bindings a selection run plans over the host's hook table: the installer's, each with the matcher the host's
+ * own relay group for that route has, so the planned entry replaces that group in place (one relay writer) instead
+ * of appending a second. A matcher the probe cannot run (hook-settings.mjs probeRefusal, which the gap report asks
+ * too) refuses the run. A Claude Code SessionStart relay hook must also be the route's only one and alone in its
+ * group. Relay lines of events the installer has no binding for are left as they are.
  * @param {string} harness @param {Record<string, any>} hostHooks @param {{event: string, matcher?: string, outerMs?: number}[]} bindings
  */
-function effectiveBindings(harness, hostHooks, bindings) {
-  if (harness !== 'claude-code' || !Array.isArray(hostHooks?.SessionStart)) return bindings;
-  const matches = hostHooks.SessionStart.flatMap((/** @type {any} */ group) => Array.isArray(group?.hooks)
-    ? group.hooks.filter((/** @type {any} */ hook) => typeof hook?.command === 'string' && isRouteBinding(hook, 'SessionStart', 'claude-code')).map(() => group)
-    : []);
-  if (matches.length === 0) return bindings;
-  if (matches.length > 1) throw new ProbeFailure('host SessionStart settings already have duplicate relay writers', true);
-  const [group] = matches;
-  if (group.hooks.length !== 1) throw new ProbeFailure('host SessionStart relay hook shares its group with another hook', true);
-  const defaultMatcher = bindings.find((binding) => binding.event === 'SessionStart')?.matcher;
-  if (group.matcher === defaultMatcher) return bindings;
-  const literals = matcherLiterals(group.matcher);
-  if (literals !== null && [...new Set(literals)].sort().join('|') === 'clear|resume|startup') {
-    return bindings.map((binding) => binding.event === 'SessionStart' ? { ...binding, matcher: group.matcher } : binding);
-  }
-  throw new ProbeFailure(`host SessionStart relay matcher ${JSON.stringify(group.matcher ?? null)} is unsupported (expected ${defaultMatcher} or startup|resume|clear)`, true);
+export function effectiveBindings(harness, hostHooks, bindings) {
+  return bindings.map((binding) => {
+    const groups = hostHooks?.[binding.event.split(':', 1)[0]];
+    // The installer's own reader, so the lines judged here are the ones planHooks replaces.
+    const matches = (Array.isArray(groups) ? groups : []).flatMap((/** @type {any} */ group) => Array.isArray(group?.hooks)
+      ? group.hooks.filter((/** @type {any} */ hook) => typeof hook?.command === 'string' && relayCommandOf(hook.command, harness)?.event === binding.event).map(() => group)
+      : []);
+    if (matches.length === 0) return binding;
+    if (harness === 'claude-code' && binding.event === 'SessionStart') {
+      if (matches.length > 1) throw new ProbeFailure('host SessionStart settings already have duplicate relay writers', true);
+      if (matches[0].hooks.length !== 1) throw new ProbeFailure('host SessionStart relay hook shares its group with another hook', true);
+    }
+    for (const { matcher } of matches) {
+      const refusal = probeRefusal({ harness, event: binding.event, matcher, candidate: { selectBindings: () => bindings } });
+      if (refusal !== null) throw new ProbeFailure(`host settings: ${refusal}`, true);
+    }
+    return matches[0].matcher === binding.matcher ? binding : { ...binding, matcher: matches[0].matcher };
+  });
 }
 
 /**
