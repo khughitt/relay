@@ -22,9 +22,11 @@ export async function connectInbox({ env = process.env, signal, protocols = INBO
   if (!Array.isArray(protocols) || protocols.length === 0 || !protocols.every((v) => INBOX_PROTOCOLS.includes(v))) {
     throw relayError('INVALID_INPUT', `protocols must be a non-empty subset of ${JSON.stringify(INBOX_PROTOCOLS)}`);
   }
-  const client = await connectSocket(servePaths(paths(env).stateDir).socketPath, { signal });
+  // A failed negotiation destroys the socket. Ending it would leave it open until the service ended its side.
+  const failed = new AbortController();
+  const client = await connectSocket(servePaths(paths(env).stateDir).socketPath, { signal: signal ? AbortSignal.any([signal, failed.signal]) : failed.signal });
   try { return inboxConnection(client, await negotiated(client, protocols)); }
-  catch (error) { client.close(); throw error; }
+  catch (error) { failed.abort(); throw error; }
 }
 
 /** @param {import("../../types.js").Connection} client @param {readonly number[]} protocols */
@@ -48,19 +50,24 @@ async function negotiated(client, protocols) {
 /** @param {import("../../types.js").Connection} client @param {{protocol: number, schema: number, relay: string}} hello
  * @returns {import("../../types.js").InboxConnection} */
 function inboxConnection(client, hello) {
-  let watching = false;
+  let watching = false, earlier = Promise.resolve();
   return {
     ...hello,
     list: ({ since, states } = {}) => client.request('list', { since, states }),
     get: (id) => client.request('get', { id }),
-    async watch(since, onEvent) {
+    watch(since, onEvent) {
       // The replay precedes the reply, so listening starts first. A second watch is the service's to refuse,
-      // and its listener must not hear the established one's events meanwhile.
-      const stop = watching ? null : client.onPush((push) => { if (push.type === 'entry' || push.type === 'presence') onEvent(push); });
-      const reply = await client.request('watch', { since });
-      if (reply.ok) watching = true;
-      else stop?.();
-      return reply;
+      // and its listener must not hear the established one's events. Whether a watch listens therefore depends
+      // on how the one before it ended, and one issued while another is in flight waits for that.
+      const taken = earlier.then(async () => {
+        const stop = watching ? null : client.onPush((push) => { if (push.type === 'entry' || push.type === 'presence') onEvent(push); });
+        const reply = await client.request('watch', { since });
+        if (reply.ok) watching = true;
+        else stop?.();
+        return reply;
+      });
+      earlier = taken.then(() => {}, () => {});
+      return taken;
     },
     answer: (message) => client.request('answer', { message }),
     defer: (message) => client.request('defer', { message }),

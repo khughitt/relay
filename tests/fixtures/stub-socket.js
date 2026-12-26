@@ -5,14 +5,17 @@ import { tempState } from './relay-state.js';
 // line gets what respond(request) returns: a reply object (sent with the request's reqId), a raw
 // string (sent as it is), or null to stay silent. `connections` holds one row per accepted
 // connection; its `ended` turns true once that connection is gone from both sides. close() drops
-// every connection and stops listening, and may be called from respond.
-export async function stubSocket(t, respond) {
+// every connection and stops listening, and may be called from respond. With `keepsOpen` the stub never
+// ends its own side, as relay serve does, when the client ends its side: it writes a blank line instead,
+// which fails and ends the connection only if the client has closed for good.
+export async function stubSocket(t, respond, { keepsOpen = false } = {}) {
   const { stateDir } = await tempState(t), requests = [], connections = [], sockets = new Set();
-  const server = net.createServer((socket) => {
+  const server = net.createServer({ allowHalfOpen: keepsOpen }, (socket) => {
     const row = { ended: false };
     connections.push(row); sockets.add(socket);
     socket.on('error', () => {}); // always followed by close
     socket.once('close', () => { row.ended = true; sockets.delete(socket); });
+    if (keepsOpen) socket.once('end', () => socket.write('\n'));
     let buffer = '';
     socket.setEncoding('utf8').on('data', (chunk) => {
       const lines = (buffer + chunk).split('\n');

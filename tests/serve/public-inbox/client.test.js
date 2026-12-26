@@ -72,6 +72,16 @@ for (const [name, reply] of Object.entries({
   });
 }
 
+// relay serve ends its side when a client ends its own. A peer that does not must still see the client gone.
+test('a failed negotiation closes the socket without the service ending its side', async (t) => {
+  const refusedHello = { ok: false, error: { code: 'UNSUPPORTED_PROTOCOL', message: 'relay supports inbox protocol 3' }, supported: [3] };
+  for (const [code, reply] of [['UNSUPPORTED_PROTOCOL', refusedHello], ['INVALID_REPLY', { ...HELLO, protocol: 2 }]]) {
+    const stub = await stubSocket(t, () => reply, { keepsOpen: true });
+    await assert.rejects(connectInbox({ env: stub.env }), { code });
+    await connectionEnded(stub);
+  }
+});
+
 test('an abort during negotiation rejects and closes the socket', async (t) => {
   const abort = new AbortController();
   const stub = await stubSocket(t, () => { abort.abort(); return null; });
@@ -134,6 +144,29 @@ test('only the established watch hears events when others are refused', async (t
   assert.equal((await inbox.watch(0, into('second'))).error.code, 'INVALID_REQUEST');
   await inbox.presence();
   assert.deepEqual(heard, { failed: [], first: ['replay', 'live', 'later'], second: [] });
+});
+
+// Whether a watch listens depends on how the one before it ended, so one issued early waits for that.
+test('a watch issued while another is in flight waits for it, and only an established watch hears events', async (t) => {
+  const refused = { ok: false, error: { code: 'INVALID_REQUEST', message: 'this connection already watches' } };
+  const invalid = { ok: false, error: { code: 'INVALID_INPUT', message: 'since' } }, presence = { ok: true, presence: { mode: 'here', updatedAt: 0 } };
+  const event = (id) => ({ type: 'entry', entry: { id } });
+  // [the cursor of each watch, the stub's push and reply per request in order, what each watch's listener hears]
+  for (const [name, cursors, replies, expected] of [
+    ['behind an established watch', [0, 0], [[event('replay'), { ok: true, seq: 1 }], [event('live'), refused], [event('later'), presence]], [['replay', 'live', 'later'], []]],
+    ['behind a refused watch', [-1, 0], [[null, invalid], [event('replay'), { ok: true, seq: 1 }], [event('later'), presence]], [[], ['replay', 'later']]],
+  ]) {
+    const outcomes = replies.slice(0, 2).map(([, reply]) => reply.ok);
+    const stub = await stubSocket(t, afterHello(({ reqId }) => {
+      const [push, reply] = replies.shift();
+      return `${push ? `${JSON.stringify(push)}\n` : ''}${JSON.stringify({ reqId, ...reply })}\n`;
+    }));
+    const inbox = await connected(t, stub.env), heard = [[], []];
+    const watches = await Promise.all(cursors.map((since, i) => inbox.watch(since, ({ entry }) => heard[i].push(entry.id))));
+    await inbox.presence();
+    assert.deepEqual([watches.map((reply) => reply.ok), heard], [outcomes, expected], name);
+    assert.deepEqual(stub.requests.map(({ op, since }) => [op, since]), [['hello', undefined], ['watch', cursors[0]], ['watch', cursors[1]], ['presence.get', undefined]], name);
+  }
 });
 
 test('an unavailable service leaves the state directory absent', async (t) => {
