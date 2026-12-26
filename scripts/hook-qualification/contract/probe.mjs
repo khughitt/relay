@@ -11,9 +11,10 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { relayCommandOf } from '../../../src/install/hooks.js';
 import { QUALIFICATION_ROLES } from '../../../src/install/qualification.js';
 import { compareLive, decodedOf } from '../decode.mjs';
-import { bindingsOf, isRouteBinding, probeRefusal } from '../hook-settings.mjs';
+import { bindingsOf, probeRefusal } from '../hook-settings.mjs';
 import { checkoutIdentity, interfaces, runProbe } from '../probes/cli.mjs';
 import { buildTimedInput } from '../run.mjs';
 import { judgeRoute, runSelection } from '../selection.mjs';
@@ -113,9 +114,9 @@ function askUnknown(runDir) {
 export function effectiveBindings(harness, hostHooks, bindings) {
   return bindings.map((binding) => {
     const groups = hostHooks?.[binding.event.split(':', 1)[0]];
-    // Only a command naming relay.js can be a relay hook; a native line may use shell syntax isRouteBinding refuses.
+    // The installer's own reader, so the lines judged here are the ones planHooks replaces.
     const matches = (Array.isArray(groups) ? groups : []).flatMap((/** @type {any} */ group) => Array.isArray(group?.hooks)
-      ? group.hooks.filter((/** @type {any} */ hook) => typeof hook?.command === 'string' && hook.command.includes('relay.js') && isRouteBinding(hook, binding.event, harness)).map(() => group)
+      ? group.hooks.filter((/** @type {any} */ hook) => typeof hook?.command === 'string' && relayCommandOf(hook.command, harness)?.event === binding.event).map(() => group)
       : []);
     if (matches.length === 0) return binding;
     if (harness === 'claude-code' && binding.event === 'SessionStart') {

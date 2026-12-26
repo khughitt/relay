@@ -46,10 +46,10 @@ async function report(request) {
   return { bindings: bindings.map(({ event, matcher, relayCommit, configDigest, routes }) => {
     requireThat(typeof event === 'string' && (matcher === null || typeof matcher === 'string'), 'each binding needs its event and its matcher, or null for none');
     for (const [name, value] of Object.entries({ relayCommit, configDigest })) requireThat(typeof value === 'string' && value, `the ${event} binding needs ${name}`);
-    requireThat(Array.isArray(routes), `the ${event} binding needs its routes`);
+    requireThat(Array.isArray(routes) && routes.length > 0, `the ${event} binding needs its routes (at least one)`);
     for (const route of routes) {
-      requireThat(typeof route?.event === 'string' && QUALIFICATION_ROLES.includes(route.role) && Number.isInteger(route.outerMs),
-        `the ${event} binding needs each route's event, role (${QUALIFICATION_ROLES.join(', ')}) and outerMs, not ${JSON.stringify(route)}`);
+      requireThat(route?.event === event && QUALIFICATION_ROLES.includes(route.role) && Number.isInteger(route.outerMs),
+        `the ${event} binding needs each route's event (its own), role (${QUALIFICATION_ROLES.join(', ')}) and outerMs, not ${JSON.stringify(route)}`);
     }
     const inMode = (/** @type {string} */ mode) => routes.map((/** @type {any} */ { event: name, role, outerMs }) => {
       const { gaps, cases, warnings } = routeGaps(merged, { event: name, role, outerMs }, { harness, version, mode, platform, relayCommit, configDigest });

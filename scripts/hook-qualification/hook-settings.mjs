@@ -85,8 +85,8 @@ const literalSet = (/** @type {unknown} */ matcher) => typeof matcher === 'strin
 /**
  * Why the contract probe cannot run a relay binding, or null when it can. The probe plans the installer's own
  * bindings, so it runs a binding only with that binding's matcher, and Claude Code SessionStart also with the
- * three values of startup|resume|clear in any order. Under any other matcher it would observe other cases than the
- * binding's. An absent matcher is null or undefined.
+ * three values of startup|resume|clear in any order. The wildcard spellings (absent, empty and `*`) are one matcher.
+ * Under any other matcher it would observe other cases than the binding's. An absent matcher is null or undefined.
  * @param {{harness: string, event: string, matcher: string|null|undefined, candidate: {selectBindings: (harness: string) => any[]}}} binding
  * @returns {string|null}
  */
@@ -95,7 +95,7 @@ export function probeRefusal({ harness, event, matcher, candidate }) {
   const bindings = bindingsOf(harness, candidate), planned = bindings.find((item) => item.event === event);
   if (!planned) return `the contract probe runs no ${harness} ${event} binding (it runs ${bindings.map((item) => item.event).join(', ')})`;
   const widens = harness === 'claude-code' && event === 'SessionStart';
-  if ((matcher ?? undefined) === planned.matcher || (widens && literalSet(matcher) === literalSet(WIDENED_START))) return null;
+  if (matcher === planned.matcher || (wildcard(matcher) && wildcard(planned.matcher)) || (widens && literalSet(matcher) === literalSet(WIDENED_START))) return null;
   return `${harness} ${event} relay matcher ${JSON.stringify(matcher ?? null)} is unsupported by the contract probe (it runs ${planned.matcher ?? 'no matcher'}${widens ? ` or ${WIDENED_START}` : ''})`;
 }
 

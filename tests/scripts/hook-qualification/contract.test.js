@@ -887,6 +887,10 @@ test('probeRefusal: startup|resume and startup|resume|clear are runnable, compac
   assert.equal(refusal('claude-code', 'PreToolUse', '*'), null);
   assert.equal(refusal('claude-code', 'Notification:idle_prompt', 'idle_prompt'), null);
   assert.equal(refusal('codex', 'SessionStart', null), null, 'a binding with no matcher takes null and an absent one alike');
+  for (const wildcard of [null, undefined, '', '*']) {
+    assert.equal(refusal('claude-code', 'PreToolUse', wildcard), null, `PreToolUse selects every tool with ${JSON.stringify(wildcard)}`);
+    assert.equal(refusal('claude-code', 'Stop', wildcard), null, `Stop always runs with ${JSON.stringify(wildcard)}`);
+  }
   assert.match(refusal('claude-code', 'PreToolUse', 'Bash') ?? 'runnable', /unsupported by the contract probe \(it runs \*\)/, 'the probe observes the installer\'s own matcher, never Bash alone');
   assert.match(refusal('codex', 'Stop', 'x') ?? 'runnable', /it runs no matcher/);
   assert.match(refusal('claude-code', 'PostModelSwitch', null) ?? 'runnable', /runs no claude-code PostModelSwitch binding/);
@@ -930,4 +934,17 @@ test('effectiveBindings leaves alone relay lines the probe plans no binding for,
   const hooks = { PostModelSwitch: [{ hooks: [{ type: 'command', timeout: 60, command: relayHook('PostModelSwitch') }] }],
     PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'check "$INPUT" | tee log' }] }, { matcher: '*', hooks: [{ type: 'command', timeout: 600, command: relayHook('PreToolUse') }] }] };
   assert.deepEqual(effectiveBindings('claude-code', hooks, bindings), bindings);
+  // A native line that runs relay without being a hook line.
+  const listing = { UserPromptSubmit: [{ hooks: [{ type: 'command', command: 'node /r/bin/relay.js register list | jq .' }] }] };
+  assert.deepEqual(effectiveBindings('claude-code', listing, bindings), bindings);
+});
+
+test('effectiveBindings knows a relay line wherever the installer would replace it, unquoted + in its path included', () => {
+  // Break caught: one relay path the tools' word reader cannot read would end the harness's whole contract run.
+  const line = (harness, event) => ({ type: 'command', timeout: 600, command: `/usr/bin/node /opt/relay+1/bin/relay.js hook --harness ${harness} --outer-ms 600000 --subscribers /s.json ${event}` });
+  const codex = bindingsFor('codex'), claude = bindingsFor('claude-code');
+  assert.deepEqual(effectiveBindings('codex', { Stop: [{ hooks: [line('codex', 'Stop')] }] }, codex), codex);
+  const start = (matcher) => ({ SessionStart: [{ matcher, hooks: [line('claude-code', 'SessionStart')] }] });
+  assert.equal(effectiveBindings('claude-code', start('startup|resume|clear'), claude).find(({ event }) => event === 'SessionStart')?.matcher, 'startup|resume|clear');
+  assert.throws(() => effectiveBindings('claude-code', start('compact'), claude), /host settings: claude-code SessionStart relay matcher "compact" is unsupported/);
 });

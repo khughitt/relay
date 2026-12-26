@@ -83,6 +83,8 @@ test('gaps.mjs refuses an input it would otherwise report on emptily or wrongly'
     ['another harness', payload({ harness: 'codex', bindings: [] }), /record is for claude-code, not codex/],
     ['a version with no order', payload({ version: '2.1.x', record: JSON.stringify({ schema: 2, harness: 'claude-code', build: [], contract: [] }) }), /not a dotted decimal version/],
     ['an unknown role', payload({ bindings: [binding({ ...STOP, role: 'gaurd' })] }), /gaurd/],
+    ['no routes', payload({ bindings: [{ ...binding(STOP), routes: [] }] }), /Stop binding needs its routes/],
+    ['a route of another event', payload({ bindings: [{ ...binding(STOP), routes: [START] }] }), /Stop binding needs each route's event/],
     ['no budget', payload({ bindings: [binding({ ...STOP, outerMs: undefined })] }), /outerMs/],
   ]) {
     const run = report(t, input);
