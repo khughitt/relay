@@ -172,6 +172,8 @@
  *   cases: string[], contextLimit: number|null, source: 'record'|'store'}} ContractObservation
  * @typedef {{harness: string, build: BuildEntry[], cells: ContractObservation[]}} MergedQualification
  * @typedef {{status: 'passed'|'not-applicable', provenance: 'observed'|'carried', from: {version: string, at: string}}} ResolvedCheck
+ * @typedef {{check: string, code: 'missing'|'unknown'|'drift'|'not-passed'|'not-observed'|'budget'|'cases'|'context-limit', reason: string, owner?: string}} QualificationGap
+ * @typedef {{event: string, role: string, outerMs: number, cases: string[], contextLimit: number|null, checks: Record<string, ResolvedCheck>}} AdmittedRoute
  * @typedef {{attempt: string, at: string, block: ContractBlock}} StoredObservation
  * @typedef {{target: string, artifact: string, recoveryCommand: string, at: string}} Cutover
  * @typedef {{version: string, mode: string, at: string, authority: string, by: string, attempts: string[]}} AttemptReset
