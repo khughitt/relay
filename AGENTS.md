@@ -36,7 +36,7 @@ Code follows `tools/code-organization.md`.
 - `identity.toml` — Guild identity manifest (`authority` and `[documents] references`); rendered into `README.md` and `AGENTS.md` by `tools/ops-docs`.
 - `src/types.js` — Shared JSDoc contracts; preserve runtime validation at JSON boundaries. `tests/types/` holds compile-time contract checks, never runtime tests.
 - `scripts/` — Repository maintenance: harness probes, hook qualification, and release checks. New own scripts go here, never in `tools/`, which holds files copied from ops.
-- `tests/` — Suites mirror the `src/` and `scripts/` paths; root-level suites cover root `src/` modules and repository-wide contracts. Shared test support and data live in `tests/fixtures/`.
+- `tests/` — Suites mirror the `src/` and `scripts/` paths; root-level suites cover root `src/` modules and repository-wide contracts. Shared test support and data live in `tests/fixtures/`. Release what a test opens with `cleanup` from `tests/fixtures/cleanup.js`, not `t.after`, when it shares a fixture's directory: `t.after` hooks run in registration order and stop at the first failure.
 - `vendor/hq/palette.toml` — Byte-identical copy of hq's palette, never edited here; `src/cli/palette.json` is the form the CLI reads. Refresh with `git -C <hq> show main:palette.toml > vendor/hq/palette.toml`, then update `src/cli/palette.json`; `tests/cli/cli.test.js` checks they agree.
 - `docs/api.md`, `docs/registry.md`, `docs/adapters.md`, `docs/questions.md`, `docs/holds.md` — Shipped reference contracts.
 - `docs/runbooks/inbox-service.md`, `docs/runbooks/registry-lock-repair.md` — Shipped operator runbooks.

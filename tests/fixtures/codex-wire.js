@@ -5,6 +5,7 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import * as mod from '../../src/serve/codex/transport.js';
+import {cleanup} from './cleanup.js';
 function frame(payload='', {op=1,fin=true,mask=false,rsv=0,lengthBytes}={}) {
   payload=Buffer.from(payload);const n=payload.length;
   const size=lengthBytes??(n<126?0:n<=65535?2:8);
@@ -16,6 +17,7 @@ function frame(payload='', {op=1,fin=true,mask=false,rsv=0,lengthBytes}={}) {
 async function peer(t,{headers=[],status='101 Switching Protocols',peerLimit='16777216',tail=Buffer.alloc(0),hang=false,badAccept=false}={}) {
   assert.equal(typeof mod.connectUnixWebSocket,'function','bounded Unix WebSocket implementation is required');
   const root=mkdtempSync(join(tmpdir(),'rq-wire-')),path=join(root,'s');let sock,request;
+  cleanup(t,()=>rmSync(root,{recursive:true,force:true}));
   const received=[];const sockets=new Set();
   const server=net.createServer(s=>{let buf=Buffer.alloc(0),upgraded=false;sock=s;sockets.add(s);s.on('error',()=>{});s.on('close',()=>sockets.delete(s));
     s.on('data',chunk=>{buf=Buffer.concat([buf,chunk]);
@@ -38,9 +40,11 @@ async function peer(t,{headers=[],status='101 Switching Protocols',peerLimit='16
       }
     });
   });
+  // Registered before listening, so a failed listen leaves nothing behind.
+  cleanup(t,async()=>{for(const s of sockets)s.destroy();await new Promise(r=>server.close(r));});
   await new Promise((r,j)=>server.once('error',j).listen(path,r));
-  t.after(async()=>{for(const s of sockets)s.destroy();await new Promise(r=>server.close(r));rmSync(root,{recursive:true,force:true});});
   return {path,received,get socket(){return sock},get request(){return request}};
 }
-async function until(fn,ms=1000){const deadline=performance.now()+ms;while(performance.now()<deadline){if(fn())return;await new Promise(r=>setTimeout(r,5));}assert.fail('observation deadline');}
+// Allows for a loaded host, but stays under the shortest test timeout (3 s) so a failed wait is named.
+async function until(fn,ms=2500){const deadline=performance.now()+ms;while(performance.now()<deadline){if(fn())return;await new Promise(r=>setTimeout(r,5));}assert.fail('observation deadline');}
 export {frame,peer,until};
