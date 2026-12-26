@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { readStore, recordCutovers, storePath, updateStore } from '../../../src/qualification/index.js';
 import { bindingsFor } from '../../../src/install/hooks.js';
 import { contractBlock, decodeFinding, liveCells } from '../../../scripts/hook-qualification/contract/cells.mjs';
-import { absentIn, harnessSelection, routesFor } from '../../../scripts/hook-qualification/contract/probe.mjs';
+import { absentIn, effectiveBindings, harnessSelection, routesFor } from '../../../scripts/hook-qualification/contract/probe.mjs';
 import { selectHarnessSettings } from '../../../scripts/hook-qualification/contract/command.mjs';
 import { runAttempt } from '../../../scripts/hook-qualification/contract/attempt.mjs';
 import { recoverAlarm, watchPass } from '../../../scripts/hook-qualification/contract/watch.mjs';
@@ -20,6 +20,7 @@ import { fixtureHost } from '../../fixtures/contract-host.js';
 import { CONTRACT, cell, check, ok, outerFindings, root, scratch, verdicts } from '../../fixtures/probe-verdicts.js';
 import { createProcessOps } from '../../../src/bus/proc.js';
 import { detectHarnesses, harnessErrorHolds, HARNESS_ERROR } from '../../../scripts/hook-qualification/contract/host.mjs';
+import { probeRefusal } from '../../../scripts/hook-qualification/hook-settings.mjs';
 import { relayHook } from '../../fixtures/six-routes.mjs';
 
 const VERSION = '2.1.336';
@@ -873,4 +874,60 @@ test('hourly contract watch over widened Claude SessionStart keeps one relay wri
     await assert.rejects(harnessSelection({ harness: 'claude-code', runDir: join(badDir, 'run'), mode: 'interactive', version: '2.1.355',
       binary: '/usr/bin/claude', label, bindings, settings: badSettings, manifestSets: [manifestFile], workload, checkout: root }), pattern, label);
   }
+});
+
+const candidate = { selectBindings: bindingsFor };
+const refusal = (harness, event, matcher) => probeRefusal({ harness, event, matcher, candidate });
+
+test('probeRefusal: startup|resume and startup|resume|clear are runnable, compact is not', () => {
+  for (const matcher of ['startup|resume', 'startup|resume|clear', 'clear|startup|resume']) assert.equal(refusal('claude-code', 'SessionStart', matcher), null, matcher);
+  for (const matcher of ['startup|resume|clear|compact', 'startup', 'clear', '*', null, undefined, '', 'startup|(resume|clear)']) {
+    assert.match(refusal('claude-code', 'SessionStart', matcher) ?? 'runnable', /SessionStart relay matcher .* is unsupported by the contract probe \(it runs startup\|resume or startup\|resume\|clear\)/, String(matcher));
+  }
+  assert.equal(refusal('claude-code', 'PreToolUse', '*'), null);
+  assert.equal(refusal('claude-code', 'Notification:idle_prompt', 'idle_prompt'), null);
+  assert.equal(refusal('codex', 'SessionStart', null), null, 'a binding with no matcher takes null and an absent one alike');
+  assert.match(refusal('claude-code', 'PreToolUse', 'Bash') ?? 'runnable', /unsupported by the contract probe \(it runs \*\)/, 'the probe observes the installer\'s own matcher, never Bash alone');
+  assert.match(refusal('codex', 'Stop', 'x') ?? 'runnable', /it runs no matcher/);
+  assert.match(refusal('claude-code', 'PostModelSwitch', null) ?? 'runnable', /runs no claude-code PostModelSwitch binding/);
+  assert.match(refusal('pi', 'SessionStart', null) ?? 'runnable', /does not run pi/);
+});
+
+test('probeRefusal: agy runs SessionStart and Stop, not PreToolUse', () => {
+  assert.equal(refusal('agy', 'SessionStart', null), null);
+  assert.equal(refusal('agy', 'Stop', null), null);
+  assert.match(refusal('agy', 'PreToolUse', '*') ?? 'runnable', /runs no agy PreToolUse binding \(it runs SessionStart, Stop\)/);
+});
+
+test('effectiveBindings refuses exactly what probeRefusal refuses', () => {
+  // Break caught: a report that calls a binding runnable, for a probe that then refuses the host or observes another matcher.
+  const matchers = ['startup|resume', 'startup|resume|clear', 'resume|clear|startup', 'startup|resume|clear|compact', 'resume|startup', 'startup', '*', undefined, 'Bash', 'idle_prompt'];
+  let refused = 0, ran = 0;
+  for (const harness of ['claude-code', 'codex']) {
+    const bindings = bindingsFor(harness);
+    for (const { event } of bindings) {
+      for (const matcher of matchers) {
+        const hooks = { [event.split(':')[0]]: [{ ...(matcher === undefined ? {} : { matcher }), hooks: [{ type: 'command', timeout: 600, command: relayHook(event).replace('--harness claude-code', `--harness ${harness}`) }] }] };
+        const reason = refusal(harness, event, matcher), name = `${harness} ${event} ${matcher}`;
+        if (reason === null) {
+          const planned = effectiveBindings(harness, hooks, bindings);
+          assert.equal(planned.find((item) => item.event === event)?.matcher, matcher, name);
+          assert.deepEqual(planned.map((item) => item.event), bindings.map((item) => item.event), name);
+          ran++;
+        } else {
+          assert.throws(() => effectiveBindings(harness, hooks, bindings), (error) => error.established === true && error.message === `host settings: ${reason}`, name);
+          refused++;
+        }
+      }
+    }
+  }
+  assert.ok(ran >= 16 && refused > ran, `${ran} ran, ${refused} refused`);
+});
+
+test('effectiveBindings leaves alone relay lines the probe plans no binding for, and native lines it cannot read', () => {
+  // Break caught: hq's live PostModelSwitch relay line, or a native pipeline, would stop every hourly watch pass.
+  const bindings = bindingsFor('claude-code');
+  const hooks = { PostModelSwitch: [{ hooks: [{ type: 'command', timeout: 60, command: relayHook('PostModelSwitch') }] }],
+    PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'check "$INPUT" | tee log' }] }, { matcher: '*', hooks: [{ type: 'command', timeout: 600, command: relayHook('PreToolUse') }] }] };
+  assert.deepEqual(effectiveBindings('claude-code', hooks, bindings), bindings);
 });

@@ -30,6 +30,18 @@ The latency runner and judge launch only local synthetic processes: no model, ha
 
    Each host freezes its own manifest from its own deployment; never reuse another host's manifest or deployed identity.
 
+   `scripts/hook-qualification/claude-code-payloads.json` holds a native payload and optional `padField` for every Claude Code installer route, and for the `clear` and `AskUserQuestion` cases a manifest times on their own. Build a manifest's `payload`, `padField` and `case` from its entry. The values are synthetic, so every host may use them. The file is a schema-1 manifest set with the same few fields as `codex-decode-inputs.json` ([Codex decode-only timed inputs](#codex-decode-only-timed-inputs)), so `decode.mjs` and the contract probe also read it as it stands, while `run.mjs` refuses it.
+
+### List what a binding still needs
+
+Before measuring or probing anything, ask what a set of bindings lacks. `gaps.mjs` answers with every gap of every route, by the rules that admit a binding ([adapters.md](../adapters.md#route-qualification)):
+
+```sh
+node scripts/hook-qualification/gaps.mjs < REQUEST.json > REPORT.json
+```
+
+The request names one harness, platform and version, the qualification record's text (`record`), the shared observations file or `null` (`observations`), and `bindings`: each with its `event`, `matcher` (`null` for none), the `relayCommit` and `configDigest` it runs, and its `routes` (`event`, `role`, `outerMs`). The report repeats each binding with, per session mode (`interactive` and `print`) and route, its `gaps`, the matcher `cases` its evidence covers and any `warnings`. `probe` is `null` when the contract probe can run the binding, and otherwise says why it cannot. As admission does, it also reads this host's contract store. It exits 0 with a report, gaps included, and 1 with an error on stderr. It runs no harness, measures nothing and admits nothing: installation still decides through its own check.
+
 ### Freeze a Claude Code Stop or SessionStart manifest
 
 Prepare the fixture programs with `run.mjs --prepare` and keep the route inputs together in a private scratch directory. Use a schema-1 set containing one route template. Keep its session mode, schedule evidence, payload, branch definitions, replacement map, candidate config digest and no-subscriber config names. The template uses `fixture: "fixture"` and includes a `deployed-relay` branch. Put the normalized candidate template and both sides' empty configs beside the route template, along with `deployed-stop.json` or `deployed-sessionstart.json`, which substitutes fixture commands for the selected deployed subscribers. Each side's files use its own relay's schema, so the two empty configs differ when the schemas do. Keep the original config bytes for each input so the candidate digest matches.
@@ -135,7 +147,7 @@ Record a passing route in the record's build entry for the measured relay commit
 
 `scripts/hook-qualification/contract.mjs` records, for each installed harness version and session mode, the contract checks of every route the installer binds: `selection`, `decode`, `nativeReply`, `liveDelivery`, `retryFlag` and `outerFailure`, and the native context limit. One run, for one harness version and mode, does the following in order:
 
-1. **Selection.** It writes the installer's own bindings (`planHooks` from this checkout) over the host's hook table for that harness (the first `--settings` file for Claude Code, preserving a single host `startup|resume|clear` SessionStart matcher so widened settings keep one relay writer while pre-cutover `startup|resume` hosts stay on `startup|resume`; the first declared Codex hooks file for Codex, or `{ "hooks": {} }` when `watch` has none) into a scratch file, runs the harness's selection programs (`routes` and `default` for Claude Code, whose startup, resumed and — interactively when `SessionStart` selects `clear` — `/clear` turns show SessionStart's cases; `routes` for Codex), and judges every route on the run that elicits it.
+1. **Selection.** It writes the installer's own bindings (`planHooks` from this checkout) over the host's hook table for that harness (the first `--settings` file for Claude Code; the first declared Codex hooks file for Codex, or `{ "hooks": {} }` when `watch` has none) into a scratch file, runs the harness's selection programs (`routes` and `default` for Claude Code, whose startup, resumed and — interactively when `SessionStart` selects `clear` — `/clear` turns show SessionStart's cases; `routes` for Codex), and judges every route on the run that elicits it. A host relay entry must have the matcher the installer gives that route. The one exception is Claude Code `SessionStart`, where `startup|resume|clear` is kept, so widened settings keep one relay writer. Any other matcher refuses the run with `host settings: ...`, the same reason `gaps.mjs` reports as `probe`.
 2. **Decode.** It compares each route's live payloads with the benchmark's timed inputs (`--manifest-set SET[=FIXTURE]`, repeatable), as `decode.mjs --live` does. Each manifest times one payload. A case is compared with the manifest that names it (`case`), else with the route's manifest that names none, the first of each across the sets given. A shown case whose every decoded field and shape that input covers passes, even when the input's own payload is of another case. A difference is drift only in the case the input's payload is of; in any other case (Claude Code `PreToolUse`'s `AskUserQuestion` until a set holds a manifest for it) it leaves the cell `unknown`. A harness route with no manifest in `--manifest-set` leaves the decode cell `unknown`, a coverage gap rather than a harness change. Every Codex installer route has a [decode-only timed input](#codex-decode-only-timed-inputs).
 3. **Live probes.** It runs `delivery`, `stop-retry`, `outer-timeout` and `outer-kill` (see [Live native probes](#live-native-probes)) in the run's session mode.
 
@@ -260,7 +272,7 @@ agy is outside the timer and this grant: each agy run needs its own grant (see [
 
 ## Selection, decode and wiring tools
 
-The contract probe runs the selection and decode tools itself. Run them by hand to investigate a `drift` or `unknown` cell, or when freezing a manifest; `wiring.mjs` checks before a measurement that a host's live hook table, deployed relay and subscriber config still match its frozen manifest.
+The contract probe runs the selection and decode tools itself. Run them by hand to investigate a `drift` or `unknown` cell, or when freezing a manifest; `wiring.mjs` checks before a measurement that the baseline a manifest records is the one its host has installed.
 
 ### Timed inputs and wiring
 
@@ -276,16 +288,18 @@ The schema-1 report records each timed input's original `cwd`, total and padded 
 
 An agy timed input differs from its route template in one field. relay's agy adapter takes the subscribers' working directory from `workspacePaths[0]`, and a subscriber started in a directory that does not exist fails to spawn, so the shared `buildTimedInput` replaces the template's placeholder there (`/work/project`) with the run's working directory, the fixture's `cwd`, as it already does for `cwd`. The runner, `decode.mjs` and the contract probe all build inputs through it, so the decode report's `cwd` and decoded `cwd` for an agy route show the fixture directory, not the template's value. A live-versus-timed decode compares scalars by type, not value, so the substitution changes no decode verdict. Claude Code and Codex inputs are built as before.
 
-On each host, check its own manifests against its own frozen settings snapshot and hq checkout:
+On each host, check its own manifests against its own frozen settings snapshot and the repository that tracks the harness settings files (hq's `local`, a separate Git top level inside the hq checkout):
 
 ```sh
 node scripts/hook-qualification/wiring.mjs \
-  --hq HQ_CHECKOUT --snapshot FROZEN_SETTINGS HOST_MANIFEST_SET... > wiring-HOST.out
+  --settings-root HQ_LOCAL_CHECKOUT --snapshot FROZEN_SETTINGS HOST_MANIFEST_SET... > wiring-HOST.out
 ```
 
-This verifies a nonempty manifest set, that the executing hostname equals each set's and manifest's recorded host, the snapshot digest, live and snapshot hooks-table identity, the installed package listing and subscriber config digests, and the relay entry's outer budget. It does not read or name the harness settings link, run git, or compare settings outside `hooks`; the recorded commit and blob appear in its `(info)` line as context. On a host this session cannot run on, run it read-only through the ordinary authorized SSH route. The settings-link `readlink -f` check, when required, is a separate operator command rather than part of this tool.
+Every harness is checked the same way. Each manifest's `settings` names `repository: "hq-local"`, a full `commit`, the file's `path` in that repository and its `blob`. The tool reads the file at that commit, not the live file, and refuses a blob that is not the commit's. The baseline is the composition being replaced, so a host that has already moved to the new composition can still have the old one measured, as long as that relay package and subscriber file are still installed.
 
-For an agy manifest set, pass `--settings-root`, the repository the freezer read, instead of `--hq`, with the frozen agy hooks snapshot: `node scripts/hook-qualification/wiring.mjs --settings-root HQ_LOCAL_CHECKOUT --snapshot FROZEN_AGY_HOOKS AGY_BUNDLE/agy-manifest.json`. The tool reads the live agy file's one group, finds each event's deployed relay line, compares the live and snapshot group tables in place of the `hooks` table, and names `hq-local commit` in its `(info)` line. It runs `git rev-parse --show-toplevel` only to check that the root is its repository's top level.
+It verifies a nonempty manifest set, that the executing hostname equals each set's and manifest's recorded host, the snapshot digest, that the recorded and snapshot hooks tables are the same (for agy, the event tables of the file's one group), and the relay entry's outer budget. The relay package and subscriber file that the recorded relay line names are hashed on disk, because the measurement runs them. Settings outside `hooks` are not compared, and the recorded commit and blob appear in its `(info)` line. It runs only read-only Git commands in the settings root and does not read or name the harness settings link. On a host this session cannot run on, run it read-only through the ordinary authorized SSH route. Whether the live settings match is a separate operator check, as is the settings-link `readlink -f` check when required.
+
+`freeze.mjs` still records `repository: "hq"` for a Claude Code manifest, which this check refuses.
 
 For the selection probe, use a private run directory for each side and mode. The `run` command writes the expected entries before starting the harness, replaces every command in the input settings' `hooks` table while preserving its event/group/matcher/timeout structure, and loads only that hook table into the scratch home. Plugin-provided hooks and non-hook settings are not part of this check. `live.mjs` supplies the shared private-home, stub-model and two-turn driver used by this probe and the other live qualification probes; callers provide the run label and arbitrary stub reply program (text, tool call or API error), not a selection `probe.json`, and may replace the default turns with a session program (a list of print turns, or one interactive session driven through bounded pane and payload waits). Do not add a selection-specific second driver.
 

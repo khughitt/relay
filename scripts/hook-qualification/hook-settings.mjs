@@ -78,6 +78,27 @@ export function bindingsOf(harness, candidate) {
   return harness === 'agy' ? AGY_BINDINGS : candidate.selectBindings(harness);
 }
 
+/** The host SessionStart matcher the contract probe keeps besides the installer's own: hq's relay line also runs on `clear`. */
+const WIDENED_START = 'startup|resume|clear';
+const literalSet = (/** @type {unknown} */ matcher) => typeof matcher === 'string' ? [...new Set(matcher.split('|'))].sort().join('|') : null;
+
+/**
+ * Why the contract probe cannot run a relay binding, or null when it can. The probe plans the installer's own
+ * bindings, so it runs a binding only with that binding's matcher, and Claude Code SessionStart also with the
+ * three values of startup|resume|clear in any order. Under any other matcher it would observe other cases than the
+ * binding's. An absent matcher is null or undefined.
+ * @param {{harness: string, event: string, matcher: string|null|undefined, candidate: {selectBindings: (harness: string) => any[]}}} binding
+ * @returns {string|null}
+ */
+export function probeRefusal({ harness, event, matcher, candidate }) {
+  if (!Object.hasOwn(HARNESS_MATCHER_FIELDS, harness)) return `the contract probe does not run ${harness}`;
+  const bindings = bindingsOf(harness, candidate), planned = bindings.find((item) => item.event === event);
+  if (!planned) return `the contract probe runs no ${harness} ${event} binding (it runs ${bindings.map((item) => item.event).join(', ')})`;
+  const widens = harness === 'claude-code' && event === 'SessionStart';
+  if ((matcher ?? undefined) === planned.matcher || (widens && literalSet(matcher) === literalSet(WIDENED_START))) return null;
+  return `${harness} ${event} relay matcher ${JSON.stringify(matcher ?? null)} is unsupported by the contract probe (it runs ${planned.matcher ?? 'no matcher'}${widens ? ` or ${WIDENED_START}` : ''})`;
+}
+
 /**
  * Split a relay route key (`Notification:idle_prompt`) into the native event and the matcher value it
  * binds, or null for a plain route that binds every invocation of its event.

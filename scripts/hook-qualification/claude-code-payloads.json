@@ -1,0 +1,224 @@
+{
+  "schema": 1,
+  "note": "Native payloads for every Claude Code installer route (docs/runbooks/hook-qualification.md, Inputs), for building latency manifests and as decode-only timed inputs. Each is the input run.mjs builds from fixture, payload and padField, padded to the workload's payloadBytes. A manifest that times one literal matcher case names it (case). Synthetic values only. run.mjs refuses this set as it stands: it names no host, baseline or candidate.",
+  "manifests": [
+    {
+      "schema": 1,
+      "harness": "claude-code",
+      "mode": "interactive",
+      "event": "SessionStart",
+      "fixture": "fixture",
+      "payload": {
+        "session_id": "qualification-SessionStart",
+        "hook_event_name": "SessionStart",
+        "source": "startup",
+        "model": "claude-opus-5-6",
+        "transcript_path": "/home/u/.claude/projects/p/sess.jsonl",
+        "scratchpad_dir": "/scratch/sess"
+      },
+      "padField": [
+        "scratchpad_dir"
+      ],
+      "note": "The startup and resume input relay-d61e2f timed. The padded scratchpad_dir is relative, so relay decodes it as invalid."
+    },
+    {
+      "schema": 1,
+      "harness": "claude-code",
+      "mode": "interactive",
+      "event": "SessionStart",
+      "case": "clear",
+      "fixture": "fixture",
+      "payload": {
+        "session_id": "qualification-SessionStart",
+        "hook_event_name": "SessionStart",
+        "source": "clear",
+        "transcript_path": "/home/u/.claude/projects/p/sess.jsonl",
+        "scratchpad_dir": "/scratch/sess"
+      },
+      "padField": [
+        "scratchpad_dir"
+      ],
+      "note": "The clear input relay-d61e2f timed: Claude Code sends no model after /clear."
+    },
+    {
+      "schema": 1,
+      "harness": "claude-code",
+      "mode": "interactive",
+      "event": "UserPromptSubmit",
+      "fixture": "fixture",
+      "payload": {
+        "session_id": "qualification-UserPromptSubmit",
+        "hook_event_name": "UserPromptSubmit",
+        "prompt": "fix the failing test"
+      },
+      "padField": [
+        "prompt"
+      ],
+      "note": "tests/fixtures/hook-events/claude-code.UserPromptSubmit.input.json minus cwd."
+    },
+    {
+      "schema": 1,
+      "harness": "claude-code",
+      "mode": "interactive",
+      "event": "PreToolUse",
+      "fixture": "fixture",
+      "payload": {
+        "session_id": "qualification-PreToolUse",
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Bash",
+        "tool_use_id": "toolu_1",
+        "tool_input": {
+          "command": "just test-one test/child.test.js",
+          "description": "run one test"
+        }
+      },
+      "padField": [
+        "tool_input",
+        "command"
+      ],
+      "note": "tests/fixtures/hook-events/claude-code.PreToolUse.input.json minus cwd. Stands for every tool no literal matcher names (case other)."
+    },
+    {
+      "schema": 1,
+      "harness": "claude-code",
+      "mode": "interactive",
+      "event": "PreToolUse",
+      "case": "AskUserQuestion",
+      "fixture": "fixture",
+      "payload": {
+        "session_id": "qualification-PreToolUse",
+        "hook_event_name": "PreToolUse",
+        "tool_name": "AskUserQuestion",
+        "tool_use_id": "toolu_1",
+        "tool_input": {
+          "questions": [
+            {
+              "question": "Which one?",
+              "header": "Choice",
+              "options": [
+                {
+                  "label": "A",
+                  "description": "choose A"
+                },
+                {
+                  "label": "B",
+                  "description": "choose B"
+                }
+              ],
+              "multiSelect": false
+            }
+          ]
+        }
+      },
+      "padField": [
+        "tool_input",
+        "questions",
+        0,
+        "question"
+      ],
+      "note": "The PreToolUse fixture's fields with an AskUserQuestion call."
+    },
+    {
+      "schema": 1,
+      "harness": "claude-code",
+      "mode": "interactive",
+      "event": "Notification:idle_prompt",
+      "fixture": "fixture",
+      "payload": {
+        "session_id": "qualification-Notification-idle_prompt",
+        "hook_event_name": "Notification",
+        "notification_type": "idle_prompt",
+        "message": "waiting"
+      },
+      "padField": [
+        "message"
+      ],
+      "note": "tests/fixtures/hook-events/claude-code.Notification.idle_prompt.input.json minus cwd."
+    },
+    {
+      "schema": 1,
+      "harness": "claude-code",
+      "mode": "interactive",
+      "event": "Notification:permission_prompt",
+      "fixture": "fixture",
+      "payload": {
+        "session_id": "qualification-Notification-permission_prompt",
+        "hook_event_name": "Notification",
+        "notification_type": "permission_prompt",
+        "message": "approve?"
+      },
+      "padField": [
+        "message"
+      ],
+      "note": "tests/fixtures/hook-events/claude-code.Notification.permission_prompt.input.json minus cwd."
+    },
+    {
+      "schema": 1,
+      "harness": "claude-code",
+      "mode": "interactive",
+      "event": "Stop",
+      "fixture": "fixture",
+      "payload": {
+        "session_id": "qualification-Stop",
+        "hook_event_name": "Stop",
+        "stop_hook_active": false,
+        "background_tasks": [
+          {
+            "type": "subagent",
+            "status": "running",
+            "id": "b1"
+          },
+          {
+            "type": "shell",
+            "status": "completed"
+          }
+        ],
+        "session_crons": [
+          {
+            "id": "cron-1",
+            "prompt": "check CI",
+            "schedule": "*/5 * * * *"
+          }
+        ]
+      },
+      "padField": [
+        "session_crons",
+        0,
+        "prompt"
+      ],
+      "note": "The input relay-d61e2f timed: tests/fixtures/hook-events/claude-code.Stop.input.json minus cwd."
+    },
+    {
+      "schema": 1,
+      "harness": "claude-code",
+      "mode": "interactive",
+      "event": "StopFailure",
+      "fixture": "fixture",
+      "payload": {
+        "session_id": "qualification-StopFailure",
+        "hook_event_name": "StopFailure",
+        "error": "rate_limit"
+      },
+      "padField": [
+        "error"
+      ],
+      "note": "tests/fixtures/hook-events/claude-code.StopFailure.input.json minus cwd."
+    },
+    {
+      "schema": 1,
+      "harness": "claude-code",
+      "mode": "interactive",
+      "event": "SessionEnd",
+      "fixture": "fixture",
+      "payload": {
+        "session_id": "qualification-SessionEnd",
+        "hook_event_name": "SessionEnd",
+        "reason": "exit"
+      },
+      "padField": [
+        "session_id"
+      ],
+      "note": "tests/fixtures/hook-events/claude-code.SessionEnd.input.json minus cwd."
+    }
+  ]
+}
