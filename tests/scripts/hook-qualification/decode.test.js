@@ -284,3 +284,42 @@ test('decode.mjs --live fails an agy payload carrying a decoded field the templa
   const [compared] = JSON.parse(result.stdout).results[0].live;
   assert.ok(compared.cases[0].problems.some((problem) => /decoded\.facts\.fullyIdle: decoded valid live, missing from the timed input/.test(problem)), JSON.stringify(compared.cases));
 });
+
+test('every Claude Code payload decodes to its event and case', async () => {
+  // Break caught: a composition manifest built from a payload that relay decodes as another event, or that selects another matcher case, times the wrong route.
+  const { buildTimedInput } = await import(pathToFileURL(join(root, 'scripts/hook-qualification/run.mjs')).href);
+  const { coverage, decodedOf } = await import(pathToFileURL(decoder).href);
+  const { caseOf, routeCases, routeOf } = await import(pathToFileURL(join(root, 'scripts/hook-qualification/hook-settings.mjs')).href);
+  const { normalizeHookEvent } = await import(pathToFileURL(join(root, 'src/adapters/hook-event.js')).href);
+  const { bindingsFor } = await import(pathToFileURL(join(root, 'src/install/hooks.js')).href);
+  const { payloadBytes } = JSON.parse(readFileSync(workload, 'utf8')).qualification;
+  const { schema, manifests } = JSON.parse(readFileSync(join(root, 'scripts/hook-qualification/claude-code-payloads.json'), 'utf8'));
+  assert.equal(schema, 1);
+  // The matchers hq's table gives each event, which name its cases.
+  const matchers = { SessionStart: ['startup|resume|clear'], PreToolUse: ['*', 'AskUserQuestion'] };
+  const expected = [
+    ['SessionStart', 'startup', 'session-start'], ['SessionStart', 'clear', 'session-start'], ['UserPromptSubmit', 'all', 'prompt'],
+    ['PreToolUse', 'other', 'before-tool'], ['PreToolUse', 'AskUserQuestion', 'before-tool'],
+    ['Notification:idle_prompt', 'idle_prompt', 'needs-input'], ['Notification:permission_prompt', 'permission_prompt', 'needs-approval'],
+    ['Stop', 'all', 'turn-end'], ['StopFailure', 'all', 'turn-error'], ['SessionEnd', 'all', 'session-end'],
+  ];
+  const seen = manifests.map((manifest) => {
+    assert.deepEqual([manifest.schema, manifest.harness, manifest.mode, manifest.fixture], [1, 'claude-code', 'interactive', 'fixture']);
+    const built = buildTimedInput(manifest, { fixture: '/fixture', payloadBytes }), route = routeOf(manifest.event);
+    assert.equal(Buffer.byteLength(built.input), payloadBytes, `${manifest.event} is timed at the workload's payloadBytes`);
+    const event = normalizeHookEvent('claude-code', manifest.event, built.input, { invokingCwd: built.cwd });
+    assert.equal(event.identity.status, 'valid', manifest.event);
+    const name = caseOf(route, routeCases(route, (matchers[manifest.event] ?? [undefined]).map((matcher) => ({ matcher }))), manifest.payload)?.name;
+    // A payload that stands for one literal case alone names it, as the runner's manifests do.
+    assert.equal(manifest.case, ['clear', 'AskUserQuestion'].includes(name) ? name : undefined, manifest.event);
+    // What the harness sends, as the decoder fixtures record it, has no decoded field or shape the timed input lacks.
+    const fixture = JSON.parse(readFileSync(join(root, `tests/fixtures/hook-events/claude-code.${manifest.event.replace(':', '.')}.input.json`), 'utf8'));
+    if (manifest.case === undefined) {
+      assert.deepEqual(coverage(decodedOf(normalizeHookEvent('claude-code', manifest.event, JSON.stringify(fixture), { invokingCwd: '/repo' })), decodedOf(event)).problems, [], manifest.event);
+    }
+    return [manifest.event, name, event.kind];
+  });
+  assert.deepEqual(seen, expected);
+  assert.deepEqual([...new Set(manifests.map((manifest) => manifest.event))].sort(), bindingsFor('claude-code').map((binding) => binding.event).sort());
+  assert.doesNotMatch(JSON.stringify(manifests), /\/home\/(?!u\/)/, 'synthetic values only');
+});

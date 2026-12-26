@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { validateSubscribers } from '../../src/subscribers.js';
 import { bindingsFor, planHooks, selectBindings } from '../../src/install/hooks.js';
-import { mergeQualification, parseQualification, qualifyBinding, qualifyInstall, qualifyRoutes, requiredRoutes } from '../../src/install/qualification.js';
+import { mergeQualification, parseQualification, qualifyBinding, qualifyInstall, qualifyRoutes, requiredRoutes, routeGaps } from '../../src/install/qualification.js';
 import { planClaudeCode } from '../../src/install/claude-code.js';
 import { planCodex } from '../../src/install/codex.js';
 import { pairDigests, relayPairs } from '../../src/install/pair.js';
@@ -204,4 +204,142 @@ test('addressed Stop remains a guard and cannot borrow an older composition or m
   const exact = parseQualification(JSON.stringify(doc(routes, { configDigest: shaConfig(config) })));
   assert.deepEqual(install(exact, candidate).routes.map(({ role }) => role), ['guard']);
   assert.throws(() => install(exact, { ...candidate, mode: 'print' }), { code: 'UNQUALIFIED_ROUTE', message: /unknown at 2\.1\.322 print/ });
+});
+
+const STOP = { event: 'Stop', role: 'guard', outerMs: 20000, contextLimit: 10000 };
+const START = { event: 'SessionStart', role: 'notice', outerMs: 20000, contextLimit: 10000, cases: ['startup', 'resume', 'clear'] };
+const OWNER = 'relay-aaaaaa';
+const unknownBuild = (reason) => ({ status: 'unknown', evidence: [reason], owner: OWNER });
+const unknownCell = (reason) => ({ status: 'unknown', at: '2026-12-01T00:00:00Z', evidence: [reason], owner: OWNER });
+/** A one-route document after `change`, merged as admission merges it. */
+function mergedFor(route, change = () => {}, over = {}) {
+  const value = doc([route], over);
+  change({ build: value.build[0].routes[0], entry: value.build[0], contract: value.contract[0].routes[0], value });
+  return mergeQualification(parseQualification(JSON.stringify(value)), []);
+}
+const checksOf = (result) => result.gaps.map((gap) => gap.check);
+
+test('routeGaps lists the missing build and contract proofs together', () => {
+  // Break caught: stopping at the absent build entry hides a harness proof that is also missing until after the measurement.
+  const merged = mergedFor(STOP, ({ value, contract }) => {
+    value.build = [];
+    contract.decode = unknownCell('no timed input'); contract.liveDelivery = unknownCell('no model request');
+  });
+  const result = routeGaps(merged, STOP, target());
+  assert.deepEqual(checksOf(result), ['failure', 'cleanup', 'latency', 'policyEquivalence', 'decode', 'liveDelivery']);
+  assert.deepEqual(result.gaps.map((gap) => gap.code), ['missing', 'missing', 'missing', 'missing', 'unknown', 'unknown']);
+  assert.match(result.gaps[0].reason, /^no build result at the installation's relayCommit a{40} \(the record has none\)$/);
+  assert.match(result.gaps[4].reason, /^decode is unknown at 2\.1\.322 interactive: owner relay-aaaaaa, .*no timed input$/);
+  assert.equal(result.gaps[4].owner, OWNER);
+  assert.equal(result.admitted, null);
+  assert.deepEqual(result.cases, ['all'], 'the observed cases are named although the route has gaps');
+});
+
+test('a registry route with no build entry misses only the checks it needs', () => {
+  const route = { event: 'UserPromptSubmit', role: 'registry', outerMs: 20000 };
+  assert.deepEqual(checksOf(routeGaps(mergedFor(route, ({ value }) => { value.build = []; }), route, target())), ['failure', 'latency']);
+});
+
+test('routeGaps names every failed build check of the matching entry', () => {
+  const merged = mergedFor(STOP, ({ build }) => { build.latency = unknownBuild('not timed'); build.policyEquivalence = unknownBuild('not replayed'); });
+  const { gaps } = routeGaps(merged, STOP, target());
+  assert.deepEqual(gaps, [
+    { check: 'latency', code: 'not-passed', reason: `latency is unknown (owner ${OWNER}): not timed`, owner: OWNER },
+    { check: 'policyEquivalence', code: 'not-passed', reason: `policyEquivalence is unknown (owner ${OWNER}): not replayed`, owner: OWNER },
+  ]);
+});
+
+test('routeGaps lists a latency budget and an uncovered case beside another failed build check', () => {
+  // Break caught: returning at the first failed build check hides that the timed run also covers too little.
+  const merged = mergedFor(START, ({ build }) => {
+    build.cases = ['startup', 'resume']; build.policyEquivalence = unknownBuild('not replayed');
+    build.latency = { status: 'passed', evidence: ['host=host-a outerMs=30000 p95 within bound'] };
+  });
+  const { gaps } = routeGaps(merged, START, target());
+  assert.deepEqual(gaps.map(({ check, code }) => [check, code]), [['policyEquivalence', 'not-passed'], ['latency', 'budget'], ['latency', 'cases']]);
+  assert.match(gaps[2].reason, /not clear, a case of this binding/);
+});
+
+test('one build route that fills the binding admits it, whatever another at a larger budget lacks', () => {
+  const merged = mergedFor(STOP, ({ entry, build }) => {
+    entry.routes.unshift({ ...structuredClone(build), outerMs: 20000, latency: unknownBuild('not timed') });
+    entry.routes[1].outerMs = 10000; entry.routes[1].latency = { status: 'passed', evidence: ['host=host-a outerMs=10000 p95 within bound'] };
+  });
+  assert.deepEqual(routeGaps(merged, STOP, target()).gaps, []);
+});
+
+const REFUSALS = [
+  ['no commit', STOP, () => {}, { relayCommit: 'c'.repeat(40) }, 'missing'],
+  ['no digest', STOP, () => {}, { configDigest: 'd'.repeat(64) }, 'missing'],
+  ['no platform', STOP, ({ entry }) => { entry.platform = 'other'; }, {}, 'missing'],
+  ['no build route', STOP, ({ build }) => { build.outerMs = 30000; }, {}, 'missing'],
+  ['build check', STOP, ({ build }) => { build.cleanup = unknownBuild('not probed'); }, {}, 'not-passed'],
+  ['no host result', STOP, ({ build }) => { build.latency.evidence = ['p95 within bound']; }, {}, 'missing'],
+  ['no named budget', STOP, ({ build }) => { build.latency.evidence = ['host=host-a p95 within bound']; }, {}, 'missing'],
+  ['larger budget', STOP, ({ build }) => { build.latency.evidence = ['host=host-a outerMs=30000 p95 within bound']; }, {}, 'budget'],
+  ['uncovered case', START, ({ build }) => { build.cases = ['startup', 'resume']; }, {}, 'cases'],
+  ['unknown cell', STOP, ({ contract }) => { contract.selection = unknownCell('not run'); }, {}, 'unknown'],
+  ['no cell', STOP, ({ value }) => { value.contract = []; }, {}, 'missing'],
+  ['drift', STOP, ({ contract }) => { contract.nativeReply = { status: 'drift', at: '2026-12-01', evidence: ['reply ignored'] }; }, {}, 'drift'],
+  ['carried retry flag', STOP, () => {}, { version: '2.1.323' }, 'not-observed'],
+  ['no context limit', START, ({ contract }) => { contract.contextLimit = null; }, {}, 'context-limit'],
+  ['small context limit', START, ({ contract }) => { contract.contextLimit = 9999; }, {}, 'context-limit'],
+];
+
+test('qualifyBinding throws exactly the first gap', () => {
+  for (const [name, route, change, over, code] of REFUSALS) {
+    const merged = mergedFor(route, change), at = target(over), { gaps, admitted } = routeGaps(merged, route, at);
+    assert.equal(admitted, null, name);
+    assert.equal(gaps[0].code, code, `${name}: ${gaps[0].reason}`);
+    assert.throws(() => qualifyBinding(merged, route, at), (error) => {
+      assert.equal(error.code, 'UNQUALIFIED_ROUTE', name);
+      assert.equal(error.message, `unqualified route (claude-code,${route.event},${route.role},20000): ${gaps[0].reason}`, name);
+      return true;
+    }, name);
+  }
+});
+
+test('a check carried from an earlier version is not a gap', () => {
+  const result = routeGaps(mergedFor(START), START, target({ version: '2.1.323' }));
+  assert.deepEqual(result.gaps, []);
+  assert.equal(result.admitted?.checks.selection.provenance, 'carried');
+  assert.match(result.warnings.join(), /is admitted on carried evidence: selection from 2\.1\.322/);
+});
+
+test('a route with gaps still warns of its carried checks, without calling it admitted', () => {
+  // Break caught: a newer harness on an unmeasured candidate would show no sign that its proofs are carried.
+  const { gaps, warnings } = routeGaps(mergedFor(STOP, ({ value }) => { value.build = []; }), STOP, target({ version: '2.1.323' }));
+  assert.ok(gaps.some((gap) => gap.check === 'retryFlag' && gap.code === 'not-observed'));
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /has gaps and carried evidence: selection from 2\.1\.322/);
+  assert.doesNotMatch(warnings[0], /admitted|retryFlag/, 'a carried check that is itself a gap is not also a warning');
+});
+
+test('an admitted route names its observed cases', () => {
+  const merged = mergedFor(START), admitted = qualifyBinding(merged, START, target());
+  assert.deepEqual(admitted.cases, ['startup', 'resume', 'clear']);
+  admitted.cases.push('compact');
+  assert.deepEqual(qualifyBinding(merged, START, target()).cases, ['startup', 'resume', 'clear'], 'a caller cannot change the record through the result');
+});
+
+test('routeGaps refuses a target of another harness instead of reporting gaps', () => {
+  assert.throws(() => routeGaps(mergedFor(STOP), STOP, target({ harness: 'codex' })), { code: 'UNQUALIFIED_ROUTE', message: /the record is for claude-code/ });
+});
+
+const NOT_APPLICABLE = { status: 'not-applicable', evidence: [] };
+const releaseEntry = (policyEquivalence, configDigest = null) => () => mergedFor(STOP, ({ entry, build }) => {
+  entry.configDigest = configDigest; build.latency = configDigest === null ? NOT_APPLICABLE : build.latency; build.policyEquivalence = policyEquivalence;
+});
+
+test('an entry that names no composition may leave policy equivalence not-applicable', () => {
+  assert.doesNotThrow(releaseEntry(NOT_APPLICABLE));
+  assert.doesNotThrow(releaseEntry(unknownBuild('no composition to replay')), 'the entries already recorded still parse');
+  assert.throws(releaseEntry({ status: 'unknown', evidence: ['no owner'] }), { code: 'INVALID_QUALIFICATION', message: /needs an owner/ });
+  const registry = { event: 'UserPromptSubmit', role: 'registry', outerMs: 20000 };
+  assert.throws(() => mergedFor(registry, ({ entry, build }) => { entry.configDigest = null; build.latency = NOT_APPLICABLE; build.policyEquivalence = unknownBuild('x'); }),
+    { code: 'INVALID_QUALIFICATION', message: /must be not-applicable for this role and event/ });
+});
+
+test('an entry that names a composition still needs policy equivalence', () => {
+  assert.throws(releaseEntry(NOT_APPLICABLE, DIGEST), { code: 'INVALID_QUALIFICATION', message: /policyEquivalence cannot be not-applicable/ });
 });
